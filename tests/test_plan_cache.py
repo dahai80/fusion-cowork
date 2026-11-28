@@ -191,3 +191,29 @@ class TestCompileWorkflowIntegration:
         for name in ("one", "two"):
             await compile_workflow(STEPS, _CountingStub(), _make_factory(), Workflow(name=name))
         assert _CountingStub.calls == 2
+
+    async def test_failed_run_plan_not_stored(self, monkeypatch):
+        monkeypatch.setenv("FUSION_COWORK_PLAN_CACHE", "1")
+        _CountingStub.calls = 0
+        await compile_workflow(STEPS, _CountingStub(), _make_factory(), Workflow(name="bad"), run_success=False)
+        assert _CountingStub.calls == 1 and get_plan_library().size() == 0
+        await compile_workflow(STEPS, _CountingStub(), _make_factory(), Workflow(name="again"), run_success=False)
+        assert _CountingStub.calls == 2
+
+    async def test_successful_run_plan_stored(self, monkeypatch):
+        monkeypatch.setenv("FUSION_COWORK_PLAN_CACHE", "1")
+        _CountingStub.calls = 0
+        await compile_workflow(STEPS, _CountingStub(), _make_factory(), Workflow(name="ok"), run_success=True)
+        await compile_workflow(STEPS, _CountingStub(), _make_factory(), Workflow(name="ok2"), run_success=True)
+        assert _CountingStub.calls == 1 and get_plan_library().size() == 1
+
+    async def test_store_ok_flag_gates_directly(self, monkeypatch):
+        monkeypatch.setenv("FUSION_COWORK_PLAN_CACHE", "1")
+
+        async def extract():
+            return {"steps": [{"node": "risk_probe"}, {"node": "sink"}]}
+
+        plan, _ = await cached_compile(STEPS, plan_signature(STEPS), extract, store_ok=False)
+        assert plan["steps"] and get_plan_library().size() == 0
+        await cached_compile(STEPS, plan_signature(STEPS), extract, store_ok=True)
+        assert get_plan_library().size() == 1

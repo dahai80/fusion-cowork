@@ -91,10 +91,13 @@ async def cached_compile(
     steps: List[Any],
     signature: Tuple[str, ...],
     extract: Any,
+    store_ok: bool = True,
 ) -> Tuple[Dict[str, Any], bool]:
     # retrieval wrapper around full compilation. extract() is the async
     # zero-arg callable that pays the LLM call; on a valid hit it never runs.
-    # Returns (plan, from_cache).
+    # store_ok=False (compile source run failed) means the fresh plan is
+    # returned but NOT stored — a plan distilled from a failed run would
+    # poison every future hit for that signature. Returns (plan, from_cache).
     lib = get_plan_library()
     if plan_cache_enabled():
         hit = lib.lookup(signature)
@@ -109,6 +112,6 @@ async def cached_compile(
             "plan_cache: MISS for signature of %s nodes (hits=%s misses=%s)", len(signature), lib.hits, lib.misses
         )
     plan = await extract()
-    if plan_cache_enabled() and plan.get("steps"):
+    if plan_cache_enabled() and store_ok and plan.get("steps"):
         lib.store(signature, plan)
     return plan, False

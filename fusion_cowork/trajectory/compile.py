@@ -40,6 +40,7 @@ async def compile_workflow(
         steps,
         plan_signature(steps),
         lambda: extract_plan(client, evidence, model=model),
+        store_ok=run_success,
     )
     if not plan.get("steps"):
         logger.warning("flywheel_compile: extraction produced empty plan")
