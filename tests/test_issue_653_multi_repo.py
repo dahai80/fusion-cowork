@@ -103,7 +103,7 @@ class TestSyntheticTwoRepo:
             ArtifactNode, _repo_params("git@github.com:acme/service.git", waits_on_artifact="ghost:contract")
         )
         eng = WorkflowEngine(permission_manager=PermissionManager(), hitl_pause=False)
-        with pytest.raises(ValueError, match="unknown node 'ghost'"):
+        with pytest.raises(ValueError, match=r"unknown node 'ghost'"):
             _run(eng, wf)
 
 
@@ -114,7 +114,7 @@ class TestCredentialRejection:
         a.config.params = {"repo": {"url": "git@github.com:acme/client.git", "token": "ghp_literal"}}
         wf.add_node(a)
         eng = WorkflowEngine(permission_manager=PermissionManager(), hitl_pause=False)
-        with pytest.raises(ValueError, match="inline credential"):
+        with pytest.raises(ValueError, match=r"inline credential"):
             _run(eng, wf)
 
     def test_nested_credential_rejected(self, flag_on):
@@ -123,7 +123,7 @@ class TestCredentialRejection:
         a.config.params = {"repo": {"url": "git@github.com:acme/client.git", "auth": {"ssh_key": "MITM"}}}
         wf.add_node(a)
         eng = WorkflowEngine(permission_manager=PermissionManager(), hitl_pause=False)
-        with pytest.raises(ValueError, match="inline credential"):
+        with pytest.raises(ValueError, match=r"inline credential"):
             _run(eng, wf)
 
 
@@ -142,12 +142,12 @@ class TestFlagOff:
 
 class TestResolverAndHelpers:
     def test_resolve_rejects_non_identity_uri(self):
-        with pytest.raises(ValueError, match="identity://"):
+        with pytest.raises(ValueError, match=r"identity://"):
             mr.resolve_repo_token("env:SOME_TOKEN")
 
     def test_resolve_requires_identity_url(self, monkeypatch):
         monkeypatch.delenv("FUSION_IDENTITY_URL", raising=False)
-        with pytest.raises(ValueError, match="FUSION_IDENTITY_URL"):
+        with pytest.raises(ValueError, match=r"FUSION_IDENTITY_URL"):
             mr.resolve_repo_token("identity://acme/repo/push")
 
     def test_repo_workspace_hash_stable(self, tmp_path):
@@ -161,5 +161,5 @@ class TestResolverAndHelpers:
         a.config.params = {"repo": {"ref": "main"}}
         wf.add_node(a)
         eng = WorkflowEngine(permission_manager=PermissionManager(), hitl_pause=False)
-        with pytest.raises(ValueError, match="params.repo.url is required"):
+        with pytest.raises(ValueError, match=r"params\.repo\.url is required"):
             _run(eng, wf)
