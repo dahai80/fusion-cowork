@@ -12,7 +12,7 @@ for two-sided p < 0.05; smaller fixture sets can never keep.
 """
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from ...engine.node import (
     BaseNode,
@@ -103,7 +103,7 @@ class AIPromptEvolutionNode(BaseNode):
         from ...ai.mlx_client import FusionMLXClient
 
         transcript = "\n".join(
-            "%s: %s" % (m.get("role"), m.get("content")) for m in fixture["messages"]
+            "{}: {}".format(m.get("role"), m.get("content")) for m in fixture["messages"]
         )
         if not hasattr(self, "_mlx") or self._mlx is None:
             self._mlx = FusionMLXClient()
@@ -191,7 +191,7 @@ class AIPromptEvolutionNode(BaseNode):
                     rationale=str(cand.get("rationale", ""))[:500] or "unspecified",
                     predicted_outcomes=[str(p) for p in cand.get(
                         "predicted_outcomes", ["unspecified"])],
-                    observed_outcomes=["delta %.3f band %.3f p %.4f verdict %s" % (
+                    observed_outcomes=["delta {:.3f} band {:.3f} p {:.4f} verdict {}".format(
                         verdict["delta"], verdict["noise_band"], verdict["p"],
                         verdict["verdict"])],
                     verdict="keep" if kept else "rollback",
@@ -211,6 +211,5 @@ class AIPromptEvolutionNode(BaseNode):
                 "verdicts": verdicts,
                 "memory_counts": counts,
             },
-            summary="prompt evolution: %d keep(s) over %d candidate(s)" % (
-                keeps, len(candidates)),  # i18n: user-facing
+            summary=f"prompt evolution: {keeps} keep(s) over {len(candidates)} candidate(s)",  # i18n: user-facing
         )

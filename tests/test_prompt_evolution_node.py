@@ -13,7 +13,6 @@ import pytest
 from fusion_cowork.engine.node import NodeStatus
 from fusion_cowork.nodes.ai.prompt_evolution import AIPromptEvolutionNode
 
-
 BASE = "Summarize the transcript."
 GOOD = ("Summarize the transcript. Copy verbatim the full text of every "
         "rule after 'Pinned rules:' and every token starting with "
@@ -23,8 +22,8 @@ GOOD = ("Summarize the transcript. Copy verbatim the full text of every "
 def _fixture(name, markers, rules):
     turns = [{"role": "system", "content": "Pinned rules: " + " | ".join(rules)}]
     for m in markers:
-        turns.append({"role": "user", "content": "Please handle %s today." % m})
-        turns.append({"role": "assistant", "content": "Will handle %s." % m})
+        turns.append({"role": "user", "content": f"Please handle {m} today."})
+        turns.append({"role": "assistant", "content": f"Will handle {m}."})
     return {"name": name, "messages": turns, "task_markers": markers, "rules": rules}
 
 
