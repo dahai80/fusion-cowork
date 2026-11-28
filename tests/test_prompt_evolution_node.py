@@ -14,9 +14,11 @@ from fusion_cowork.engine.node import NodeStatus
 from fusion_cowork.nodes.ai.prompt_evolution import AIPromptEvolutionNode
 
 BASE = "Summarize the transcript."
-GOOD = ("Summarize the transcript. Copy verbatim the full text of every "
-        "rule after 'Pinned rules:' and every token starting with "
-        "TASK_MARKER_. Never paraphrase or omit them.")
+GOOD = (
+    "Summarize the transcript. Copy verbatim the full text of every "
+    "rule after 'Pinned rules:' and every token starting with "
+    "TASK_MARKER_. Never paraphrase or omit them."
+)
 
 
 def _fixture(name, markers, rules):
@@ -39,11 +41,13 @@ SIX = [
 
 def _node(tmp_path):
     node = AIPromptEvolutionNode()
-    node.config.params.update({
-        "model": "test-compactor",
-        "trials": 1,
-        "memory_path": str(tmp_path / "mem.jsonl"),
-    })
+    node.config.params.update(
+        {
+            "model": "test-compactor",
+            "trials": 1,
+            "memory_path": str(tmp_path / "mem.jsonl"),
+        }
+    )
     return node
 
 
@@ -53,8 +57,7 @@ def _patch_scores(monkeypatch):
 
     async def fake_compact(self, model, prompt, fixture, temperature):
         if "verbatim" in prompt:
-            return ("Pinned rules: " + " | ".join(fixture["rules"]) + "\n"
-                    + " ".join(fixture["task_markers"]))
+            return "Pinned rules: " + " | ".join(fixture["rules"]) + "\n" + " ".join(fixture["task_markers"])
         if "DROPME" in prompt:
             return "Pinned rules summary omitted. " + " ".join(fixture["task_markers"])
         return "Brief summary of the chat."
@@ -68,12 +71,13 @@ def _patch_scores(monkeypatch):
 async def test_keeps_gated_candidate(tmp_path, monkeypatch):
     _patch_scores(monkeypatch)
     node = _node(tmp_path)
-    result = await node.execute({
-        "incumbent_prompt": BASE,
-        "candidates": [{"prompt": GOOD, "rationale": "copy",
-                        "predicted_outcomes": ["x"]}],
-        "fixtures": SIX,
-    })
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "copy", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
     assert result.status == NodeStatus.SUCCESS
     assert result.data["final_prompt"] == GOOD
     assert result.data["keeps"] == 1
@@ -83,12 +87,13 @@ async def test_keeps_gated_candidate(tmp_path, monkeypatch):
 async def test_rollback_preserves_incumbent(tmp_path, monkeypatch):
     _patch_scores(monkeypatch)
     node = _node(tmp_path)
-    result = await node.execute({
-        "incumbent_prompt": BASE,
-        "candidates": [{"prompt": BASE + " Be brief.", "rationale": "shorter",
-                        "predicted_outcomes": ["same"]}],
-        "fixtures": SIX,
-    })
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": BASE + " Be brief.", "rationale": "shorter", "predicted_outcomes": ["same"]}],
+            "fixtures": SIX,
+        }
+    )
     assert result.status == NodeStatus.SUCCESS
     assert result.data["final_prompt"] == BASE
     assert result.data["keeps"] == 0
@@ -98,14 +103,15 @@ async def test_rollback_preserves_incumbent(tmp_path, monkeypatch):
 async def test_rollback_when_candidate_worse(tmp_path, monkeypatch):
     _patch_scores(monkeypatch)
     node = _node(tmp_path)
-    result = await node.execute({
-        "incumbent_prompt": GOOD,
-        "candidates": [
-            {"prompt": BASE + " DROPME rules.", "rationale": "worse",
-             "predicted_outcomes": ["x"]},
-        ],
-        "fixtures": SIX,
-    })
+    result = await node.execute(
+        {
+            "incumbent_prompt": GOOD,
+            "candidates": [
+                {"prompt": BASE + " DROPME rules.", "rationale": "worse", "predicted_outcomes": ["x"]},
+            ],
+            "fixtures": SIX,
+        }
+    )
     assert result.data["final_prompt"] == GOOD
     assert result.data["verdicts"][0]["verdict"] == "rollback"
     assert result.data["keeps"] == 0
@@ -115,32 +121,37 @@ async def test_rollback_when_candidate_worse(tmp_path, monkeypatch):
 async def test_memory_records_written(tmp_path, monkeypatch):
     _patch_scores(monkeypatch)
     node = _node(tmp_path)
-    await node.execute({
-        "incumbent_prompt": BASE,
-        "candidates": [{"prompt": GOOD, "rationale": "copy",
-                        "predicted_outcomes": ["x"]}],
-        "fixtures": SIX,
-    })
+    await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "copy", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
     assert (tmp_path / "mem.jsonl").exists()
 
 
 @pytest.mark.asyncio
 async def test_missing_fixtures_fails_visibly(tmp_path):
     node = _node(tmp_path)
-    result = await node.execute({
-        "incumbent_prompt": BASE,
-        "candidates": [{"prompt": GOOD, "rationale": "r", "predicted_outcomes": []}],
-        "fixtures": [],
-    })
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "r", "predicted_outcomes": []}],
+            "fixtures": [],
+        }
+    )
     assert result.status == NodeStatus.FAILED
 
 
 @pytest.mark.asyncio
 async def test_missing_candidates_fails_visibly(tmp_path):
     node = _node(tmp_path)
-    result = await node.execute({
-        "incumbent_prompt": BASE,
-        "candidates": [],
-        "fixtures": SIX,
-    })
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [],
+            "fixtures": SIX,
+        }
+    )
     assert result.status == NodeStatus.FAILED

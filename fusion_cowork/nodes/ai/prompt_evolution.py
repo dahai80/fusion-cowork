@@ -31,14 +31,8 @@ def _score_prompt(prompt: str, fixture: Dict[str, Any], summary_text: str) -> fl
     semantics, computed against the fixture's markers/rules)."""
     markers = fixture.get("task_markers", [])
     rules = fixture.get("rules", [])
-    marker_recall = (
-        sum(1 for m in markers if m in summary_text) / len(markers)
-        if markers else 1.0
-    )
-    rule_recall = (
-        sum(1 for r in rules if r in summary_text) / len(rules)
-        if rules else 1.0
-    )
+    marker_recall = sum(1 for m in markers if m in summary_text) / len(markers) if markers else 1.0
+    rule_recall = sum(1 for r in rules if r in summary_text) / len(rules) if rules else 1.0
     return marker_recall + rule_recall
 
 
@@ -98,13 +92,10 @@ class AIPromptEvolutionNode(BaseNode):
             "required": ["model"],
         }
 
-    async def _compact_once(self, model: str, prompt: str, fixture: Dict[str, Any],
-                            temperature: float) -> str:
+    async def _compact_once(self, model: str, prompt: str, fixture: Dict[str, Any], temperature: float) -> str:
         from ...ai.mlx_client import FusionMLXClient
 
-        transcript = "\n".join(
-            "{}: {}".format(m.get("role"), m.get("content")) for m in fixture["messages"]
-        )
+        transcript = "\n".join("{}: {}".format(m.get("role"), m.get("content")) for m in fixture["messages"])
         if not hasattr(self, "_mlx") or self._mlx is None:
             self._mlx = FusionMLXClient()
         resp = await self._mlx.chat(
@@ -133,19 +124,19 @@ class AIPromptEvolutionNode(BaseNode):
         memory_path = params.get("memory_path", "")
 
         if not incumbent:
-            return NodeResult(status=NodeStatus.FAILED,
-                              error="incumbent_prompt is required")
+            return NodeResult(status=NodeStatus.FAILED, error="incumbent_prompt is required")
         if not fixtures:
-            return NodeResult(status=NodeStatus.FAILED,
-                              error="fixtures is required (>= 6 fixtures needed "
-                                    "for two-sided p < 0.05)")
+            return NodeResult(
+                status=NodeStatus.FAILED, error="fixtures is required (>= 6 fixtures needed for two-sided p < 0.05)"
+            )
         if not candidates:
-            return NodeResult(status=NodeStatus.FAILED,
-                              error="candidates is required (proposer output "
-                                    "from an upstream LLM node)")
+            return NodeResult(
+                status=NodeStatus.FAILED, error="candidates is required (proposer output from an upstream LLM node)"
+            )
         if len(fixtures) < 6:
-            logger.warning("prompt-evolution gate: %d fixtures < 6 — paired "
-                           "sign-flip cannot reach p < 0.05", len(fixtures))
+            logger.warning(
+                "prompt-evolution gate: %d fixtures < 6 — paired sign-flip cannot reach p < 0.05", len(fixtures)
+            )
 
         memory = EvolutionMemory(path=memory_path) if memory_path else None
         temperature = 0.2
@@ -160,47 +151,52 @@ class AIPromptEvolutionNode(BaseNode):
         for idx, cand in enumerate(candidates):
             cand_prompt = str(cand.get("prompt", "")).strip()
             if not cand_prompt or cand_prompt == final_prompt:
-                verdicts.append({"index": idx, "verdict": "skip",
-                                 "reason": "empty or identical to incumbent"})
+                verdicts.append({"index": idx, "verdict": "skip", "reason": "empty or identical to incumbent"})
                 continue
             inc_means = []
             cand_means = []
             for fixture in fixtures:
-                inc_scores = [await score_once(final_prompt, fixture)
-                              for _ in range(trials)]
-                cand_scores = [await score_once(cand_prompt, fixture)
-                               for _ in range(trials)]
+                inc_scores = [await score_once(final_prompt, fixture) for _ in range(trials)]
+                cand_scores = [await score_once(cand_prompt, fixture) for _ in range(trials)]
                 inc_means.append(sum(inc_scores) / trials)
                 cand_means.append(sum(cand_scores) / trials)
-            verdict = compare_paired(inc_means, cand_means, alpha=alpha,
-                                     seed=1000 + idx)
+            verdict = compare_paired(inc_means, cand_means, alpha=alpha, seed=1000 + idx)
             kept = verdict["verdict"] == "keep"
             if kept:
                 final_prompt = cand_prompt
                 keeps += 1
-            verdicts.append({
-                "index": idx,
-                "verdict": verdict["verdict"],
-                "delta": round(verdict["delta"], 4),
-                "p": round(verdict["p"], 4),
-                "rationale": str(cand.get("rationale", ""))[:200],
-            })
+            verdicts.append(
+                {
+                    "index": idx,
+                    "verdict": verdict["verdict"],
+                    "delta": round(verdict["delta"], 4),
+                    "p": round(verdict["p"], 4),
+                    "rationale": str(cand.get("rationale", ""))[:200],
+                }
+            )
             if memory is not None:
-                memory.append(EvolutionRecord(
-                    component=component,
-                    rationale=str(cand.get("rationale", ""))[:500] or "unspecified",
-                    predicted_outcomes=[str(p) for p in cand.get(
-                        "predicted_outcomes", ["unspecified"])],
-                    observed_outcomes=["delta {:.3f} band {:.3f} p {:.4f} verdict {}".format(
-                        verdict["delta"], verdict["noise_band"], verdict["p"],
-                        verdict["verdict"])],
-                    verdict="keep" if kept else "rollback",
-                    eval_context={"trials": trials, "fixtures": len(fixtures),
-                                  "model": model, "node": self.name},
-                    provenance="fusion-cowork/ai_prompt_evolution",
-                ))
-            logger.info("prompt-evolution candidate=%d verdict=%s delta=%.3f p=%.4f",
-                        idx, verdict["verdict"], verdict["delta"], verdict["p"])
+                memory.append(
+                    EvolutionRecord(
+                        component=component,
+                        rationale=str(cand.get("rationale", ""))[:500] or "unspecified",
+                        predicted_outcomes=[str(p) for p in cand.get("predicted_outcomes", ["unspecified"])],
+                        observed_outcomes=[
+                            "delta {:.3f} band {:.3f} p {:.4f} verdict {}".format(
+                                verdict["delta"], verdict["noise_band"], verdict["p"], verdict["verdict"]
+                            )
+                        ],
+                        verdict="keep" if kept else "rollback",
+                        eval_context={"trials": trials, "fixtures": len(fixtures), "model": model, "node": self.name},
+                        provenance="fusion-cowork/ai_prompt_evolution",
+                    )
+                )
+            logger.info(
+                "prompt-evolution candidate=%d verdict=%s delta=%.3f p=%.4f",
+                idx,
+                verdict["verdict"],
+                verdict["delta"],
+                verdict["p"],
+            )
 
         counts = memory.counts() if memory is not None else {}
         return NodeResult(
