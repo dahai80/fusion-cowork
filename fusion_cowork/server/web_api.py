@@ -692,6 +692,10 @@ class RunRegistry:
             _attr = getattr(execution, "attribution", None)
             if _attr:
                 record["attribution"] = _attr
+            # issue #656: failure taxonomy tags rolled live (engine assigns at failure time)
+            _tags = list(getattr(execution, "failure_tags", []) or [])
+            if _tags:
+                record["failure_tags"] = _tags
             status = execution.status.value if hasattr(execution.status, "value") else str(execution.status)
             # issue #191: a paused record is never flipped back to running by run events —
             # engine pause checkpoints / HITL boundaries do not change execution.status; status flips are driven explicitly by resume() only
@@ -936,6 +940,8 @@ class RunRegistry:
             # issue #516: run↔asset version binding — every run is traceable to the asset version it executed
             "workflow_version": int(workflow_version or 0),
             "workflow_digest": str(workflow_digest or ""),
+            # issue #656: failure taxonomy classes (assigned at failure time; empty until a failure lands)
+            "failure_tags": [],
         }
         self._runs[run_id] = record
         self._last_event[run_id] = time.time()
@@ -1045,6 +1051,11 @@ class RunRegistry:
             if _attr:
                 record["result"]["attribution"] = _attr
                 record["attribution"] = _attr
+            # issue #656: failure taxonomy tags into the terminal record (engine assigned at failure time)
+            _tags = list(getattr(execution, "failure_tags", []) or [])
+            if _tags:
+                record["failure_tags"] = _tags
+                record["result"]["failure_tags"] = _tags
             if execution.error:
                 record["error"] = execution.error
             # issue #157: write back on successful run end (failed/cancelled runs are not stored — only valid output settles)
@@ -1071,6 +1082,10 @@ class RunRegistry:
             logger.error(f"workflow run failed {run_id}: {e}")
             record["status"] = "failed"
             record["error"] = str(e)
+            # issue #656: engine never ran — classify the wrapper failure directly
+            from ..engine.failure_taxonomy import classify_failure
+
+            record["failure_tags"] = [classify_failure(str(e))]
         finally:
             record["finished_at"] = time.time()
             # issue #461: release the concurrency gate slot (cancel while queued never acquired the gate, nothing to release)
