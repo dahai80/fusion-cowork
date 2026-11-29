@@ -2315,11 +2315,15 @@ def create_web_app(
         # issue #655: identity service-role JWTs get the same run lifecycle
         # plus the HITL approvals surface — the site BFF confirms/resumes
         # paused runs (approval is part of the run lifecycle, not admin).
+        # web-shell#199: the demand direct-ingest surface is also machine-to-
+        # machine (site intake mirrors leads into the engine), so it rides the
+        # same service scope — POST-only is enforced by the endpoint itself.
         if key_info.get("key_id") == "identity-service":
             _svc_ok = (
                 request.url.path.startswith("/api/runs")
                 or request.url.path.startswith("/api/delivery/invites")
                 or request.url.path.startswith("/api/permissions")
+                or request.url.path.startswith("/api/demand/leads")
             )
             if not _svc_ok:
                 logger.warning(f"web API identity service token out of scope: {request.url.path}")

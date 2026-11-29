@@ -124,6 +124,23 @@ class TestIdentityServiceToken:
         token = _make_token(rsa_keys[0])
         assert client.get("/api/permissions/pending", headers=_bearer(token)).status_code == 200
 
+    def test_service_token_demand_ingest_allowed(self, client, rsa_keys):
+        # web-shell#199: site intake mirrors leads into the engine — the
+        # demand direct-ingest surface rides the identity service scope.
+        token = _make_token(rsa_keys[0])
+        resp = client.post(
+            "/api/demand/leads",
+            headers=_bearer(token),
+            json={
+                "source": "direct",
+                "external_id": "svc-scope-199",
+                "title": "scope probe",
+                "description": "demand ingest via identity service token",
+                "client_meta": {"app_type": "web"},
+            },
+        )
+        assert resp.status_code in (201, 200)
+
     def test_service_token_workflows_403(self, client, rsa_keys):
         token = _make_token(rsa_keys[0])
         resp = client.get("/api/workflows", headers=_bearer(token))
