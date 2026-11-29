@@ -165,8 +165,10 @@ class TestServiceKeyScope:
 
     def test_service_key_still_scoped_elsewhere(self, client):
         tc, _, _ = client
+        # issue #677: delivery order READS are now in the service credential scope
+        # (storefront delivery card renders from them) — writes stay out of scope
         r = tc.get("/api/delivery/orders", headers=_auth(SERVICE_KEY))
-        assert r.status_code == 403
+        assert r.status_code == 200
         r2 = tc.get("/api/workflows", headers=_auth(SERVICE_KEY))
         assert r2.status_code == 403
 
