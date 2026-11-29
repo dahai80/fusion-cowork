@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS leads (
     draft_edit_distance REAL NOT NULL DEFAULT -1,
     win_loss TEXT NOT NULL DEFAULT '',
     draft_final TEXT NOT NULL DEFAULT '',
-    discard_reason TEXT NOT NULL DEFAULT ''
+    discard_reason TEXT NOT NULL DEFAULT '',
+    run_id TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_leads_external ON leads(source, external_id) WHERE external_id != '';
 CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status);
@@ -102,6 +103,13 @@ class LeadStore:
             except Exception as e:
                 if "duplicate column name" not in str(e):
                     raise
+        # issue #668: run binding — which engine run executes this lead's requirement
+        try:
+            await self.db.execute("ALTER TABLE leads ADD COLUMN run_id TEXT NOT NULL DEFAULT ''")
+            logger.info("demand store migrated: leads.run_id added")
+        except Exception as e:
+            if "duplicate column name" not in str(e):
+                raise
 
     async def close(self) -> None:
         if self._db is not None:
@@ -268,6 +276,7 @@ class LeadStore:
             "win_loss",
             "draft_final",
             "discard_reason",
+            "run_id",
         }
         sets, args = [], []
         for k, v in fields.items():
@@ -290,6 +299,10 @@ class LeadStore:
                 d[k] = json.loads(d.get(k) or ("[]" if k in ("skills", "matched_capabilities") else "{}"))
             except Exception:
                 pass
+        # issue #668: pre-execution leads expose run_id as absent (not empty string),
+        # so consumers can distinguish "no run yet" from a falsy id
+        if not d.get("run_id"):
+            d.pop("run_id", None)
         return d
 
     # ── match input (issue #586: spam-marked excluded) ──

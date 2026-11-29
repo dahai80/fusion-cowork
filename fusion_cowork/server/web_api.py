@@ -2711,7 +2711,24 @@ def create_web_app(
             from ..auth.identity_propagation import extract_identity_token
 
             identity_token = extract_identity_token({k.lower(): v for k, v in request.headers.items()})
-            return runs.start(
+            # issue #668: optional lead binding — spawning a run for a demand lead
+            # records run_id on the lead (validated before the run starts, so a
+            # bad reference never leaves an orphan run)
+            lead_id = body.get("lead_id")
+            if lead_id is not None and (not isinstance(lead_id, int) or isinstance(lead_id, bool)):
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "bad_request", "message": "lead_id 须为整数"},  # i18n: user-facing
+                )
+            if lead_id is not None:
+                async with _demand_store() as store:
+                    lead = await store.get_lead(lead_id)
+                if lead is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail={"code": "not_found", "message": f"lead 不存在: {lead_id}"},  # i18n: user-facing
+                    )
+            started = runs.start(
                 workflow_def,
                 workflow_id=workflow_id,
                 workflow_name=workflow_name,
@@ -2727,6 +2744,16 @@ def create_web_app(
                 workflow_version=workflow_version,
                 workflow_digest=workflow_digest,
             )
+            # issue #668: persist the lead binding after a successful start —
+            # store failure never fails the run (loud warning, mirrors outbox pattern)
+            if lead_id is not None:
+                try:
+                    async with _demand_store() as store:
+                        await store.update_lead(lead_id, {"run_id": started.get("run_id", "")})
+                    logger.info(f"[demand] lead {lead_id} bound to run {started.get('run_id')}")
+                except Exception as bind_err:
+                    logger.warning(f"[demand] lead {lead_id} run binding failed (run still started): {bind_err}")
+            return started
         except ValueError as exc:
             # issue #135 F-2: bad edge shapes/cycles and other workflow definition errors → 400 with a readable message, not 500
             raise HTTPException(
@@ -6606,6 +6633,56 @@ def create_web_app(
                 detail={"code": "not_found", "message": f"lead 不存在: {lead_id}"},  # # i18n: user-facing
             )  # i18n: user-facing
         return lead
+
+    # ── issue #668: lead ↔ run binding — storefront work page goes lead → run → evidence in one hop ──
+    @app.post("/api/demand/leads/{lead_id}/bind_run")
+    async def demand_lead_bind_run(lead_id: int, request: Request):
+        body = await request.json()
+        run_id = str(body.get("run_id") or "").strip()
+        if not run_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "run_id 必填"},  # i18n: user-facing
+            )
+        if runs.get(run_id) is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "run_not_found", "message": f"运行不存在: {run_id}"},  # i18n: user-facing
+            )
+        async with _demand_store() as store:
+            lead = await store.get_lead(lead_id)
+            if lead is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail={"code": "not_found", "message": f"lead 不存在: {lead_id}"},  # i18n: user-facing
+                )
+            await store.update_lead(lead_id, {"run_id": run_id})
+            updated = await store.get_lead(lead_id)
+        logger.info(f"[demand] lead {lead_id} bound to run {run_id} (bind_run)")
+        return updated
+
+    @app.get("/api/demand/leads/{lead_id}/run")
+    async def demand_lead_run(lead_id: int):
+        async with _demand_store() as store:
+            lead = await store.get_lead(lead_id)
+        if lead is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "not_found", "message": f"lead 不存在: {lead_id}"},  # i18n: user-facing
+            )
+        run_id = str(lead.get("run_id") or "")
+        if not run_id:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "run_not_bound", "message": "lead 尚未绑定运行 (执行未开始)"},  # i18n: user-facing
+            )
+        record = runs.get(run_id)
+        if record is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "run_not_found", "message": f"绑定的运行不存在: {run_id}"},  # i18n: user-facing
+            )
+        return {"lead_id": lead_id, "run_id": run_id, "run": runs._public(record)}
 
     @app.post("/api/demand/leads/{lead_id}/approve")
     async def demand_lead_approve(lead_id: int, request: Request):
