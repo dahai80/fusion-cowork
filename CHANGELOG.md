@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.152
-updated: 2026-11-28
+version: 0.5.153
+updated: 2026-11-29
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,13 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.153 (per-stage evidence #650 + multi-repo orchestration spec #653)
+
+- **#650 (PR #657)**: per-stage evidence artifacts — `EvidenceStore` (`fusion_cowork/engine/evidence.py`) stores every successful node output as a content-addressed blob with a sha256 fingerprint + append-only JSONL index; the stage seals right after recording (append-after-seal → `EvidenceSealedError`), raw fetch re-verifies the fingerprint (`EvidenceIntegrityError` on tamper). `WorkflowEngine(evidence_store=...)` seam (None = zero behavior change; `create_web_app` attaches a default store). `decision_gate` transitions without upstream sealed evidence are rejected with an explicit error. API: `GET /api/runs/{id}/evidence` (stages + fingerprints + sealed flag) and `GET /api/runs/{id}/evidence/{evidence_id}/raw` (byte-identical, `X-Evidence-Fingerprint`, 409 `integrity_violation`). Tests `tests/test_issue_650_evidence.py` (21 cases).
+- **#653 (PR #661)**: multi-repo orchestration, spec-first behind `FUSION_COWORK_MULTI_REPO=1` (default OFF) — spec `docs/multi-repo-orchestration.md` (repo spec schema `params.repo`, identity-token secrets model, cross-repo artifact waits on DAG edges, per-repo worktree isolation, example 3-repo DAG); runtime `fusion_cowork/engine/multi_repo.py` (admission validation with fail-closed credential-literal rejection, `waits_on_artifact` edge verification, identity `resolve_repo_token` seam, per-repo `repo_timings` aggregation); engine admission gate at execute start. Tests `tests/test_issue_653_multi_repo.py` (10 cases: synthetic 2-repo wait + clean cancel).
+- PR note: #659 merged empty (hook pre-created it against the already-merged #650 head); #653 content landed via #661 — no functional difference.
+
 
 ## v0.5.152 (acceptance review fixes: #643/#644/#645 + compile fidelity #646/#649)
 
