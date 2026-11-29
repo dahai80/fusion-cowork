@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.155
+version: 0.5.156
 updated: 2026-11-30
 owner: "@dahai"
 source_of_truth:
@@ -17,6 +17,10 @@ source_of_truth:
 
 # Changelog
 
+
+## v0.5.156 (compile extraction response-level retry, PR #681)
+
+- **PR #681**: `cond_distill.extract_plan` retries unusable LLM replies (empty content / no JSON braces / malformed JSON / missing steps list) — default 2 extra attempts (`FUSION_COWORK_COMPILE_RETRIES`, `0` restores exact single-shot). Response-level only: fusion-mlx under load returns HTTP 200s with empty bodies (factory-research v19/v20 recorded 5 empty replies during plan extraction, every one rescued by the harness retry loop), which transport-layer `with_retry` cannot see. Parsing extracted into `_parse_plan_reply`; legacy warnings preserved; exhausted retries keep the legacy empty-plan return with a visible warning naming the attempt count. Tests `tests/test_cond_distill.py::TestCompileRetry` (6 cases).
 
 ## v0.5.155 (delivery read scope #677 + per-stage retry #676)
 
