@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Tuple
 
 from fusion_cowork.trajectory.cond_distill import build_evidence, extract_plan, plan_to_workflow
 from fusion_cowork.trajectory.plan_cache import cached_compile, plan_signature
+from fusion_cowork.trajectory.prune import prune_unexecuted_enabled, prune_unexecuted_steps
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,12 @@ async def compile_workflow(
     if not plan.get("steps"):
         logger.warning("flywheel_compile: extraction produced empty plan")
         return plan, []
+    # dead-branch pruning (opt-in FUSION_COWORK_PLAN_PRUNE=1): a step whose
+    # when-condition is never satisfied in the source evidence never ran in
+    # the trajectory the plan was compiled from — drop it (v18 evidence:
+    # 7/25 steps were condition-dead, removal behavior-preserving).
+    if prune_unexecuted_enabled():
+        plan = prune_unexecuted_steps(plan, evidence)
     node_ids = plan_to_workflow(plan, create_node, workflow)
     logger.info("flywheel_compile: compiled %s nodes", len(node_ids))
     return plan, node_ids
