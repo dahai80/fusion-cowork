@@ -66,3 +66,14 @@ def test_cli_single_scenario_filter():
     res = runner.invoke(cli, ["benchmark", "orchestration", "-s", "linear_chain"])
     assert res.exit_code == 0, res.output
     assert '"total": 1' in res.output
+
+
+def test_wave_parallel_ratio_check_load_independent():
+    # issue #664: wave_parallel runs two legs (parallel + serialized baseline) and
+    # asserts on the span ratio, not a fixed wall-clock ceiling; the serialized
+    # baseline must actually have run serially
+    bench = OrchestrationBenchmark()
+    result = bench.run(["wave_parallel"])
+    assert result["results"][0]["ok"], result["results"][0]["detail"]
+    detail = result["results"][0]["detail"]
+    assert "serialized" in detail and "ratio" in detail
