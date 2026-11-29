@@ -2721,8 +2721,11 @@ def create_web_app(
                     detail={"code": "bad_request", "message": "lead_id 须为整数"},  # i18n: user-facing
                 )
             if lead_id is not None:
-                async with _demand_store() as store:
-                    lead = await store.get_lead(lead_id)
+                # local name must NOT shadow the workflow `store` above —
+                # assigning `store` anywhere in this function makes the earlier
+                # `store.get(workflow_id)` an UnboundLocalError (CI run 46224934029)
+                async with _demand_store() as lead_store:
+                    lead = await lead_store.get_lead(lead_id)
                 if lead is None:
                     raise HTTPException(
                         status_code=404,
@@ -2748,8 +2751,8 @@ def create_web_app(
             # store failure never fails the run (loud warning, mirrors outbox pattern)
             if lead_id is not None:
                 try:
-                    async with _demand_store() as store:
-                        await store.update_lead(lead_id, {"run_id": started.get("run_id", "")})
+                    async with _demand_store() as lead_store:
+                        await lead_store.update_lead(lead_id, {"run_id": started.get("run_id", "")})
                     logger.info(f"[demand] lead {lead_id} bound to run {started.get('run_id')}")
                 except Exception as bind_err:
                     logger.warning(f"[demand] lead {lead_id} run binding failed (run still started): {bind_err}")
