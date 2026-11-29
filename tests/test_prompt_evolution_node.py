@@ -11,6 +11,12 @@ record every verdict to evolution memory.
 import pytest
 
 from fusion_cowork.engine.node import NodeStatus
+
+pytest.importorskip(
+    "fusion_harness.evolution_memory",
+    reason="node requires fusion-harness >= 0.34 (evolution memory + paired selection)",
+)
+
 from fusion_cowork.nodes.ai.prompt_evolution import AIPromptEvolutionNode
 
 BASE = "Summarize the transcript."

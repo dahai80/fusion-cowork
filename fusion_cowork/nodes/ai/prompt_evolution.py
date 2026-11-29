@@ -110,8 +110,19 @@ class AIPromptEvolutionNode(BaseNode):
         return str(resp.content).strip()
 
     async def execute(self, inputs: Dict[str, Any]) -> NodeResult:
-        from fusion_harness.evolution_memory import EvolutionMemory, EvolutionRecord
-        from fusion_harness.selection import compare_paired
+        try:
+            from fusion_harness.evolution_memory import (
+                EvolutionMemory,
+                EvolutionRecord,
+            )
+            from fusion_harness.selection import compare_paired
+        except ImportError as exc:
+            return NodeResult(
+                status=NodeStatus.FAILED,
+                error="ai_prompt_evolution requires fusion-harness >= 0.34 "
+                "(evolution memory + paired selection); upgrade the "
+                f"fusion-harness package: {exc}",
+            )
 
         incumbent = inputs.get("incumbent_prompt", "")
         candidates = inputs.get("candidates", [])
