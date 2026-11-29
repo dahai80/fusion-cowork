@@ -119,21 +119,36 @@ class TestPrune:
 
     def test_lte_eq_neq_operators(self):
         evidence = [{"node": "risk_probe", "id": "n_risk_probe", "output": {"risk": 8}}]
-        assert [s["node"] for s in prune_unexecuted_steps(
-            {"steps": [{"node": "sink", "when": {"var": "risk_probe.risk", "lte": 9}}]}, evidence
-        )["steps"]] == ["sink"]
-        assert [s["node"] for s in prune_unexecuted_steps(
-            {"steps": [{"node": "sink", "when": {"var": "risk_probe.risk", "lte": 7}}]}, evidence
-        )["steps"]] == []
-        assert [s["node"] for s in prune_unexecuted_steps(
-            {"steps": [{"node": "sink", "when": {"var": "risk_probe.risk", "eq": 8}}]}, evidence
-        )["steps"]] == ["sink"]
-        assert [s["node"] for s in prune_unexecuted_steps(
-            {"steps": [{"node": "sink", "when": {"var": "risk_probe.risk", "eq": 9}}]}, evidence
-        )["steps"]] == []
-        assert [s["node"] for s in prune_unexecuted_steps(
-            {"steps": [{"node": "sink", "when": {"var": "risk_probe.risk", "neq": 9}}]}, evidence
-        )["steps"]] == ["sink"]
+        assert [
+            s["node"]
+            for s in prune_unexecuted_steps(
+                {"steps": [{"node": "sink", "when": {"var": "risk_probe.risk", "lte": 9}}]}, evidence
+            )["steps"]
+        ] == ["sink"]
+        assert [
+            s["node"]
+            for s in prune_unexecuted_steps(
+                {"steps": [{"node": "sink", "when": {"var": "risk_probe.risk", "lte": 7}}]}, evidence
+            )["steps"]
+        ] == []
+        assert [
+            s["node"]
+            for s in prune_unexecuted_steps(
+                {"steps": [{"node": "sink", "when": {"var": "risk_probe.risk", "eq": 8}}]}, evidence
+            )["steps"]
+        ] == ["sink"]
+        assert [
+            s["node"]
+            for s in prune_unexecuted_steps(
+                {"steps": [{"node": "sink", "when": {"var": "risk_probe.risk", "eq": 9}}]}, evidence
+            )["steps"]
+        ] == []
+        assert [
+            s["node"]
+            for s in prune_unexecuted_steps(
+                {"steps": [{"node": "sink", "when": {"var": "risk_probe.risk", "neq": 9}}]}, evidence
+            )["steps"]
+        ] == ["sink"]
 
     def test_instance_id_source_resolved(self):
         evidence = [{"node": "risk_probe", "id": "n_risk_probe", "output": {"risk": 8}}]
