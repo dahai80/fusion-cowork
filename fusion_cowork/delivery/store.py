@@ -182,6 +182,23 @@ class OrderStore:
         async with self.db().execute(sql, args) as cur:
             return [self._order_dict(r) for r in await cur.fetchall()]
 
+    async def merge_artifacts(self, order_no: str, patch: Dict[str, Any]) -> Dict[str, Any]:
+        # issue #671: merge a partial patch into the order artifacts JSON blob
+        # (values verbatim — byte-identical passthrough, no reformatting).
+        # Orders that never ran a build keep artifacts untouched, so the
+        # storefront's "no image tag, no card" rule stays machine-checkable.
+        order = await self.get_order(order_no)
+        if order is None:
+            raise ValueError(f"order not found: {order_no}")
+        merged = {**order["artifacts"], **patch}
+        await self.db().execute(
+            "UPDATE orders SET artifacts=?, updated_at=? WHERE order_no=?",
+            (json.dumps(merged, ensure_ascii=False), time.time(), order_no),
+        )
+        await self.db().commit()
+        await self.audit(order_no, "artifacts_merged", {"keys": sorted(patch.keys())})
+        return merged
+
     async def set_repo(self, order_no: str, repo: str) -> None:
         await self.db().execute(
             "UPDATE orders SET repo=?, updated_at=? WHERE order_no=?", (repo, time.time(), order_no)

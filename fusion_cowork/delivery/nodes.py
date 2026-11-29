@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+from pathlib import Path
 from typing import Any, Dict, List
 
 from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
@@ -377,6 +379,128 @@ class SyncIssuesNode(BaseNode):
                 status=NodeStatus.SUCCESS,
                 data={"synced": synced, "errors": errors, "overdue": overdue},
                 summary=f"synced {synced} issues, {len(overdue)} SLA overdue",
+            )
+        finally:
+            await store.close()
+
+
+@register_node
+class BuildArtifactNode(BaseNode):
+    name = "build_artifact"
+    display_name = "构建交付产物"  # i18n: user-facing
+    category = NodeCategory.LOGIC
+    description = "run ArtifactBundleBuilder for an order and record the manifest into artifacts (issue #671)"
+    icon = "package"
+    default_label = "构建交付产物"  # i18n: user-facing
+
+    def get_params_schema(self) -> Dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "order_no": {"type": "string", "description": "delivery order number"},
+                "name": {"type": "string", "description": "artifact name (registry-safe)"},
+                "version": {"type": "string", "description": "artifact version"},
+                "build_context": {"type": "string", "description": "docker build context directory"},
+                "dockerfile": {"type": "string", "description": "dockerfile path relative to build_context"},
+                "registry": {"type": "string", "description": "registry host (required when push=true)"},
+                "push": {"type": "boolean", "description": "push image after build"},
+                "install_sh": {"type": "string", "description": "install.sh path to bundle"},
+                "readme": {"type": "string", "description": "README path to bundle"},
+                "deployment_manifest": {"type": "string", "description": "deployment manifest path to bundle"},
+                "signing_key": {"type": "string", "description": "private key path for bundle signing"},
+                "out_dir": {"type": "string", "description": "artifact output directory"},
+                "build_timeout_sec": {"type": "number", "description": "docker build timeout"},
+                "db_path": {"type": "string", "description": "delivery db override"},
+            },
+            "required": ["order_no", "name", "version", "build_context"],
+        }
+
+    async def execute(self, inputs: Dict[str, Any]) -> NodeResult:
+        # issue #671: invoke fusion-executor ArtifactBundleBuilder at the
+        # order's build stage and record the resulting manifest into the
+        # order artifacts JSON — image.tag/digest, manifest_sha256,
+        # signature, bundle file pointers — all byte-identical passthrough.
+        params = self.config.params or {}
+        order_no = str(params.get("order_no") or inputs.get("order_no") or "").strip()
+        if not order_no:
+            return NodeResult(status=NodeStatus.FAILED, error="order_no required", summary="order_no missing")
+        name = str(params.get("name") or inputs.get("name") or "").strip()
+        version = str(params.get("version") or inputs.get("version") or "").strip()
+        build_context = str(params.get("build_context") or inputs.get("build_context") or "").strip()
+        if not (name and version and build_context):
+            return NodeResult(
+                status=NodeStatus.FAILED,
+                error="name, version and build_context required",
+                summary="artifact config incomplete",
+            )
+        try:
+            from fusion_executor.artifact_bundle import ArtifactBundleBuilder, ArtifactBundleConfig
+        except Exception as e:
+            logger.error(f"[build_artifact] fusion-executor unavailable: {e}")
+            return NodeResult(
+                status=NodeStatus.FAILED,
+                error=f"fusion-executor not installed: {e}",
+                summary="builder dependency missing",
+            )
+        cfg = ArtifactBundleConfig(
+            name=name,
+            version=version,
+            build_context=build_context,
+            dockerfile=str(params.get("dockerfile") or "Dockerfile"),
+            registry=params.get("registry") or None,
+            push=bool(params.get("push", False)),
+            install_sh=params.get("install_sh") or None,
+            readme=params.get("readme") or None,
+            deployment_manifest=params.get("deployment_manifest") or None,
+            signing_key=params.get("signing_key") or None,
+            out_dir=params.get("out_dir") or None,
+        )
+        if params.get("build_timeout_sec"):
+            cfg.build_timeout_sec = float(params["build_timeout_sec"])
+        builder = ArtifactBundleBuilder()
+        try:
+            manifest = await asyncio.to_thread(builder.build, cfg)
+        except Exception as e:
+            logger.error(f"[build_artifact] order={order_no} build failed: {e}")
+            return NodeResult(status=NodeStatus.FAILED, error=str(e), summary="artifact build failed")
+        # byte-identical passthrough: manifest fields land verbatim in the
+        # order artifacts JSON (no image key when push was not requested).
+        # bundle_files gains a "manifest" pointer so the download surface can
+        # serve artifact-manifest.json alongside install.sh/README/deploy.
+        files = dict(manifest.get("files", {}))
+        out_dir = (
+            Path(params["out_dir"]).expanduser()
+            if params.get("out_dir")
+            else Path(build_context).expanduser() / "dist" / "artifacts"
+        )
+        mp = out_dir / "artifact-manifest.json"
+        if mp.is_file():
+            files["manifest"] = {"path": str(mp), "sha256": hashlib.sha256(mp.read_bytes()).hexdigest()}
+        patch: Dict[str, Any] = {
+            "manifest_sha256": manifest.get("manifest_sha256", ""),
+            "bundle_files": files,
+        }
+        if manifest.get("image") is not None:
+            patch["image"] = manifest["image"]
+        if manifest.get("signature") is not None:
+            patch["signature"] = manifest["signature"]
+        store = _open_store(params.get("db_path", ""))
+        await store.connect()
+        try:
+            await store.merge_artifacts(order_no, patch)
+            logger.info(
+                f"[build_artifact] order={order_no} manifest={manifest.get('manifest_sha256', '')[:12]} "
+                f"image={bool(patch.get('image'))} signed={bool(patch.get('signature'))}"
+            )
+            return NodeResult(
+                status=NodeStatus.SUCCESS,
+                data={
+                    "order_no": order_no,
+                    "manifest_sha256": patch["manifest_sha256"],
+                    "image": patch.get("image"),
+                    "signature": patch.get("signature"),
+                },
+                summary=f"order {order_no} artifact manifest recorded",
             )
         finally:
             await store.close()
