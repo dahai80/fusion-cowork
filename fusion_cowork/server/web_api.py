@@ -2323,6 +2323,7 @@ def create_web_app(
                 status_code=401,
                 content={"error": {"code": "unauthorized", "message": "missing or invalid api key"}},
             )
+
         # issue #565: service credential scope — the storefront bff key may only
         # drive the run lifecycle endpoints (create/poll/retry) plus the invite
         # token surface (#609, site /invite activation); everything else
@@ -2333,12 +2334,22 @@ def create_web_app(
         # web-shell#199: the demand direct-ingest surface is also machine-to-
         # machine (site intake mirrors leads into the engine), so it rides the
         # same service scope — POST-only is enforced by the endpoint itself.
+        # issue #677: delivery order reads (list/detail/bundle/bundle files)
+        # are also storefront-surface — the site delivery card renders from
+        # them, so both service credential classes get GET-only scope; writes
+        # (/approve) stay user-key territory.
+        def _delivery_read_ok() -> bool:
+            return request.method == "GET" and (
+                request.url.path == "/api/delivery/orders" or request.url.path.startswith("/api/delivery/orders/")
+            )
+
         if key_info.get("key_id") == "identity-service":
             _svc_ok = (
                 request.url.path.startswith("/api/runs")
                 or request.url.path.startswith("/api/delivery/invites")
                 or request.url.path.startswith("/api/permissions")
                 or request.url.path.startswith("/api/demand/leads")
+                or _delivery_read_ok()
             )
             if not _svc_ok:
                 logger.warning(f"web API identity service token out of scope: {request.url.path}")
@@ -2349,7 +2360,11 @@ def create_web_app(
                     },
                 )
             return await call_next(request)
-        _svc_ok = request.url.path.startswith("/api/runs") or request.url.path.startswith("/api/delivery/invites")
+        _svc_ok = (
+            request.url.path.startswith("/api/runs")
+            or request.url.path.startswith("/api/delivery/invites")
+            or _delivery_read_ok()
+        )
         if key_info.get("key_id") == "service" and not _svc_ok:
             logger.warning(f"web API service key out of scope: {request.url.path}")
             return JSONResponse(
