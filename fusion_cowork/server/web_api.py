@@ -685,6 +685,7 @@ class RunRegistry:
             execution = None
         if execution is not None:
             record["steps"] = [RunRegistry._step_dict(s) for s in execution.steps]
+            self._apply_stage_retry_attempt(record)
             # issue #461: per-run token/spend attribution — rolled live with events
             record["tokens"] = _token_rollup(record["steps"])
             record["spend_usd"] = _spend_usd(record["tokens"]["total_tokens"])
@@ -771,6 +772,25 @@ class RunRegistry:
             # issue #554: LLM JSON repair-ladder trigger count for this step (0 = no repair)
             "json_repairs": int(getattr(s, "json_repairs", 0) or 0),
         }
+
+    @staticmethod
+    def _apply_stage_retry_attempt(record: Dict[str, Any]) -> None:
+        # issue #676: cross-execution attempt index for a retried stage — the engine restarts
+        # attempt numbering per execution, so the registry stamps the cumulative attempt count
+        # (and the previous error, #182 attempt_errors continuity) onto the retried node's steps
+        retry = record.get("stage_retry") or {}
+        node_id = str(retry.get("node_id") or "")
+        if not node_id:
+            return
+        attempt = int(retry.get("attempt") or 1)
+        prev_err = str(retry.get("previous_error") or "")
+        for s in record.get("steps") or []:
+            if isinstance(s, dict) and s.get("node_id") == node_id:
+                s["attempt"] = max(int(s.get("attempt") or 1), attempt)
+                if prev_err:
+                    errs = s.setdefault("attempt_errors", [])
+                    if prev_err not in errs:
+                        errs.insert(0, prev_err)
 
     def list(self, space_id: str = "") -> List[Dict[str, Any]]:
         self._gc()
@@ -1037,6 +1057,7 @@ class RunRegistry:
                 **engine_kwargs,
             )
             record["steps"] = [RunRegistry._step_dict(s) for s in execution.steps]
+            self._apply_stage_retry_attempt(record)
             record["artifacts"] = _collect_artifacts(execution.steps)
             # issue #461: terminal token/spend attribution
             record["tokens"] = _token_rollup(record["steps"])
@@ -1396,6 +1417,117 @@ class RunRegistry:
             "resume_of": run_id,
             "snapshot_steps": len(resume_steps),
             "context": stats,
+        }
+
+    # issue #676: per-stage retry — relaunch the SAME run in place: the failed stage + its
+    # downstream re-execute, unchanged prior outputs (upstream successes and independent
+    # branches) replay from the resume snapshot. Differs from resume_from (#226): no new
+    # run_id — the run keeps its identity, history and labels.
+    def retry_stage(self, run_id: str, stage_id: str) -> Dict[str, Any]:
+        record = self._runs.get(run_id)
+        if not record:
+            raise KeyError(run_id)
+        if record["status"] in self._ACTIVE_RUN_STATUSES:
+            raise ValueError("not_terminal")
+        wf_def = record.get("workflow_def") or {}
+        if not wf_def:
+            raise ValueError("no_workflow_def")
+        steps = record.get("steps") or []
+        if not any(
+            s.get("node_id") == stage_id
+            and str(s.get("status", "")).lower() == "failed"
+            and not s.get("user_correction")
+            for s in steps
+            if isinstance(s, dict)
+        ):
+            raise ValueError("stage_not_failed")
+        from ..engine import Workflow
+
+        wf = Workflow.from_dict(wf_def)
+        if not wf.nodes:
+            raise ValueError("no_valid_nodes")
+        # descendants of the failed stage must re-run — their prior outputs (if any) are stale
+        descendants: set = set()
+        frontier = [stage_id]
+        while frontier:
+            cur = frontier.pop()
+            for edge in wf.edges:
+                if edge.source_id == cur and edge.target_id not in descendants:
+                    descendants.add(edge.target_id)
+                    frontier.append(edge.target_id)
+        descendants.discard(stage_id)
+        resume_steps = [
+            dict(s)
+            for s in steps
+            if isinstance(s, dict)
+            and str(s.get("status", "")).lower() in ("success", "completed")
+            and s.get("node_id") not in descendants
+        ]
+        # issue #182-consistent attempt index: cross-execution attempt count for the retried stage —
+        # seeded from failed steps still visible in the timeline, accumulated per node in
+        # stage_retry_attempts (later retries see a truncated timeline, the map keeps the count)
+        n_failed = sum(
+            1
+            for s in steps
+            if isinstance(s, dict) and s.get("node_id") == stage_id and str(s.get("status", "")).lower() == "failed"
+        )
+        previous_error = next(
+            (
+                str(s.get("error") or "")
+                for s in reversed(steps)
+                if isinstance(s, dict) and s.get("node_id") == stage_id and s.get("status") == "failed"
+            ),
+            "",
+        )
+        attempts_map = record.setdefault("stage_retry_attempts", {})
+        # base = in-execution attempt of the last failed step (retry budget may have burned 2+ attempts)
+        last_failed_attempt = max(
+            (
+                int(s.get("attempt") or 1)
+                for s in steps
+                if isinstance(s, dict) and s.get("node_id") == stage_id and str(s.get("status", "")).lower() == "failed"
+            ),
+            default=1,
+        )
+        attempt = int(attempts_map.get(stage_id) or max(n_failed, last_failed_attempt)) + 1
+        attempts_map[stage_id] = attempt
+        old = self._tasks.get(run_id)
+        if old and not old.done():
+            old.cancel()
+        record["status"] = "running"
+        record["error"] = ""
+        record["paused_reason"] = ""
+        record["stage_retry"] = {
+            "node_id": stage_id,
+            "attempt": attempt,
+            "previous_error": previous_error,
+            "at": time.time(),
+        }
+        self._last_event[run_id] = time.time()
+        task = asyncio.create_task(self._execute(run_id, wf, resume_steps=resume_steps))
+        self._tasks[run_id] = task
+        self._persist(run_id)
+        self._broadcast(
+            run_id,
+            {
+                "event": "run_stage_retry",
+                "at": time.time(),
+                "node_id": stage_id,
+                "attempt": attempt,
+                "run": self._public(record),
+            },
+        )
+        logger.warning(
+            f"[{run_id}] stage retry: node={stage_id} attempt={attempt} snapshot={len(resume_steps)} steps reused, "
+            f"stage + {len(descendants)} downstream node(s) re-execute"
+        )
+        return {
+            "status": "running",
+            "run_id": run_id,
+            "retried_stage": stage_id,
+            "attempt": attempt,
+            "snapshot_steps": len(resume_steps),
+            "downstream_reexecuted": sorted(descendants),
         }
 
     # issue #489: rewind re-entry key — idempotent return when (run_id, node_id) match and the produced run is still active
@@ -3172,6 +3304,40 @@ def create_web_app(
                 status_code=400,
                 detail={"code": "bad_request", "message": f"无法重跑: {msg}"},  # # i18n: user-facing
             ) from exc  # i18n: user-facing
+
+    # ── issue #676: per-stage retry — re-execute a failed stage + its downstream in place (same run_id) ──
+    @app.post("/api/runs/{run_id}/stages/{stage_id}/retry")
+    async def runs_stage_retry(run_id: str, stage_id: str):
+        try:
+            return runs.retry_stage(run_id, stage_id)
+        except KeyError:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "not_found", "message": f"运行不存在: {run_id}"},  # i18n: user-facing
+            ) from None
+        except ValueError as exc:
+            msg = str(exc)
+            if msg == "not_terminal":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "not_terminal",
+                        "message": f"运行仍在执行, 不可重试: {run_id}",
+                    },  # i18n: user-facing
+                ) from exc
+            if msg == "stage_not_failed":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "stage_not_failed",
+                        "message": f"阶段未处于失败态, 不可重试: {stage_id}",
+                    },  # i18n: user-facing
+                ) from exc
+            # no_workflow_def / no_valid_nodes / from_dict validation failure → 400
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": f"无法重试: {msg}"},  # i18n: user-facing
+            ) from exc
 
     # ── issue #489: gate-denial rewind — idempotent rewind + history (who/when/which rule) ──
     @app.post("/api/runs/{run_id}/rewind")
