@@ -228,16 +228,30 @@ def _parallel() -> Tuple[Dict[str, Any], Callable[[Any], Tuple[bool, str]]]:
         "edges": [],
     }
 
-    def check(execution) -> Tuple[bool, str]:
-        if execution.status.value != "success":
-            return False, f"终态 {execution.status.value}: {execution.error}"  # i18n: user-facing
-        if execution.concurrency < 2:
-            return False, f"并发未生效: concurrency={execution.concurrency}"  # i18n: user-facing
-        if execution.total_time >= 0.3:
-            return False, f"同波串行执行: {execution.total_time:.2f}s >= 0.3s"  # i18n: user-facing
+    def check(executions) -> Tuple[bool, str]:
+        # issue #664: two legs — leg 0 at concurrency=3 (parallel), leg 1 at
+        # concurrency=1 (serialized baseline). The parallel verdict compares the
+        # two spans (ratio check) instead of a fixed wall-clock ceiling, so
+        # machine load cancels out. executions is a list when engine_kwargs_list
+        # is used; a bare execution is still tolerated for direct callers.
+        legs = executions if isinstance(executions, list) else [executions]
+        par, ser = legs[0], legs[-1]
+        if par.status.value != "success":
+            return False, f"终态 {par.status.value}: {par.error}"  # i18n: user-facing
+        if par.concurrency < 2:
+            return False, f"并发未生效: concurrency={par.concurrency}"  # i18n: user-facing
+        if ser.status.value != "success":
+            return False, f"基线串行终态 {ser.status.value}: {ser.error}"  # i18n: user-facing
+        baseline = max(float(ser.total_time or 0.0), 0.05)
+        ratio = float(par.total_time or 0.0) / baseline
+        if ratio >= 0.5:
+            return (
+                False,
+                f"同波串行执行: parallel {par.total_time:.2f}s vs serialized {ser.total_time:.2f}s (ratio {ratio:.2f} >= 0.5)",  # i18n: user-facing
+            )
         return (
             True,
-            f"3 节点同波并行 (concurrency={execution.concurrency}, {execution.total_time:.2f}s)",  # i18n: user-facing
+            f"3 节点同波并行 (concurrency={par.concurrency}, parallel {par.total_time:.2f}s vs serialized {ser.total_time:.2f}s, ratio {ratio:.2f})",  # i18n: user-facing
         )  # i18n: user-facing
 
     return d, check
@@ -305,13 +319,22 @@ class OrchestrationBenchmark:
             check: Callable[[Any], Tuple[bool, str]],
             pre: Optional[Callable[[], None]] = None,
             engine_kwargs: Optional[Dict[str, Any]] = None,
+            engine_kwargs_list: Optional[List[Dict[str, Any]]] = None,
         ) -> None:
             t0 = time.time()
             try:
                 if pre:
                     pre()
-                execution = await asyncio.wait_for(engine.execute(_wf(wf_def), **(engine_kwargs or {})), timeout=60)
-                ok, detail = check(execution)
+                if engine_kwargs_list:
+                    # issue #664: multi-leg scenarios — each leg runs the same workflow
+                    # with its own engine kwargs; the check receives the list of executions
+                    executions = []
+                    for kw in engine_kwargs_list:
+                        executions.append(await asyncio.wait_for(engine.execute(_wf(wf_def), **(kw or {})), timeout=60))
+                    ok, detail = check(executions)
+                else:
+                    execution = await asyncio.wait_for(engine.execute(_wf(wf_def), **(engine_kwargs or {})), timeout=60)
+                    ok, detail = check(execution)
             except Exception as e:
                 ok, detail = False, f"场景异常: {e}"  # i18n: user-facing
             results.append({"name": name, "ok": ok, "detail": detail, "duration": round(time.time() - t0, 3)})
@@ -346,16 +369,17 @@ class OrchestrationBenchmark:
                 {"name": "type_coercion", "ok": ok, "detail": detail, "duration": round(time.time() - t0, 3)}
             )
 
-        for name, wf_def, check, ekw in (
-            ("linear_chain", *_linear(), None),
-            ("diamond_fanout", *_diamond(), None),
-            ("retry_on_failure", *_retry(), None),
-            ("wave_parallel", *_parallel(), {"concurrency": 3}),
-            ("sub_workflow_nesting", *_subworkflow(), None),
+        for name, wf_def, check, ekw, ekw_list in (
+            ("linear_chain", *_linear(), None, None),
+            ("diamond_fanout", *_diamond(), None, None),
+            ("retry_on_failure", *_retry(), None, None),
+            # issue #664: parallel leg + serialized baseline leg — ratio check, load-independent
+            ("wave_parallel", *_parallel(), None, [{"concurrency": 3}, {"concurrency": 1}]),
+            ("sub_workflow_nesting", *_subworkflow(), None, None),
         ):
             if scenarios and name not in scenarios:
                 continue
-            await run_case(name, wf_def, check, engine_kwargs=ekw)
+            await run_case(name, wf_def, check, engine_kwargs=ekw, engine_kwargs_list=ekw_list)
         if not scenarios or "type_coercion" in scenarios:
             await run_coercion()
         passed = sum(1 for r in results if r["ok"])
