@@ -1403,9 +1403,7 @@ class WorkflowEngine:
             # issue #656: tag failed runs with a taxonomy class at failure time
             if execution.status == WorkflowStatus.FAILED and not execution.failure_tags:
                 execution.failure_tags = failure_tags_for_run(execution.steps, execution.attribution)
-                logger.info(
-                    f"[{exec_id}] failure taxonomy: {execution.failure_tags} (workflow={workflow.id})"
-                )
+                logger.info(f"[{exec_id}] failure taxonomy: {execution.failure_tags} (workflow={workflow.id})")
             # issue #465: exception bypass also clears in-wave state (the terminal cleanup block only covers the normal loop exit path)
             self._wave_running.pop(exec_id, None)
             self._interrupt_events.pop(exec_id, None)
