@@ -9,7 +9,7 @@ import logging
 
 import pytest
 
-from fusion_cowork.engine.node import BaseNode, NodeResult, NodeStatus, register_node
+from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
 from fusion_cowork.nodes import import_all_nodes
 
 import_all_nodes()
@@ -24,7 +24,7 @@ SVC_KEY = "svc-key-676"
 class Flaky676Node(BaseNode):
     name = "flaky_676"
     display_name = "Flaky676"
-    category = "logic"
+    category = NodeCategory.LOGIC
     description = "test-only: fails the first call per node_id, succeeds after"
     _calls: dict = {}
 
@@ -42,7 +42,7 @@ class Flaky676Node(BaseNode):
 class Count676Node(BaseNode):
     name = "count_676"
     display_name = "Count676"
-    category = "logic"
+    category = NodeCategory.LOGIC
     description = "test-only: always succeeds, counts calls per node_id"
     _calls: dict = {}
 
