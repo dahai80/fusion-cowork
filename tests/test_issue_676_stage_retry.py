@@ -9,7 +9,7 @@ import logging
 
 import pytest
 
-from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
+from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeRegistry, NodeResult, NodeStatus, register_node
 from fusion_cowork.nodes import import_all_nodes
 
 import_all_nodes()
@@ -56,6 +56,10 @@ class Count676Node(BaseNode):
 
 @pytest.fixture(autouse=True)
 def _reset_counters():
+    # shard/full-suite runs: an earlier test may have wiped the class-level registry —
+    # re-register our inline nodes (idempotent: same class object passes the anti-hijack check)
+    NodeRegistry.register(Flaky676Node, force=True)
+    NodeRegistry.register(Count676Node, force=True)
     Flaky676Node._calls = {}
     Count676Node._calls = {}
     yield
