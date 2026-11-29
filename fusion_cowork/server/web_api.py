@@ -7073,6 +7073,90 @@ def create_web_app(
         logger.info(f"[delivery] invite consumed: {_invite_log_tag(token)} order={order_no}")
         return _invite_payload(invite or {"order_no": order_no}, consumed=True)
 
+    # ── issue #671: artifact bundle surface — build manifest + file downloads ──
+    # The storefront delivery card reads image/signature fields off the order
+    # detail (artifacts JSON is returned verbatim); these routes serve the
+    # bundle bytes. Files are sha256-verified before serving.
+
+    def _serve_bundle_file(order: dict, key: str) -> Response:
+        import hashlib as _hashlib
+        from pathlib import Path as _Path
+
+        files = (order.get("artifacts") or {}).get("bundle_files") or {}
+        entry = files.get(key)
+        if not isinstance(entry, dict) or not entry.get("path"):
+            raise HTTPException(
+                status_code=404, detail={"code": "unknown_file", "message": f"bundle file not found: {key}"}
+            )
+        p = _Path(str(entry["path"]))
+        if not p.is_file():
+            logger.warning(f"[delivery] bundle file missing on disk: order={order.get('order_no')} key={key}")
+            raise HTTPException(
+                status_code=404, detail={"code": "file_missing", "message": f"bundle file missing: {key}"}
+            )
+        data = p.read_bytes()
+        digest = _hashlib.sha256(data).hexdigest()
+        if entry.get("sha256") and digest != entry["sha256"]:
+            logger.error(f"[delivery] bundle integrity violation: order={order.get('order_no')} key={key}")
+            raise HTTPException(
+                status_code=409, detail={"code": "integrity_violation", "message": f"bundle file hash mismatch: {key}"}
+            )
+        return Response(
+            content=data,
+            media_type="application/octet-stream",
+            headers={"X-Bundle-Sha256": digest, "Content-Disposition": f'attachment; filename="{key}"'},
+        )
+
+    @app.get("/api/delivery/orders/{order_no}/bundle")
+    async def delivery_order_bundle(order_no: str):
+        async with _delivery_store() as store:
+            order = await store.get_order(order_no)
+            if order is None:
+                raise HTTPException(
+                    status_code=404, detail={"code": "not_found", "message": f"order 不存在: {order_no}"}
+                )
+        a = order.get("artifacts") or {}
+        if not a.get("manifest_sha256"):
+            # negative path: orders without a build expose no bundle (and no
+            # image key in artifacts) — machine-checkable "no image tag, no card"
+            raise HTTPException(
+                status_code=404, detail={"code": "bundle_not_built", "message": f"order 未构建产物: {order_no}"}
+            )
+        logger.info(f"[delivery] bundle summary: order={order_no} sha={a['manifest_sha256'][:12]}")
+        return {
+            "order_no": order_no,
+            "manifest_sha256": a["manifest_sha256"],
+            "image": a.get("image"),
+            "signature": a.get("signature"),
+            "bundle_files": sorted((a.get("bundle_files") or {}).keys()),
+        }
+
+    @app.get("/api/delivery/orders/{order_no}/bundle/files/{key}")
+    async def delivery_order_bundle_file(order_no: str, key: str):
+        async with _delivery_store() as store:
+            order = await store.get_order(order_no)
+            if order is None:
+                raise HTTPException(
+                    status_code=404, detail={"code": "not_found", "message": f"order 不存在: {order_no}"}
+                )
+        return _serve_bundle_file(order, key)
+
+    @app.get("/api/delivery/invites/{token}/bundle/files/{key}")
+    async def delivery_invite_bundle_file(token: str, key: str):
+        async with _delivery_store() as store:
+            invite = await store.peek_invite(token)
+            if invite is None or invite["used_at"] or invite["expires_at"] < time.time():
+                raise HTTPException(
+                    status_code=404, detail={"code": "token_unavailable", "message": "invite token not found"}
+                )
+            order = await store.get_order(invite["order_no"])
+            if order is None:
+                raise HTTPException(
+                    status_code=404, detail={"code": "not_found", "message": f"order 不存在: {invite['order_no']}"}
+                )
+        logger.info(f"[delivery] invite bundle download: order={invite['order_no']} key={key}")
+        return _serve_bundle_file(order, key)
+
     # ── P2 W12/W13 space collaboration surface — space-domain sub-app mount (SSE / WS / artifacts included) ──
     app.mount("/api/space", space_api)
 
