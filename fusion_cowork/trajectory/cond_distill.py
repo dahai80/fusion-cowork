@@ -65,30 +65,71 @@ def _extract_condition_var(cond: Dict[str, Any]) -> str:
     return str(cond.get("var", "") or "")
 
 
+_COMPILE_RETRIES_ENV = "FUSION_COWORK_COMPILE_RETRIES"
+
+
+def _compile_retry_attempts() -> int:
+    # Response-level retry budget for the compile extraction call (the HTTP
+    # layer already retries via fusion-core). Default 2. fusion-mlx under
+    # load can return 200s with empty/no-JSON bodies (long-horizon v19/v20
+    # logs: 5 empty replies, every one rescued by the harness's retry) —
+    # a single-shot extraction turns that into a silently empty plan.
+    raw = str(os.environ.get(_COMPILE_RETRIES_ENV, "")).strip()
+    if not raw:
+        return 2
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 2
+
+
+def _parse_plan_reply(content: str) -> Dict[str, Any] | None:
+    # Parse one LLM reply into a plan; None marks an unusable reply (the
+    # caller retries). Keeps the legacy brace-slice + shape checks.
+    start = content.find("{")
+    end = content.rfind("}")
+    if start == -1 or end <= start:
+        logger.warning("cond_distill: no JSON in LLM reply")
+        return None
+    try:
+        plan = json.loads(content[start : end + 1])
+    except json.JSONDecodeError:
+        logger.warning("cond_distill: LLM reply is not valid JSON")
+        return None
+    steps = plan.get("steps") if isinstance(plan, dict) else None
+    if not isinstance(steps, list):
+        logger.warning("cond_distill: LLM reply has no steps list")
+        return None
+    return plan
+
+
 async def extract_plan(client: Any, evidence: List[Dict[str, Any]], model: str = "") -> Dict[str, Any]:
     # One LLM call compiles trajectories into a condition-DSL plan.
     # Caller picks model explicitly; empty model falls back to
     # FUSION_MLX_MODEL env, then the fleet default chat model.
+    # Response-level retry: empty / no-JSON / malformed replies are retried
+    # (FUSION_COWORK_COMPILE_RETRIES, default 2, 0 disables); only a valid
+    # steps plan returns early, so success paths are identical to single-shot.
     messages = [
         {"role": "system", "content": CONDITION_SYSTEM_PROMPT},
         {"role": "user", "content": json.dumps(evidence, ensure_ascii=False, default=str)[:12000]},
     ]
     resolved_model = (model or os.environ.get("FUSION_MLX_MODEL", "") or "Qwen3.8-27B-4bit").strip()
-    resp = await client.chat(model=resolved_model, messages=messages, temperature=0.0, max_tokens=1500)
-    content = resp.content if hasattr(resp, "content") else str(resp)
-    start = content.find("{")
-    end = content.rfind("}")
-    if start == -1 or end <= start:
-        logger.warning("cond_distill: no JSON in LLM reply, empty plan")
+    attempts = 1 + _compile_retry_attempts()
+    plan: Dict[str, Any] | None = None
+    for attempt in range(attempts):
+        resp = await client.chat(model=resolved_model, messages=messages, temperature=0.0, max_tokens=1500)
+        content = resp.content if hasattr(resp, "content") else str(resp)
+        if not str(content or "").strip():
+            logger.warning("cond_distill: empty LLM reply, attempt %d/%d", attempt + 1, attempts)
+            continue
+        plan = _parse_plan_reply(str(content))
+        if plan is not None:
+            break
+    if plan is None:
+        logger.warning("cond_distill: unusable LLM reply after %d attempt(s), empty plan", attempts)
         return {"steps": []}
-    try:
-        plan = json.loads(content[start : end + 1])
-    except json.JSONDecodeError:
-        logger.warning("cond_distill: LLM reply is not valid JSON, empty plan")
-        return {"steps": []}
-    steps = plan.get("steps") if isinstance(plan, dict) else None
-    if not isinstance(steps, list):
-        return {"steps": []}
+    steps = plan.get("steps")
     clean = [s for s in steps if isinstance(s, dict) and str(s.get("node", "") or "")]
     # issue #638 follow-up: port routing is deterministic, not an LLM decision.
     # Recorded input bindings (port -> [source_id, source_output]) are copied

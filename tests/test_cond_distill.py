@@ -319,3 +319,104 @@ class TestCompiledWorkflowRuns:
         assert execution.status == WorkflowStatus.SUCCESS
         assert sink.ran is False
         assert execution.steps[1].status == NodeStatus.SKIPPED
+
+
+class TestCompileRetry:
+    # fusion-mlx under load returns 200s with empty/no-JSON bodies
+    # (long-horizon v19/v20: 5 empty replies, all rescued by retry) —
+    # the compile extraction must retry instead of silently returning an
+    # empty plan. FUSION_COWORK_COMPILE_RETRIES=0 disables.
+
+    async def test_empty_reply_then_valid_is_retried(self, monkeypatch):
+        monkeypatch.delenv("FUSION_COWORK_COMPILE_RETRIES", raising=False)
+
+        class Stub:
+            def __init__(self):
+                self.calls = 0
+
+            async def chat(self, model, messages, **kw):
+                self.calls += 1
+                if self.calls == 1:
+                    return SimpleNamespace(content="")
+                return SimpleNamespace(content='{"steps": [{"node": "sink"}]}')
+
+        stub = Stub()
+        plan = await extract_plan(stub, [{"node": "sink"}])
+        assert len(plan["steps"]) == 1
+        assert stub.calls == 2
+
+    async def test_junk_reply_then_valid_is_retried(self, monkeypatch):
+        monkeypatch.delenv("FUSION_COWORK_COMPILE_RETRIES", raising=False)
+
+        class Stub:
+            def __init__(self):
+                self.calls = 0
+
+            async def chat(self, model, messages, **kw):
+                self.calls += 1
+                if self.calls == 1:
+                    return SimpleNamespace(content="no json at all")
+                return SimpleNamespace(content='{"steps": [{"node": "sink"}]}')
+
+        stub = Stub()
+        plan = await extract_plan(stub, [])
+        assert plan["steps"][0]["node"] == "sink"
+        assert stub.calls == 2
+
+    async def test_all_attempts_fail_yields_empty_plan(self, monkeypatch):
+        monkeypatch.delenv("FUSION_COWORK_COMPILE_RETRIES", raising=False)
+
+        class Stub:
+            def __init__(self):
+                self.calls = 0
+
+            async def chat(self, model, messages, **kw):
+                self.calls += 1
+                return SimpleNamespace(content="")
+
+        stub = Stub()
+        plan = await extract_plan(stub, [])
+        assert plan == {"steps": []}
+        assert stub.calls == 3  # 1 + default 2 retries
+
+    async def test_retry_disabled_by_env_zero(self, monkeypatch):
+        monkeypatch.setenv("FUSION_COWORK_COMPILE_RETRIES", "0")
+
+        class Stub:
+            def __init__(self):
+                self.calls = 0
+
+            async def chat(self, model, messages, **kw):
+                self.calls += 1
+                return SimpleNamespace(content="")
+
+        stub = Stub()
+        plan = await extract_plan(stub, [])
+        assert plan == {"steps": []}
+        assert stub.calls == 1
+
+    async def test_valid_first_reply_is_single_call(self, monkeypatch):
+        monkeypatch.delenv("FUSION_COWORK_COMPILE_RETRIES", raising=False)
+
+        class Stub:
+            def __init__(self):
+                self.calls = 0
+
+            async def chat(self, model, messages, **kw):
+                self.calls += 1
+                return SimpleNamespace(content='{"steps": [{"node": "sink"}]}')
+
+        stub = Stub()
+        plan = await extract_plan(stub, [])
+        assert len(plan["steps"]) == 1
+        assert stub.calls == 1
+
+    async def test_non_string_content_coerced(self, monkeypatch):
+        monkeypatch.delenv("FUSION_COWORK_COMPILE_RETRIES", raising=False)
+
+        class Stub:
+            async def chat(self, model, messages, **kw):
+                return SimpleNamespace(content='{"steps": [{"node": "sink"}]}')
+
+        plan = await extract_plan(Stub(), [])
+        assert plan["steps"][0]["node"] == "sink"
