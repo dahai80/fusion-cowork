@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.154
-updated: 2026-11-29
+version: 0.5.155
+updated: 2026-11-30
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -17,6 +17,11 @@ source_of_truth:
 
 # Changelog
 
+
+## v0.5.155 (delivery read scope #677 + per-stage retry #676)
+
+- **#677 (PR #678)**: delivery order reads enter the service credential scope — both the identity-service JWT class and the static `FUSION_COWORK_SERVICE_KEY` get GET-only scope on `/api/delivery/orders` + `/api/delivery/orders/*` (list/detail/bundle/bundle-file; the storefront delivery card renders from these reads); writes (`POST /approve`) stay user-key territory. Scope pass shows as 404 `not_found` on unknown orders instead of 403. `test_issue_609` service-key expectation aligned to the new contract.
+- **#676 (PR #679)**: per-stage retry — `POST /api/runs/{run_id}/stages/{stage_id}/retry` relaunches the SAME run in place: the failed stage + its DAG descendants (computed from workflow edges, not timeline order) re-execute; upstream successes and independent branches replay from the resume snapshot (no double-paid model work). Machine-readable errors (404 `not_found` / 409 `not_terminal` / 409 `stage_not_failed` / 400 `bad_request`); cross-execution attempt index (#182-consistent) kept in `stage_retry_attempts` and stamped onto the retried node's steps with the previous error prepended to `attempt_errors`; run record exposes `stage_retry` + SSE `run_stage_retry`; auth = run-lifecycle scope (identity-service + static service key + user key). Tests `tests/test_issue_676_stage_retry.py` (8 cases).
 
 ## v0.5.154 (plan cache + dead-branch pruning + prompt evolution + delivery surface)
 
