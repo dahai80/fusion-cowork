@@ -30,6 +30,7 @@ from ..observability.trace import set_trace_id
 from ._harness_guard import harness_import_error
 from .evidence import canonical_output_bytes as _evidence_bytes
 from .executors import NodeExecutionContext, executor_for_node, executor_names
+from .failure_taxonomy import failure_tags_for_run
 from .hooks import HookEvent
 from .kernel_gates import (
     attribute_node_failure,
@@ -411,6 +412,10 @@ class WorkflowExecution:
     # issue #571: MAST attribution of the first failing node (mode/cluster/confidence/evidence;
     # enabled with FUSION_COWORK_FAILURE_ATTRIBUTION=1, None by default)
     attribution: Optional[Dict[str, Any]] = None
+    # issue #656: failure taxonomy tags recorded at failure time (six cause classes;
+    # deterministic classification, MAST verdict wins when present) — feeds the
+    # monthly public failure postmortem
+    failure_tags: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1395,6 +1400,12 @@ class WorkflowEngine:
         finally:
             execution.completed_at = time.time()
             execution.total_time = execution.completed_at - execution.started_at
+            # issue #656: tag failed runs with a taxonomy class at failure time
+            if execution.status == WorkflowStatus.FAILED and not execution.failure_tags:
+                execution.failure_tags = failure_tags_for_run(execution.steps, execution.attribution)
+                logger.info(
+                    f"[{exec_id}] failure taxonomy: {execution.failure_tags} (workflow={workflow.id})"
+                )
             # issue #465: exception bypass also clears in-wave state (the terminal cleanup block only covers the normal loop exit path)
             self._wave_running.pop(exec_id, None)
             self._interrupt_events.pop(exec_id, None)
