@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.156
+version: 0.5.157
 updated: 2026-11-30
 owner: "@dahai"
 source_of_truth:
@@ -17,6 +17,12 @@ source_of_truth:
 
 # Changelog
 
+
+## v0.5.157 (benchmark barrier de-flake #686 + per-run budget read surface #684 + compile drop metrics #683)
+
+- **PR #686**: `wave_parallel` orchestration benchmark scenario no longer gates on wall-clock — the parallel-vs-serialized ratio check flaked in CI when asyncio sleep wakeups were delayed unevenly between legs (observed ratio 0.78 on run 46346350095). New `bench_barrier` rendezvous probe: three barrier nodes in one wave all succeed only if the engine truly schedules the wave concurrently; a serial engine deterministically times out after 5s and fails visibly. Serialized baseline leg + ratio check removed; `concurrency >= 2` guard kept; probe state self-cleans in `finally`. Tests `tests/test_issue_466_orchestration_benchmark.py` (7 cases, incl. lone-barrier fail-visibly).
+- **PR #685** (issue #684): per-run budget read surface `GET /api/runs/{run_id}/budget` — token rollup + engine budget-funnel state (limits/hard-stop) for the flow page quota badge (plan D2). Read-only, no new accounting; funnel wired from `FUSION_COWORK_RUN_MAX_BUDGET_USD` (>0) only when the engine has no tracker; no funnel = `limits` null (badge unrendered, never faked); hard-stop detected from the run's `预算耗尽` error; 404 `not_found` unknown run; service-key in read scope. Tests `tests/test_issue_684_run_budget.py` (6 cases).
+- **PR #683**: compile schema-validity drop metrics — plan candidates dropped for schema invalidity counted and surfaced in ops telemetry instead of vanishing silently.
 
 ## v0.5.156 (compile extraction response-level retry, PR #681)
 
