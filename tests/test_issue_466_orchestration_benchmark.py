@@ -42,7 +42,7 @@ def test_probe_registration_idempotent():
     _ensure_probe_nodes()
     from fusion_cowork.engine.node import NodeRegistry
 
-    for probe in ("bench_echo", "bench_count", "bench_flaky", "bench_gate", "bench_slow"):
+    for probe in ("bench_echo", "bench_count", "bench_flaky", "bench_gate", "bench_slow", "bench_barrier"):
         assert NodeRegistry.get(probe) is not None
 
 
@@ -68,12 +68,26 @@ def test_cli_single_scenario_filter():
     assert '"total": 1' in res.output
 
 
-def test_wave_parallel_ratio_check_load_independent():
-    # issue #664: wave_parallel runs two legs (parallel + serialized baseline) and
-    # asserts on the span ratio, not a fixed wall-clock ceiling; the serialized
-    # baseline must actually have run serially
+def test_wave_parallel_barrier_concurrent():
+    # CI-flake fix (issue #466 follow-up): wave_parallel uses a rendezvous barrier
+    # instead of the wall-clock ratio check — three barrier nodes in one wave can
+    # only all succeed if the engine truly schedules them concurrently; no timing
+    # dependence under CI load
     bench = OrchestrationBenchmark()
     result = bench.run(["wave_parallel"])
     assert result["results"][0]["ok"], result["results"][0]["detail"]
-    detail = result["results"][0]["detail"]
-    assert "serialized" in detail and "ratio" in detail
+    assert "concurrency=3" in result["results"][0]["detail"]
+
+
+async def test_bench_barrier_serial_times_out():
+    # a lone barrier node has no rendezvous partners — must fail visibly, not hang
+    import asyncio
+
+    from fusion_cowork.benchmark.orchestration import _ensure_probe_nodes
+    from fusion_cowork.engine.node import NodeConfig, NodeRegistry
+
+    _ensure_probe_nodes()
+    node = NodeRegistry.create("bench_barrier", config=NodeConfig())
+    res = await asyncio.wait_for(node.execute({}), timeout=10)
+    assert res.status.value == "failed"
+    assert "serially" in (res.error or "")
