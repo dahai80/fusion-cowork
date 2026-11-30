@@ -85,7 +85,7 @@ class _StubLLM:
         self.reply = reply
         self.calls = []
 
-    async def chat(self, messages, model="", temperature=None, max_tokens=None):
+    async def chat(self, messages, model="", temperature=None, max_tokens=None, **kwargs):
         self.calls.append({"model": model, "n": len(messages)})
         return self.reply
 

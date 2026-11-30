@@ -83,6 +83,50 @@ def _compile_retry_attempts() -> int:
         return 2
 
 
+def _status_of(e: Exception) -> int | None:
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def _plan_json_schema_enabled() -> bool:
+    # Server-side schema constraint (fusion-mlx strict response_format
+    # json_schema, #514: post-generate validation + one auto-repair retry).
+    # Structured-output research (2610.33949): server-side constraints are
+    # significantly more reliable than prompt-level schema. Kill-switch for
+    # backends that reject the field.
+    return str(os.environ.get("FUSION_COWORK_COMPILE_JSON_SCHEMA", "")).strip() not in ("0", "false", "off", "no")
+
+
+# Permissive on purpose: the goal is killing the unparseable-reply failure
+# class (object + steps array + step objects), not over-constraining the
+# DSL — extra step fields stay allowed so stray output 422s are rare.
+_PLAN_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "cond_plan",
+        "schema": {
+            "type": "object",
+            "required": ["steps"],
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["node"],
+                        "properties": {
+                            "node": {"type": "string"},
+                            "id": {"type": "string"},
+                            "upstream": {"type": "array", "items": {"type": "string"}},
+                            "when": {"type": ["object", "null"]},
+                        },
+                    },
+                }
+            },
+        },
+    },
+}
+
+
 def _parse_plan_reply(content: str) -> Dict[str, Any] | None:
     # Parse one LLM reply into a plan; None marks an unusable reply (the
     # caller retries). Keeps the legacy brace-slice + shape checks.
@@ -116,9 +160,25 @@ async def extract_plan(client: Any, evidence: List[Dict[str, Any]], model: str =
     ]
     resolved_model = (model or os.environ.get("FUSION_MLX_MODEL", "") or "Qwen3.8-27B-4bit").strip()
     attempts = 1 + _compile_retry_attempts()
+    # Server-side schema constraint on the first pass; a backend that rejects
+    # the field (400/422) drops it for the remaining attempts instead of
+    # failing the compile — constraint is an optimization, not a dependency.
+    use_schema = _plan_json_schema_enabled()
     plan: Dict[str, Any] | None = None
     for attempt in range(attempts):
-        resp = await client.chat(model=resolved_model, messages=messages, temperature=0.0, max_tokens=1500)
+        kwargs: Dict[str, Any] = {}
+        if use_schema:
+            kwargs["response_format"] = _PLAN_RESPONSE_FORMAT
+        try:
+            resp = await client.chat(
+                model=resolved_model, messages=messages, temperature=0.0, max_tokens=1500, **kwargs
+            )
+        except Exception as e:
+            if use_schema and _status_of(e) in (400, 422):
+                logger.warning("cond_distill: backend rejected response_format (%s), retrying without it", e)
+                use_schema = False
+                continue
+            raise
         content = resp.content if hasattr(resp, "content") else str(resp)
         if not str(content or "").strip():
             logger.warning("cond_distill: empty LLM reply, attempt %d/%d", attempt + 1, attempts)
