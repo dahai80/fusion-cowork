@@ -2122,6 +2122,17 @@ def create_web_app(
         from ..observability.ops_telemetry import OpsTelemetry
 
         engine._ops_telemetry = OpsTelemetry.from_env()
+    # issue #684: per-run budget read surface — wire the engine budget funnel when
+    # FUSION_COWORK_RUN_MAX_BUDGET_USD is set (>0); never overrides an engine-provided
+    # tracker (CLI/injected engines win). Unset = no funnel = the budget endpoint
+    # reports limits null honestly (no fabricated values).
+    if getattr(engine, "_budget_tracker", None) is None:
+        _cap = _float_env("FUSION_COWORK_RUN_MAX_BUDGET_USD", 0.0)
+        if _cap > 0:
+            from ..ai.budget import BudgetTracker
+
+            engine._budget_tracker = BudgetTracker(max_budget_usd=_cap, enforce=True)
+            logger.info(f"budget funnel wired from env: cap ${_cap:.4f}")
     # issue #463: durable HITL — inject the approval journal into the engine (never overrides an engine-provided one; tests can inject a temp store)
     approval_journal = getattr(engine, "_approval_journal", None)
     if approval_journal is None:
@@ -3024,6 +3035,46 @@ def create_web_app(
             "relative": rel,
             "directories": directories,
             "available": True,
+        }
+
+    # ── issue #684: per-run budget-funnel read surface (flow page quota badge, plan D2) ──
+    # read-only, no new accounting: the funnel (engine BudgetTracker) is the source of
+    # truth for limits/hard-stop; per-run token usage comes from the existing rollup.
+    # No funnel wired = limits null (badge stays unrendered rather than faked).
+    @app.get("/api/runs/{run_id}/budget")
+    async def runs_budget(run_id: str):
+        record = runs.get(run_id)
+        if not record:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "not_found", "message": f"运行不存在: {run_id}"},  # i18n: user-facing
+            )
+        if record.get("steps"):
+            tokens = _token_rollup(record["steps"])
+        else:
+            tokens = record.get("tokens") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        error_text = str(record.get("error") or "")
+        hard_stop = "预算耗尽" in error_text
+        tracker = getattr(engine, "_budget_tracker", None)
+        limits = None
+        if tracker is not None:
+            try:
+                limits = tracker.to_dict()
+                limits["exceeded"] = bool(tracker.is_exceeded())
+                limits["scope"] = "engine"
+            except Exception as e:
+                logger.warning(f"budget tracker read failed (ignored): {e}")
+                limits = None
+        return {
+            "run_id": run_id,
+            "status": record.get("status"),
+            "tokens_used": tokens,
+            "spend_usd": record.get("spend_usd")
+            if record.get("spend_usd") is not None
+            else _spend_usd(int(tokens.get("total_tokens", 0) or 0)),
+            "hard_stop_triggered": hard_stop,
+            "funnel": "budget" if hard_stop else None,
+            "limits": limits,
         }
 
     @app.get("/api/runs/{run_id}")
