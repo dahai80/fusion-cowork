@@ -122,9 +122,40 @@ def _ensure_probe_nodes() -> None:
                 await asyncio.sleep(0.1)
                 return NodeResult(status=NodeStatus.SUCCESS, data={"done": True}, summary="slow")
 
+    if NodeRegistry.get("bench_barrier") is None:
+
+        @register_node
+        class BenchBarrier(BaseNode):
+            name = "bench_barrier"
+            display_name = "Bench Barrier"
+            category = NodeCategory.LOGIC
+            description = "orchestration benchmark probe: rendezvous barrier proving true in-wave concurrency"
+            icon = "🚧"
+            default_label = "BenchBarrier"
+
+            _waiters: list = []
+
+            async def execute(self, inputs: dict) -> NodeResult:
+                ev = asyncio.Event()
+                type(self)._waiters.append(ev)
+                if len(type(self)._waiters) >= 3:
+                    for w in type(self)._waiters:
+                        w.set()
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=5)
+                    return NodeResult(status=NodeStatus.SUCCESS, data={"done": True}, summary="barrier")
+                except TimeoutError:
+                    logger.warning("bench_barrier timeout: wave did not schedule 3 nodes concurrently")
+                    return NodeResult(status=NodeStatus.FAILED, error="barrier timeout: wave ran serially")
+                finally:
+                    try:
+                        type(self)._waiters.remove(ev)
+                    except ValueError:
+                        pass
+
     _PROBES_REGISTERED = True
     logger.info(
-        "orchestration benchmark probe nodes registered (bench_echo/bench_count/bench_flaky/bench_gate/bench_slow)"
+        "orchestration benchmark probe nodes registered (bench_echo/bench_count/bench_flaky/bench_gate/bench_slow/bench_barrier)"
     )
 
 
@@ -221,37 +252,27 @@ def _parallel() -> Tuple[Dict[str, Any], Callable[[Any], Tuple[bool, str]]]:
     d = {
         "name": "bench-parallel",
         "nodes": [
-            {"id": "p1", "name": "bench_slow", "config": {}},
-            {"id": "p2", "name": "bench_slow", "config": {}},
-            {"id": "p3", "name": "bench_slow", "config": {}},
+            {"id": "p1", "name": "bench_barrier", "config": {}},
+            {"id": "p2", "name": "bench_barrier", "config": {}},
+            {"id": "p3", "name": "bench_barrier", "config": {}},
         ],
         "edges": [],
     }
 
-    def check(executions) -> Tuple[bool, str]:
-        # issue #664: two legs — leg 0 at concurrency=3 (parallel), leg 1 at
-        # concurrency=1 (serialized baseline). The parallel verdict compares the
-        # two spans (ratio check) instead of a fixed wall-clock ceiling, so
-        # machine load cancels out. executions is a list when engine_kwargs_list
-        # is used; a bare execution is still tolerated for direct callers.
-        legs = executions if isinstance(executions, list) else [executions]
-        par, ser = legs[0], legs[-1]
-        if par.status.value != "success":
-            return False, f"终态 {par.status.value}: {par.error}"  # i18n: user-facing
-        if par.concurrency < 2:
-            return False, f"并发未生效: concurrency={par.concurrency}"  # i18n: user-facing
-        if ser.status.value != "success":
-            return False, f"基线串行终态 {ser.status.value}: {ser.error}"  # i18n: user-facing
-        baseline = max(float(ser.total_time or 0.0), 0.05)
-        ratio = float(par.total_time or 0.0) / baseline
-        if ratio >= 0.5:
-            return (
-                False,
-                f"同波串行执行: parallel {par.total_time:.2f}s vs serialized {ser.total_time:.2f}s (ratio {ratio:.2f} >= 0.5)",  # i18n: user-facing
-            )
+    def check(execution) -> Tuple[bool, str]:
+        # CI-flake fix (issue #466 follow-up): rendezvous barrier replaces the
+        # wall-clock ratio check — three barrier nodes in one wave can only all
+        # succeed if the engine truly schedules them concurrently. Timing is
+        # irrelevant: under heavy CI load the barrier still passes (waiters
+        # rendezvous whenever the loop gets around to scheduling them) and a
+        # serial engine deterministically times out and fails visibly.
+        if execution.status.value != "success":
+            return False, f"终态 {execution.status.value}: {execution.error}"  # i18n: user-facing
+        if execution.concurrency < 2:
+            return False, f"并发未生效: concurrency={execution.concurrency}"  # i18n: user-facing
         return (
             True,
-            f"3 节点同波并行 (concurrency={par.concurrency}, parallel {par.total_time:.2f}s vs serialized {ser.total_time:.2f}s, ratio {ratio:.2f})",  # i18n: user-facing
+            f"3 节点同波并行 (barrier rendezvous, concurrency={execution.concurrency})",  # i18n: user-facing
         )  # i18n: user-facing
 
     return d, check
@@ -303,7 +324,15 @@ class OrchestrationBenchmark:
         if pm is None:
             pm = PermissionManager(level=PermissionLevel.BYPASS)
             # After the BYPASS fallback, explicitly allow probes + built-in nodes in use
-            for tool in ("bench_echo", "bench_count", "bench_flaky", "bench_gate", "bench_slow", "sub_workflow"):
+            for tool in (
+                "bench_echo",
+                "bench_count",
+                "bench_flaky",
+                "bench_gate",
+                "bench_slow",
+                "bench_barrier",
+                "sub_workflow",
+            ):
                 pm.approve(tool)
         from ..engine.workflow import WorkflowEngine
 
@@ -373,8 +402,9 @@ class OrchestrationBenchmark:
             ("linear_chain", *_linear(), None, None),
             ("diamond_fanout", *_diamond(), None, None),
             ("retry_on_failure", *_retry(), None, None),
-            # issue #664: parallel leg + serialized baseline leg — ratio check, load-independent
-            ("wave_parallel", *_parallel(), None, [{"concurrency": 3}, {"concurrency": 1}]),
+            # CI-flake fix (issue #466 follow-up): single leg — rendezvous barrier
+            # proves in-wave concurrency without any wall-clock comparison
+            ("wave_parallel", *_parallel(), {"concurrency": 3}, None),
             ("sub_workflow_nesting", *_subworkflow(), None, None),
         ):
             if scenarios and name not in scenarios:
