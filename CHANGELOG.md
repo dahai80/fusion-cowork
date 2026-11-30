@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.157
+version: 0.5.158
 updated: 2026-11-30
 owner: "@dahai"
 source_of_truth:
@@ -17,6 +17,10 @@ source_of_truth:
 
 # Changelog
 
+
+## v0.5.158 (server-side json_schema constraint for compile extraction, PR #688)
+
+- **PR #688**: `cond_distill.extract_plan` sends a permissive `response_format` (strict json_schema: object + `steps` array + step objects with `node` required) on the first LLM pass — server-side constraints are significantly more reliable than prompt-level schema for killing the unparseable-reply failure class. A backend that rejects the field (400/422) drops it for remaining attempts instead of failing the compile (constraint is an optimization, not a dependency); kill-switch `FUSION_COWORK_COMPILE_JSON_SCHEMA=0`. Extra step fields stay allowed so stray output 422s are rare. Tests in `tests/test_cond_distill.py` + `tests/test_desk_workflow_compile.py` + `tests/test_trajectory_compile_api.py`.
 
 ## v0.5.157 (benchmark barrier de-flake #686 + per-run budget read surface #684 + compile drop metrics #683)
 
