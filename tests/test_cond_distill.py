@@ -444,3 +444,54 @@ class TestCompileRetry:
 
         plan = await extract_plan(Stub(), [])
         assert plan["steps"][0]["node"] == "sink"
+
+
+class TestCompileJsonSchema:
+    async def test_response_format_sent_by_default(self):
+        sent = {}
+
+        class Stub:
+            async def chat(self, model, messages, temperature=0.0, max_tokens=0, **kw):
+                sent.update(kw)
+                return SimpleNamespace(content='{"steps": [{"node": "sink"}]}')
+
+        plan = await extract_plan(Stub(), [])
+        assert len(plan["steps"]) == 1
+        assert sent.get("response_format", {}).get("type") == "json_schema"
+
+    async def test_reject_drops_schema_and_retries(self):
+        calls = []
+
+        class Stub:
+            async def chat(self, model, messages, temperature=0.0, max_tokens=0, **kw):
+                calls.append(kw)
+                if len(calls) == 1:
+                    err = RuntimeError("bad request")
+                    err.response = SimpleNamespace(status_code=400)
+                    raise err
+                return SimpleNamespace(content='{"steps": [{"node": "sink"}]}')
+
+        plan = await extract_plan(Stub(), [])
+        assert len(plan["steps"]) == 1
+        assert "response_format" in calls[0]
+        assert "response_format" not in calls[1]
+
+    async def test_env_off_disables_schema(self, monkeypatch):
+        monkeypatch.setenv("FUSION_COWORK_COMPILE_JSON_SCHEMA", "0")
+        sent = {}
+
+        class Stub:
+            async def chat(self, model, messages, temperature=0.0, max_tokens=0, **kw):
+                sent.update(kw)
+                return SimpleNamespace(content='{"steps": [{"node": "sink"}]}')
+
+        await extract_plan(Stub(), [])
+        assert "response_format" not in sent
+
+    async def test_unexpected_error_reraised(self):
+        class Stub:
+            async def chat(self, model, messages, temperature=0.0, max_tokens=0, **kw):
+                raise RuntimeError("connection dead")
+
+        with pytest.raises(RuntimeError, match="connection dead"):
+            await extract_plan(Stub(), [])

@@ -82,7 +82,7 @@ class _StubLLM:
     def __init__(self, reply: str):
         self.reply = reply
 
-    async def chat(self, messages, model="", temperature=None, max_tokens=None):
+    async def chat(self, messages, model="", temperature=None, max_tokens=None, **kwargs):
         return self.reply
 
 
