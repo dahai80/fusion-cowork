@@ -108,6 +108,30 @@ class TestExtractPlan:
         plan = await extract_plan(Stub(), [])
         assert plan == {"steps": []}
 
+    async def test_step_contract_drops_are_counted_and_warned(self, caplog):
+        # schema-validity metrics: steps failing the step contract (dict +
+        # non-empty node) are dropped and the drop is visible in logs
+        class Stub:
+            async def chat(self, model, messages, temperature=0.0, max_tokens=0, **kw):
+                return SimpleNamespace(
+                    content='{"steps": [{"node": "risk_probe"}, "junk", {"when": {"var": "x"}}, {"node": ""}]}'
+                )
+
+        with caplog.at_level("WARNING", logger="fusion_cowork.trajectory.cond_distill"):
+            plan = await extract_plan(Stub(), [])
+        assert len(plan["steps"]) == 1
+        dropped_lines = [r.getMessage() for r in caplog.records if "dropped" in r.getMessage()]
+        assert any("dropped 3 of 4 steps" in m for m in dropped_lines)
+
+    async def test_clean_plan_has_zero_dropped(self, caplog):
+        class Stub:
+            async def chat(self, model, messages, temperature=0.0, max_tokens=0, **kw):
+                return SimpleNamespace(content='{"steps": [{"node": "sink"}]}')
+
+        with caplog.at_level("WARNING", logger="fusion_cowork.trajectory.cond_distill"):
+            await extract_plan(Stub(), [])
+        assert not [r for r in caplog.records if "dropped" in r.getMessage()]
+
 
 class TestPlanToWorkflow:
     def test_linear_chain_and_skip_if_inversion(self):

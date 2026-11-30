@@ -131,6 +131,14 @@ async def extract_plan(client: Any, evidence: List[Dict[str, Any]], model: str =
         return {"steps": []}
     steps = plan.get("steps")
     clean = [s for s in steps if isinstance(s, dict) and str(s.get("node", "") or "")]
+    # Schema-validity metrics (parseable vs valid counted separately, per the
+    # structured-output reliability report): the gap raw_steps - kept is the
+    # silent compile-quality signal the bare "compiled N steps" line hid.
+    dropped = len(steps) - len(clean)
+    if dropped:
+        logger.warning(
+            "cond_distill: dropped %s of %s steps failing step contract (dict + non-empty node)", dropped, len(steps)
+        )
     # issue #638 follow-up: port routing is deterministic, not an LLM decision.
     # Recorded input bindings (port -> [source_id, source_output]) are copied
     # onto the plan steps; plan_to_workflow emits routed edges from them.
@@ -141,7 +149,7 @@ async def extract_plan(client: Any, evidence: List[Dict[str, Any]], model: str =
         b = bindings_by_id.get(str(s.get("id", "") or ""), {})
         if b:
             s["inputs"] = {str(port): f"{src}.{out}" for port, (src, out) in b.items()}
-    logger.info("cond_distill: compiled %s steps", len(clean))
+    logger.info("cond_distill: compiled %s steps (raw_steps=%s dropped=%s)", len(clean), len(steps), dropped)
     return {"steps": clean}
 
 
