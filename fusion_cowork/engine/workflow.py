@@ -50,6 +50,7 @@ from .permission_manager import (
     set_approval_context,
     set_approval_evidence,
 )
+from .retry_advisory import is_model_executing, retry_amplification_warnings
 
 try:  # issue #527: the HITL approval queue follows the shared kernel HumanGate contract (fusion-harness #66)
     from fusion_harness import AWAITING_HUMAN_MARKER, HumanGate
@@ -651,6 +652,21 @@ class Workflow:
             node_errors = node.validate_config()
             for e in node_errors:
                 errors.append(f"节点 '{node.config.label or nid}': {e}")  # i18n: user-facing
+
+        # retry-amplification advisory (factory-theory T8): retries protect only
+        # honest failures; each retry multiplies the fabrication opportunity by
+        # (1-f)*q, so ungrounded retry loops on model-executing nodes amplify
+        # silent fabrication. Advisory only, never blocks. The integrity-gate
+        # signal is the report-grounding switch (report_gate wiring in the
+        # runner); unset means no gate is visible to this workflow.
+        retry_by_node = {
+            node.config.label or nid: node.config.max_retries
+            for nid, node in self.nodes.items()
+            if getattr(node.config, "max_retries", 0) > 0 and is_model_executing(node)
+        }
+        has_gate = os.environ.get("FUSION_COWORK_REPORT_GATE", "0") in ("1", "true", "yes")
+        for warning in retry_amplification_warnings(retry_by_node, has_gate):
+            logger.warning("Workflow '%s': %s", self.name, warning)
 
         # issue #480: terminal deliverables must have a verify_objective predecessor (policy-configurable) —
         # MAST FC3: an explicit goal-verification step is the biggest lever on orchestration success; missing ones are intercepted at the DAG layer
