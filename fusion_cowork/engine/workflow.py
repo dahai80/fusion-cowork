@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from ..observability.ops_telemetry import failure_signature, workflow_definition_hash
 from ..observability.trace import set_trace_id
 from ._harness_guard import harness_import_error
+from .diversity import diversity_warnings
 from .evidence import canonical_output_bytes as _evidence_bytes
 from .executors import NodeExecutionContext, executor_for_node, executor_names
 from .failure_taxonomy import failure_tags_for_run
@@ -652,6 +653,15 @@ class Workflow:
             node_errors = node.validate_config()
             for e in node_errors:
                 errors.append(f"节点 '{node.config.label or nid}': {e}")  # i18n: user-facing
+
+        # model-diversity advisory (factory-theory T6/T7): same-family stages
+        # share the fabrication mode F — parallel redundancy collapses to
+        # series and per-stage silence compounds. Advisory only, never blocks.
+        model_by_node = {
+            nid: node.config.model for nid, node in self.nodes.items() if getattr(node.config, "model", "")
+        }
+        for warning in diversity_warnings(model_by_node):
+            logger.warning("Workflow '%s': %s", self.name, warning)
 
         # retry-amplification advisory (factory-theory T8): retries protect only
         # honest failures; each retry multiplies the fabrication opportunity by
