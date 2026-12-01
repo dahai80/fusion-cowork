@@ -161,3 +161,66 @@ async def test_missing_candidates_fails_visibly(tmp_path):
         }
     )
     assert result.status == NodeStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_gate_stat_param_passes_through(tmp_path, monkeypatch):
+    _patch_scores(monkeypatch)
+    calls = {}
+
+    import fusion_harness.selection as sel
+
+    real = sel.compare_paired
+
+    def spy(inc, cand, **kwargs):
+        calls.update(kwargs)
+        return real(inc, cand, **kwargs)
+
+    monkeypatch.setattr(sel, "compare_paired", spy)
+    node = _node(tmp_path)
+    node.config.params.update({"gate_stat": "sign", "trim_frac": 0.25})
+    await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "copy", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
+    assert calls.get("stat") == "sign"
+    assert calls.get("trim_frac") == 0.25
+
+
+def test_fuzzy_containment_matches_reordered_tokens():
+    from fusion_cowork.nodes.ai.prompt_evolution import _score_prompt
+
+    fixture = {"task_markers": ["src/models/engine/train_loop.py"], "rules": []}
+    summary = "touched engine train loop under models src"
+    assert _score_prompt("p", fixture, summary, containment="fuzzy") == 2.0
+    assert _score_prompt("p", fixture, summary, containment="verbatim") == 1.0
+
+
+@pytest.mark.asyncio
+async def test_fuzzy_containment_param_end_to_end(tmp_path, monkeypatch):
+    """Candidate summary keeps marker tokens but reorders them; verbatim
+    scoring loses every marker, fuzzy scoring keeps the candidate."""
+    _patch_scores(monkeypatch)
+
+    async def fuzzy_compact(self, model, prompt, fixture, temperature):
+        if "reorder" in prompt:
+            toks = [t for m in fixture["task_markers"] for t in m.replace(".", "/").split("/")]
+            return "handled: " + " ".join(reversed(toks))
+        return "Brief summary of the chat."
+
+    from fusion_cowork.nodes.ai import prompt_evolution as pe
+
+    monkeypatch.setattr(pe.AIPromptEvolutionNode, "_compact_once", fuzzy_compact)
+    node = _node(tmp_path)
+    node.config.params.update({"containment": "fuzzy"})
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": "reorder tokens", "rationale": "fuzzy", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
+    assert result.data["keeps"] == 1
