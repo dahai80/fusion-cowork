@@ -150,6 +150,27 @@ def _check_shell_metachars(command: str) -> Optional[str]:
     return None
 
 
+# Return-assumption advisory (RECEIPT, arXiv 2611.01930): a command that
+# backgrounds itself (trailing `&`, nohup/setsid launcher, disown) returns
+# exit 0 immediately while the requested action may not be done — exit 0
+# then means "spawned", not "finished". Advisory only: patterns are attached
+# to the result data and surfaced in the success summary; status unchanged.
+_ASYNC_LAUNCHER_TOKENS = frozenset({"nohup", "setsid", "disown"})
+
+
+def _detect_async_patterns(command: str) -> list:
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    patterns = []
+    if "&" in tokens:
+        patterns.append("background_terminator")
+    if any(t in _ASYNC_LAUNCHER_TOKENS for t in tokens):
+        patterns.append("async_launcher")
+    return patterns
+
+
 # issue #319: FUSION_COWORK_WORKSPACE_ROOT confinement — when set, shell_exec
 # workdir defaults to the workspace root and any workdir must resolve inside it.
 def _confine_workdir(workdir: str) -> tuple[Optional[str], Optional[str]]:
@@ -531,16 +552,24 @@ class ShellExecNode(BaseNode):
             return_code = proc.returncode or 0
 
             status = NodeStatus.SUCCESS if return_code == 0 else NodeStatus.FAILED
-            return NodeResult(
-                status=status,
-                data={
-                    "stdout": stdout_str,
-                    "stderr": stderr_str,
-                    "return_code": return_code,
-                    "command": command,
-                },
-                summary=f"命令 {'成功' if return_code == 0 else '失败'} (返回码: {return_code})",  # i18n: user-facing
-            )
+            async_patterns = _detect_async_patterns(command) if use_shell else []
+            if async_patterns and status == NodeStatus.SUCCESS:
+                logger.warning(
+                    f"ShellExec return-assumption advisory: command backgrounds itself "
+                    f"({','.join(async_patterns)}), exit 0 means spawned not finished: {command[:80]}"
+                )
+            data = {
+                "stdout": stdout_str,
+                "stderr": stderr_str,
+                "return_code": return_code,
+                "command": command,
+            }
+            if async_patterns:
+                data["async_patterns"] = async_patterns
+            summary = f"命令 {'成功' if return_code == 0 else '失败'} (返回码: {return_code})"  # i18n: user-facing
+            if async_patterns and status == NodeStatus.SUCCESS:
+                summary += "；注意：命令含后台化模式，退出码 0 仅代表已启动，不代表动作完成"  # i18n: user-facing
+            return NodeResult(status=status, data=data, summary=summary)
 
         except FileNotFoundError as e:
             return NodeResult(
