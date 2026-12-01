@@ -273,7 +273,7 @@ class AIPromptEvolutionNode(BaseNode):
                         predicted_outcomes=[str(p) for p in cand.get("predicted_outcomes", ["unspecified"])],
                         observed_outcomes=[
                             "delta {:.3f} band {:.3f} p {:.4f} verdict {}".format(
-                                verdict["delta"], verdict["noise_band"], verdict["p"], verdict["verdict"]
+                                verdict["delta"], verdict.get("noise_band", 0.0), verdict["p"], verdict["verdict"]
                             )
                         ],
                         verdict="keep" if kept else "rollback",
