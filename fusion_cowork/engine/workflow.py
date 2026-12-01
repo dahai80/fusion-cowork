@@ -657,9 +657,7 @@ class Workflow:
         # share the fabrication mode F — parallel redundancy collapses to
         # series and per-stage silence compounds. Advisory only, never blocks.
         model_by_node = {
-            nid: node.config.model
-            for nid, node in self.nodes.items()
-            if getattr(node.config, "model", "")
+            nid: node.config.model for nid, node in self.nodes.items() if getattr(node.config, "model", "")
         }
         for warning in diversity_warnings(model_by_node):
             logger.warning("Workflow '%s': %s", self.name, warning)
