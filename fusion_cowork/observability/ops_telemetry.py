@@ -149,6 +149,7 @@ class OpsTelemetry:
         attempts: int = 1,
         failure_sig: str = "",
         json_repairs: int = 0,
+        failure_class: str = "",
     ) -> None:
         payload: Dict[str, Any] = {
             "run_id": run_id,
@@ -157,6 +158,8 @@ class OpsTelemetry:
             "attempts": attempts,
             "failure_signature": failure_sig,
         }
+        if failure_class:  # semantic class (factory-research attribution thread; failed nodes only)
+            payload["failure_class"] = failure_class
         if json_repairs > 0:  # issue #554: LLM JSON repair-ladder trigger count (0 not persisted)
             payload["json_repairs"] = json_repairs
         await self._emit(
