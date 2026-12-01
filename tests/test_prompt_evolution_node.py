@@ -224,3 +224,59 @@ async def test_fuzzy_containment_param_end_to_end(tmp_path, monkeypatch):
         }
     )
     assert result.data["keeps"] == 1
+
+
+async def test_gate_stat_default_passes_no_kwargs(tmp_path, monkeypatch):
+    # default path must call compare_paired exactly as pre-gate-stat harnesses
+    # expect — zero extra kwargs, identical behavior on old harnesses
+    _patch_scores(monkeypatch)
+    calls = {}
+
+    import fusion_harness.selection as sel
+
+    real = sel.compare_paired
+
+    def spy(inc, cand, **kwargs):
+        calls.update(kwargs)
+        return real(inc, cand, **kwargs)
+
+    monkeypatch.setattr(sel, "compare_paired", spy)
+    node = _node(tmp_path)
+    await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "copy", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
+    assert "stat" not in calls
+    assert "trim_frac" not in calls
+
+
+async def test_gate_stat_on_old_harness_fails_visibly(tmp_path, monkeypatch):
+    # PyPI fusion-harness 0.34.0 compare_paired lacks stat/trim_frac — a
+    # non-default gate_stat must fail with an actionable error, never
+    # silently degrade to mean
+    _patch_scores(monkeypatch)
+
+    import fusion_harness.selection as sel
+
+    def old_compare_paired(incumbent_scores, candidate_scores, alpha=0.05, band_floor=0.0, seed=0):
+        return {
+            "verdict": "keep",
+            "delta": 1.0,
+            "p": 0.01,
+        }
+
+    monkeypatch.setattr(sel, "compare_paired", old_compare_paired)
+    node = _node(tmp_path)
+    node.config.params.update({"gate_stat": "sign"})
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "copy", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
+    assert result.status.value == "failed"
+    assert "fusion-harness >= 0.35" in (result.error or "")

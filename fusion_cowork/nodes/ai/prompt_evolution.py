@@ -40,7 +40,9 @@ def _fuzzy_present(needle: str, text: str, threshold: float = 0.8) -> bool:
 
 
 def _score_prompt(
-    prompt: str, fixture: Dict[str, Any], summary_text: str,
+    prompt: str,
+    fixture: Dict[str, Any],
+    summary_text: str,
     containment: str = "verbatim",
 ) -> float:
     """Continuous oracle over a compacted summary: marker recall + rule
@@ -187,6 +189,31 @@ class AIPromptEvolutionNode(BaseNode):
         if containment not in ("verbatim", "fuzzy"):
             return NodeResult(status=NodeStatus.FAILED, error="containment must be one of: verbatim, fuzzy")
 
+        # gate_stat/trim_frac need the gate-stat selection options (fusion-harness
+        # #193, released after PyPI 0.34.0). Default path passes no extra kwargs so
+        # older harnesses behave identically; a non-default request on an old
+        # harness fails visibly instead of silently degrading to mean (the gate
+        # discipline forbids switching the statistic after a refusal).
+        gate_kwargs: Dict[str, Any] = {}
+        if gate_stat != "mean" or trim_frac != 0.125:
+            import inspect
+
+            try:
+                sig_params = inspect.signature(compare_paired).parameters.values()
+                supported = any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD or p.name in ("stat", "trim_frac") for p in sig_params
+                )
+            except (TypeError, ValueError):
+                supported = False
+            if not supported:
+                return NodeResult(
+                    status=NodeStatus.FAILED,
+                    error="gate_stat/trim_frac require fusion-harness >= 0.35 "
+                    "(PyPI 0.34.0 predates the gate-stat selection options); "
+                    "upgrade fusion-harness or drop gate_stat/trim_frac (default mean)",
+                )
+            gate_kwargs = {"stat": gate_stat, "trim_frac": trim_frac}
+
         if not incumbent:
             return NodeResult(status=NodeStatus.FAILED, error="incumbent_prompt is required")
         if not fixtures:
@@ -224,10 +251,7 @@ class AIPromptEvolutionNode(BaseNode):
                 cand_scores = [await score_once(cand_prompt, fixture) for _ in range(trials)]
                 inc_means.append(sum(inc_scores) / trials)
                 cand_means.append(sum(cand_scores) / trials)
-            verdict = compare_paired(
-                inc_means, cand_means, alpha=alpha, seed=1000 + idx,
-                stat=gate_stat, trim_frac=trim_frac,
-            )
+            verdict = compare_paired(inc_means, cand_means, alpha=alpha, seed=1000 + idx, **gate_kwargs)
             kept = verdict["verdict"] == "keep"
             if kept:
                 final_prompt = cand_prompt
