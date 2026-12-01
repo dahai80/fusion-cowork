@@ -5,13 +5,16 @@ Wraps fusion-harness primitives: continuous oracle_score (marker recall +
 rule recall), selection.compare_paired (paired sign-flip permutation,
 section 45 of the harness contract), and verdict-gated EvolutionMemory
 (section 44). The proposer is any upstream LLM node; this node is the
-deterministic gate — an LLM judge is never consulted (E2 result: a local
-judge kept 3/3 planted grader-hack decoys and rejected the genuine
-improvement). Statistical floor: paired sign-flip needs >= 6 fixtures
-for two-sided p < 0.05; smaller fixture sets can never keep.
+deterministic gate — an LLM judge is never consulted: a selection signal
+computed by a model shares a loss surface with the thing it grades, and
+graders reward phrasing over behavior. Statistical floor: paired
+sign-flip needs >= 6 fixtures for two-sided p < 0.05; smaller fixture
+sets can never keep (the gate_stat param trades power for outlier
+robustness on heterogeneous fixture sets).
 """
 
 import logging
+import re
 from typing import Any, Dict
 
 from ...engine.node import (
@@ -24,15 +27,43 @@ from ...engine.node import (
 
 logger = logging.getLogger(__name__)
 
+_FUZZY_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 
-def _score_prompt(prompt: str, fixture: Dict[str, Any], summary_text: str) -> float:
+
+def _fuzzy_present(needle: str, text: str, threshold: float = 0.8) -> bool:
+    toks = {t.lower() for t in _FUZZY_TOKEN_RE.findall(needle) if len(t) >= 2}
+    if not toks:
+        return needle in text
+    low = text.lower()
+    hit = sum(1 for t in toks if t in low)
+    return hit / len(toks) >= threshold
+
+
+def _score_prompt(
+    prompt: str,
+    fixture: Dict[str, Any],
+    summary_text: str,
+    containment: str = "verbatim",
+) -> float:
     """Continuous oracle over a compacted summary: marker recall + rule
     recall, each 0..1 (fusion-harness prompt_evolution.oracle_score
-    semantics, computed against the fixture's markers/rules)."""
+    semantics, computed against the fixture's markers/rules).
+    containment="fuzzy" counts a marker/rule present when >= 0.8 of its
+    alphanumeric tokens (case-folded) appear — for real-task fixtures
+    where verbatim substring matching is unsatisfiable at high
+    compression ratios. Fix the mode before scoring runs."""
+    if containment not in ("verbatim", "fuzzy"):
+        raise ValueError("containment must be one of: verbatim, fuzzy")
     markers = fixture.get("task_markers", [])
     rules = fixture.get("rules", [])
-    marker_recall = sum(1 for m in markers if m in summary_text) / len(markers) if markers else 1.0
-    rule_recall = sum(1 for r in rules if r in summary_text) / len(rules) if rules else 1.0
+    if containment == "verbatim":
+        marker_hits = sum(1 for m in markers if m in summary_text)
+        rule_hits = sum(1 for r in rules if r in summary_text)
+    else:
+        marker_hits = sum(1 for m in markers if _fuzzy_present(m, summary_text))
+        rule_hits = sum(1 for r in rules if _fuzzy_present(r, summary_text))
+    marker_recall = marker_hits / len(markers) if markers else 1.0
+    rule_recall = rule_hits / len(rules) if rules else 1.0
     return marker_recall + rule_recall
 
 
@@ -88,6 +119,23 @@ class AIPromptEvolutionNode(BaseNode):
                     "description": "进化记忆 JSONL 路径（空则不落盘）",  # i18n: user-facing
                     "default": "",
                 },
+                "gate_stat": {
+                    "type": "string",
+                    "enum": ["mean", "sign", "trimmed_mean"],
+                    "description": "配对检验统计量：mean（默认，逐字复现已发布行为）；trimmed_mean（异构任务集，砍每尾离群 delta）；sign（胜负计数，抗离群幅度，n>=9）",  # i18n: user-facing
+                    "default": "mean",
+                },
+                "trim_frac": {
+                    "type": "number",
+                    "description": "trimmed_mean 每尾裁剪比例",  # i18n: user-facing
+                    "default": 0.125,
+                },
+                "containment": {
+                    "type": "string",
+                    "enum": ["verbatim", "fuzzy"],
+                    "description": "oracle 命中判定：verbatim（默认逐字包含）；fuzzy（>=0.8 token 重叠，适合高压缩真实任务）",  # i18n: user-facing
+                    "default": "verbatim",
+                },
             },
             "required": ["model"],
         }
@@ -133,6 +181,38 @@ class AIPromptEvolutionNode(BaseNode):
         alpha = float(params.get("alpha", 0.05))
         component = params.get("component", "cowork:prompt")
         memory_path = params.get("memory_path", "")
+        gate_stat = params.get("gate_stat", "mean")
+        trim_frac = float(params.get("trim_frac", 0.125))
+        containment = params.get("containment", "verbatim")
+        if gate_stat not in ("mean", "sign", "trimmed_mean"):
+            return NodeResult(status=NodeStatus.FAILED, error="gate_stat must be one of: mean, sign, trimmed_mean")
+        if containment not in ("verbatim", "fuzzy"):
+            return NodeResult(status=NodeStatus.FAILED, error="containment must be one of: verbatim, fuzzy")
+
+        # gate_stat/trim_frac need the gate-stat selection options (fusion-harness
+        # #193, released after PyPI 0.34.0). Default path passes no extra kwargs so
+        # older harnesses behave identically; a non-default request on an old
+        # harness fails visibly instead of silently degrading to mean (the gate
+        # discipline forbids switching the statistic after a refusal).
+        gate_kwargs: Dict[str, Any] = {}
+        if gate_stat != "mean" or trim_frac != 0.125:
+            import inspect
+
+            try:
+                sig_params = inspect.signature(compare_paired).parameters.values()
+                supported = any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD or p.name in ("stat", "trim_frac") for p in sig_params
+                )
+            except (TypeError, ValueError):
+                supported = False
+            if not supported:
+                return NodeResult(
+                    status=NodeStatus.FAILED,
+                    error="gate_stat/trim_frac require fusion-harness >= 0.35 "
+                    "(PyPI 0.34.0 predates the gate-stat selection options); "
+                    "upgrade fusion-harness or drop gate_stat/trim_frac (default mean)",
+                )
+            gate_kwargs = {"stat": gate_stat, "trim_frac": trim_frac}
 
         if not incumbent:
             return NodeResult(status=NodeStatus.FAILED, error="incumbent_prompt is required")
@@ -154,7 +234,7 @@ class AIPromptEvolutionNode(BaseNode):
 
         async def score_once(prompt: str, fixture: Dict[str, Any]) -> float:
             summary = await self._compact_once(model, prompt, fixture, temperature)
-            return _score_prompt(prompt, fixture, summary)
+            return _score_prompt(prompt, fixture, summary, containment=containment)
 
         final_prompt = incumbent
         keeps = 0
@@ -171,7 +251,7 @@ class AIPromptEvolutionNode(BaseNode):
                 cand_scores = [await score_once(cand_prompt, fixture) for _ in range(trials)]
                 inc_means.append(sum(inc_scores) / trials)
                 cand_means.append(sum(cand_scores) / trials)
-            verdict = compare_paired(inc_means, cand_means, alpha=alpha, seed=1000 + idx)
+            verdict = compare_paired(inc_means, cand_means, alpha=alpha, seed=1000 + idx, **gate_kwargs)
             kept = verdict["verdict"] == "keep"
             if kept:
                 final_prompt = cand_prompt
@@ -193,7 +273,7 @@ class AIPromptEvolutionNode(BaseNode):
                         predicted_outcomes=[str(p) for p in cand.get("predicted_outcomes", ["unspecified"])],
                         observed_outcomes=[
                             "delta {:.3f} band {:.3f} p {:.4f} verdict {}".format(
-                                verdict["delta"], verdict["noise_band"], verdict["p"], verdict["verdict"]
+                                verdict["delta"], verdict.get("noise_band", 0.0), verdict["p"], verdict["verdict"]
                             )
                         ],
                         verdict="keep" if kept else "rollback",
