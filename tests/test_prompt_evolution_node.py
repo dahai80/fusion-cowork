@@ -333,7 +333,19 @@ async def test_default_anchor_none_keeps_eroding_candidate(tmp_path, monkeypatch
     assert result.data["final_prompt"] == ERODE
 
 
+try:
+    from fusion_harness.selection import anchor_violations as _anchor_violations  # noqa: F401
+
+    _HAS_ANCHOR_HELPER = True
+except ImportError:
+    _HAS_ANCHOR_HELPER = False
+
+
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    not _HAS_ANCHOR_HELPER,
+    reason="installed fusion-harness predates selection.anchor_violations (0.40)",
+)
 async def test_anchor_record_blocks_eroding_candidate(tmp_path, monkeypatch):
     _patch_erosion_scores(monkeypatch)
     node = _node(tmp_path)
