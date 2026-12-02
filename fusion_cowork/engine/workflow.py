@@ -52,6 +52,7 @@ from .permission_manager import (
     set_approval_evidence,
 )
 from .retry_advisory import is_model_executing, retry_amplification_warnings
+from .step_failure_class import classify_step_failure
 
 try:  # issue #527: the HITL approval queue follows the shared kernel HumanGate contract (fusion-harness #66)
     from fusion_harness import AWAITING_HUMAN_MARKER, HumanGate
@@ -392,6 +393,9 @@ class WorkflowStep:
     session_id: Optional[str] = None
     # issue #554: LLM JSON repair ladder triggers within this step (0 = no repairs), observable via telemetry/run API
     json_repairs: int = 0
+    # factory-research attribution thread: semantic failure class (timeout/model_error/
+    # spec_error/tool_error/business_failure/unknown), empty on non-failed steps
+    failure_class: str = ""
 
 
 @dataclass
@@ -2194,6 +2198,13 @@ class WorkflowEngine:
             step.tokens = _extract_tokens(step.output_data)
             step.error = result.error
             step.summary = result.summary
+            # semantic failure class (factory-research attribution thread): deterministic,
+            # advisory label on failed steps; empty on success/gated
+            if result.status == NodeStatus.FAILED:
+                step.failure_class = classify_step_failure(_err_class, result.error or last_err or "")
+                logger.info(
+                    f"[{exec_id}] node '{node.name}' failure_class={step.failure_class} (err_class={_err_class})"
+                )
             # issue #554: repair counter collection — read the list count into the step, then restore the outer context
             step.json_repairs = json_repairs_in_step.get()[0]
             json_repairs_in_step.reset(repair_token)
@@ -2210,6 +2221,7 @@ class WorkflowEngine:
                     attempts=final_attempt,
                     failure_sig=_sig,
                     json_repairs=step.json_repairs,
+                    failure_class=step.failure_class,
                 )
 
             # Hook: POST_NODE_EXECUTE

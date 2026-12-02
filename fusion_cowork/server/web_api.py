@@ -771,6 +771,8 @@ class RunRegistry:
             "session_id": getattr(s, "session_id", None),
             # issue #554: LLM JSON repair-ladder trigger count for this step (0 = no repair)
             "json_repairs": int(getattr(s, "json_repairs", 0) or 0),
+            # semantic failure class (failed steps only; timeout/model_error/spec_error/tool_error/business_failure/unknown)
+            "failure_class": getattr(s, "failure_class", ""),
         }
 
     @staticmethod
