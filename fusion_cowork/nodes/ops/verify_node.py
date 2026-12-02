@@ -12,6 +12,10 @@ top-level objective under a rubric:
   ({results: [{item, passed, evidence}]}, lenient fallback parse).
 - on_fail="fail" (default): verification miss = node FAILED (run sees it);
   on_fail="flag": SUCCESS with passed=false in data (branch routing).
+- Report-integrity gate (opt-in FUSION_COWORK_REPORT_GATE, engine/report_grounding.py):
+  llm-strategy rows with passed=true are grounded against the deliverable —
+  evidence must appear verbatim and carry no zero-count/failure proposition,
+  else the row is downgraded to passed=false with a grounding reason.
 
 Workflow.validate() pairs with this node: graphs whose terminal deliverables
 lack a verify_objective predecessor fail validation under
@@ -24,6 +28,7 @@ verdict recorded as a decided journal row.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any, Dict, List
 
@@ -221,4 +226,31 @@ class VerifyObjectiveNode(BaseNode):
                     "evidence": str(row.get("evidence") or ""),
                 }
             )
+        out = self._ground_passed_rows(out, deliverable)
         return out
+
+    def _ground_passed_rows(self, rows: List[Dict[str, Any]], deliverable: str) -> List[Dict[str, Any]]:
+        # Report-integrity gate (factory-theory T3/R1): a judge "passed" verdict
+        # whose evidence does not appear verbatim in the deliverable (or whose
+        # evidence contradicts itself with zero-count / failure propositions)
+        # is downgraded to passed=false with a machine-readable grounding reason.
+        # Opt-in via FUSION_COWORK_REPORT_GATE (same switch as the retry advisory).
+        if os.environ.get("FUSION_COWORK_REPORT_GATE", "0").strip().lower() not in ("1", "true", "yes"):
+            return rows
+        from fusion_cowork.engine.report_grounding import verify_grounded
+
+        for row in rows:
+            if not row.get("passed"):
+                continue
+            verdict = verify_grounded(str(row.get("evidence") or ""), deliverable)
+            if verdict.get("status") == "success":
+                row["grounding"] = "ok"
+                continue
+            reason = verdict.get("reason") or "ungrounded_evidence"
+            row["passed"] = False
+            row["grounding"] = reason
+            logger.warning(
+                f"verify_objective grounding: item {row.get('item')!r} downgraded "
+                f"(reason={reason}, evidence={str(row.get('evidence'))[:120]!r})"
+            )
+        return rows

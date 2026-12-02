@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.158
+version: 0.5.160
 updated: 2026-11-30
 owner: "@dahai"
 source_of_truth:
@@ -17,6 +17,16 @@ source_of_truth:
 
 # Changelog
 
+
+## v0.5.160 (factory-theory advisory batch: diversity #692, retry-amplification #693, report grounding #694)
+
+- **PR #692**: model-family diversity advisory — `engine/diversity.py` extracts model family from node `config.model` and `Workflow.validate()` warns (advisory only) when 2+ model-executing stages share a family: same-family stages share the fabrication mode F, so parallel redundancy collapses to series. 11 tests.
+- **PR #693**: retry-amplification advisory — `engine/retry_advisory.py` warns when model-executing nodes carry `max_retries > 0` with no visible report-integrity gate (`FUSION_COWORK_REPORT_GATE=1`): retries protect only honest failures, each retry multiplies the fabrication opportunity by (1-f)q. Wired into `Workflow.validate()` alongside the diversity advisory. 11 tests.
+- **PR #694**: report-grounding gate for `verify_objective` llm strategy — `engine/report_grounding.py` (kernel shim on fusion-harness `report_gate`, self-contained local fallback per `KERNEL_SOURCE` convention): each `passed=true` verdict needs evidence verbatim in the deliverable and free of zero-count/failure propositions; ungrounded rows downgrade to `passed=false` with machine-readable grounding reasons. Opt-in `FUSION_COWORK_REPORT_GATE`, default off, keyword strategy unaffected. 15 tests.
+
+## v0.5.159 (ai_prompt_evolution gate_stat/trim_frac/containment params, PR #690)
+
+- **PR #690**: `ai_prompt_evolution` gate node exposes the fusion-harness gate-stat selection options — `gate_stat` (`mean` default / `sign` / `trimmed_mean`), `trim_frac` (default 0.125), `containment` (`verbatim` default / `fuzzy` >= 0.8 alphanumeric-token overlap). Defaults reproduce prior behavior byte-for-byte; non-default statistic requests are capability-guarded (PyPI fusion-harness 0.34.0 predates harness #193 — fails visibly with an upgrade message instead of silently degrading to mean, per the fix-before-scoring gate discipline); `noise_band` read via `.get` (absent on old harness verdicts). Node docstring reworded to principle-based rationale. Tests `tests/test_prompt_evolution_node.py` (13 cases, incl. old-harness compatibility).
 
 ## v0.5.158 (server-side json_schema constraint for compile extraction, PR #688)
 
