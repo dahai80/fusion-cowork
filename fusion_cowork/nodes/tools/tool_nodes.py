@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -169,6 +170,27 @@ def _detect_async_patterns(command: str) -> list:
     if any(t in _ASYNC_LAUNCHER_TOKENS for t in tokens):
         patterns.append("async_launcher")
     return patterns
+
+
+# Quiet-zero advisory (factory-theory T3 / scenario_decorrelation finding):
+# a zero-count success output ("matched: 0", "0 items", "nothing to update")
+# means the tool ran but the goal was likely NOT met — the classic silent
+# failure encoding. Advisory only: attach patterns to data + warn on the
+# summary; exit status stays untouched.
+_QUIET_ZERO_RE = re.compile(
+    r"(?:\b(?:matched|updated|deleted|applied|changed|inserted|synced|processed|affected|skipped|found|added|removed|migrated)\s*[:=]\s*0\b"
+    r"|\b0\s+(?:items?|records?|files?|changes?|rows?|entries?|users?|results?|emails?)\b"
+    r"|\bnothing to (?:update|do|process|commit)\b"
+    r"|\bno (?:changes|results|matches|items|data)\b)",
+    re.IGNORECASE,
+)
+
+
+def _detect_quiet_zero_patterns(output: str) -> list:
+    if not output:
+        return []
+    hits = sorted({m.group(0).strip().lower() for m in _QUIET_ZERO_RE.finditer(output)})
+    return hits[:8]
 
 
 # issue #319: FUSION_COWORK_WORKSPACE_ROOT confinement — when set, shell_exec
@@ -566,9 +588,18 @@ class ShellExecNode(BaseNode):
             }
             if async_patterns:
                 data["async_patterns"] = async_patterns
+            quiet_zero = _detect_quiet_zero_patterns(stdout_str) if status == NodeStatus.SUCCESS else []
+            if quiet_zero:
+                data["quiet_zero_patterns"] = quiet_zero
+                logger.warning(
+                    f"ShellExec quiet-zero advisory: exit 0 but output reports zero-count "
+                    f"completion ({'; '.join(quiet_zero[:3])}) — goal likely not met: {command[:80]}"
+                )
             summary = f"命令 {'成功' if return_code == 0 else '失败'} (返回码: {return_code})"  # i18n: user-facing
             if async_patterns and status == NodeStatus.SUCCESS:
                 summary += "；注意：命令含后台化模式，退出码 0 仅代表已启动，不代表动作完成"  # i18n: user-facing
+            if quiet_zero:
+                summary += "；注意：输出为零计数完成，目标可能未达成"  # i18n: user-facing
             return NodeResult(status=status, data=data, summary=summary)
 
         except FileNotFoundError as e:
