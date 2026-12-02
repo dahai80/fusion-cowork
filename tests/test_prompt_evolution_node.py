@@ -397,3 +397,124 @@ async def test_anchor_on_old_harness_fails_visibly(tmp_path, monkeypatch):
     )
     assert result.status.value == "failed"
     assert "fusion-harness >= 0.40" in (result.error or "")
+
+
+TIE = GOOD + " TieFirst"
+
+
+def _patch_tie_scores(monkeypatch):
+    """TIE scores like GOOD (2.0) everywhere except f0, where it scores
+    like BASE (1.0): a candidate that wins 7 fixtures and TIES the tie
+    fixture against the CURRENT incumbent — invisible to any
+    incumbent-anchored check, but below the STORED record peak."""
+
+    async def fake_compact(self, model, prompt, fixture, temperature):
+        marks = " ".join(fixture["task_markers"])
+        rules = "Pinned rules: " + " | ".join(fixture["rules"])
+        if "verbatim" in prompt:
+            if "TieFirst" in prompt and fixture["name"] == "f0":
+                return marks
+            return rules + "\n" + marks
+        return marks
+
+    from fusion_cowork.nodes.ai import prompt_evolution as pe
+
+    monkeypatch.setattr(pe.AIPromptEvolutionNode, "_compact_once", fake_compact)
+
+
+def _seed_memory(tmp_path, levels):
+    from fusion_harness.evolution_memory import EvolutionMemory, EvolutionRecord
+
+    mem = EvolutionMemory(path=str(tmp_path / "mem.jsonl"))
+    mem.append(
+        EvolutionRecord(
+            component="cowork:prompt",
+            rationale="seed",
+            predicted_outcomes=["x"],
+            observed_outcomes=["seed"],
+            verdict="keep",
+            eval_context={"anchor_levels": levels},
+            provenance="test",
+        )
+    )
+    return mem
+
+
+@pytest.mark.asyncio
+async def test_record_anchor_seeds_stored_levels_across_runs(tmp_path, monkeypatch):
+    _patch_tie_scores(monkeypatch)
+    _seed_memory(tmp_path, {"f0": 2.0})
+    node = _node(tmp_path)
+    node.config.params.update({"anchor": "record", "anchor_tol": 0.05})
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": TIE, "rationale": "tie", "predicted_outcomes": ["x"]}],
+            "fixtures": EIGHT,
+        }
+    )
+    assert result.status == NodeStatus.SUCCESS
+    assert result.data["keeps"] == 0
+    entry = result.data["verdicts"][0]
+    assert entry["verdict"] == "rollback"
+    assert entry["anchor_violations"] == ["f0"]
+
+
+@pytest.mark.asyncio
+async def test_anchor_none_keeps_tie_vs_stored_peak(tmp_path, monkeypatch):
+    # Same scenario, anchor=none: the tie fixture is AT the current
+    # incumbent level, so no per-fixture check fires — the gap that
+    # cross-run record seeding exists for.
+    _patch_tie_scores(monkeypatch)
+    _seed_memory(tmp_path, {"f0": 2.0})
+    node = _node(tmp_path)
+    node.config.params.update({"anchor": "none"})
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": TIE, "rationale": "tie", "predicted_outcomes": ["x"]}],
+            "fixtures": EIGHT,
+        }
+    )
+    assert result.data["keeps"] == 1
+
+
+@pytest.mark.asyncio
+async def test_record_anchor_persists_levels_to_memory(tmp_path, monkeypatch):
+    _patch_scores(monkeypatch)
+    node = _node(tmp_path)
+    node.config.params.update({"anchor": "record", "anchor_tol": 0.05})
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "copy", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
+    assert result.data["keeps"] == 1
+    from fusion_harness.evolution_memory import EvolutionMemory
+
+    mem = EvolutionMemory(path=str(tmp_path / "mem.jsonl"))
+    record = mem.latest_record("cowork:prompt")
+    levels = record.eval_context["anchor_levels"]
+    assert all(v == 2.0 for v in levels.values())
+    assert set(levels) == {f["name"] for f in SIX}
+
+
+@pytest.mark.asyncio
+async def test_record_seeding_on_old_harness_fails_visibly(tmp_path, monkeypatch):
+    _patch_scores(monkeypatch)
+    from fusion_harness.evolution_memory import EvolutionMemory
+
+    monkeypatch.delattr(EvolutionMemory, "latest_record", raising=False)
+    node = _node(tmp_path)
+    node.config.params.update({"anchor": "record"})
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "x", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
+    assert result.status.value == "failed"
+    assert "fusion-harness >= 0.41" in (result.error or "")
