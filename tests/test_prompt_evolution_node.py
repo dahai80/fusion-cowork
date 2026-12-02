@@ -286,3 +286,114 @@ async def test_gate_stat_on_old_harness_fails_visibly(tmp_path, monkeypatch):
     )
     assert result.status.value == "failed"
     assert "fusion-harness >= 0.35" in (result.error or "")
+
+
+EIGHT = SIX + [
+    _fixture("f6", ["TASK_MARKER_a", "TASK_MARKER_b"], ["Rule one.", "Rule two."]),
+    _fixture("f7", ["TASK_MARKER_b", "TASK_MARKER_c"], ["Rule two.", "Rule three."]),
+]
+
+ERODE = GOOD + " ErodeFirst"
+
+
+def _patch_erosion_scores(monkeypatch):
+    """Deterministic scores for anchor-guard tests: BASE keeps markers
+    only (1.0); GOOD keeps everything (2.0); ERODE additionally drops all
+    but one marker and every rule on fixture f0 (0.5) — a candidate that
+    wins the average while eroding one fixture (arXiv 2610.40416 TAME
+    Prop 1). Eight fixtures keep the exact two-sided p at 0.03125."""
+
+    async def fake_compact(self, model, prompt, fixture, temperature):
+        marks = " ".join(fixture["task_markers"])
+        rules = "Pinned rules: " + " | ".join(fixture["rules"])
+        if "verbatim" in prompt:
+            if "ErodeFirst" in prompt and fixture["name"] == "f0":
+                return fixture["task_markers"][0]
+            return rules + "\n" + marks
+        return marks
+
+    from fusion_cowork.nodes.ai import prompt_evolution as pe
+
+    monkeypatch.setattr(pe.AIPromptEvolutionNode, "_compact_once", fake_compact)
+
+
+@pytest.mark.asyncio
+async def test_default_anchor_none_keeps_eroding_candidate(tmp_path, monkeypatch):
+    _patch_erosion_scores(monkeypatch)
+    node = _node(tmp_path)
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": ERODE, "rationale": "trade", "predicted_outcomes": ["x"]}],
+            "fixtures": EIGHT,
+        }
+    )
+    assert result.status == NodeStatus.SUCCESS
+    assert result.data["keeps"] == 1
+    assert result.data["final_prompt"] == ERODE
+
+
+try:
+    from fusion_harness.selection import anchor_violations as _anchor_violations  # noqa: F401
+
+    _HAS_ANCHOR_HELPER = True
+except ImportError:
+    _HAS_ANCHOR_HELPER = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not _HAS_ANCHOR_HELPER,
+    reason="installed fusion-harness predates selection.anchor_violations (0.40)",
+)
+async def test_anchor_record_blocks_eroding_candidate(tmp_path, monkeypatch):
+    _patch_erosion_scores(monkeypatch)
+    node = _node(tmp_path)
+    node.config.params.update({"anchor": "record", "anchor_tol": 0.05})
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": ERODE, "rationale": "trade", "predicted_outcomes": ["x"]}],
+            "fixtures": EIGHT,
+        }
+    )
+    assert result.status == NodeStatus.SUCCESS
+    assert result.data["keeps"] == 0
+    assert result.data["final_prompt"] == BASE
+    entry = result.data["verdicts"][0]
+    assert entry["verdict"] == "rollback"
+    assert entry["anchor_violations"] == ["f0"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_anchor_fails_visibly(tmp_path):
+    node = _node(tmp_path)
+    node.config.params.update({"anchor": "best"})
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "x", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
+    assert result.status.value == "failed"
+    assert "anchor" in (result.error or "")
+
+
+@pytest.mark.asyncio
+async def test_anchor_on_old_harness_fails_visibly(tmp_path, monkeypatch):
+    _patch_scores(monkeypatch)
+    import fusion_harness.selection as sel
+
+    monkeypatch.delattr(sel, "anchor_violations", raising=False)
+    node = _node(tmp_path)
+    node.config.params.update({"anchor": "record"})
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "x", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
+    assert result.status.value == "failed"
+    assert "fusion-harness >= 0.40" in (result.error or "")
