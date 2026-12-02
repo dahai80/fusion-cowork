@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.163
+version: 0.5.164
 updated: 2026-11-30
 owner: "@dahai"
 source_of_truth:
@@ -18,6 +18,10 @@ source_of_truth:
 # Changelog
 
 
+
+## v0.5.164 (ai_prompt_evolution anchor=record cross-run level seeding from evolution memory, PR #703)
+
+- **PR #703**: `anchor=record` + `memory_path` now seeds reference levels from the latest record's `eval_context["anchor_levels"]` (fusion-harness EvolutionMemory) — the guard then bounds every fixture below the best level ever DEPLOYED across runs, not just within this invocation (a candidate could tie the current incumbent on a fixture whose peak was higher and still erode the deployed state; TAME Prop 1 whole-run bound). Stored levels take precedence over this run's first incumbent means for shared fixtures; new fixtures start at current incumbent level. Capability-guarded on `EvolutionMemory.latest_record` (harness #226, >= 0.41) — older harness fails visibly with an upgrade hint. Without `memory_path`, `record` stays within-run (previous behavior). Kept records persist `anchor_levels` for the next run. Tests `tests/test_prompt_evolution_node.py` (+5 cases).
 ## v0.5.163 (shell_exec quiet-zero advisory for zero-count success output, PR #700)
 
 - **PR #700**: `shell_exec` quiet-zero advisory — exit 0 with a zero-count completion output ("matched: 0", "0 items", "nothing to update") is the classic silent-failure encoding: the tool ran but the goal was likely NOT met. New `_QUIET_ZERO_RE` detects verb:0 / zero-noun / nothing-to-do / no-X phrasings in stdout (deduped, cap 8), attaches `data["quiet_zero_patterns"]` and appends a bilingual summary note on success. Advisory only — exit status untouched, follow-up to the #696 return-assumption advisory (factory-theory T3 / scenario_decorrelation finding). Tests `tests/test_quiet_zero_advisory.py` (13 cases).
