@@ -264,6 +264,35 @@ class AIPromptEvolutionNode(BaseNode):
         keeps = 0
         verdicts = []
         fixture_names = [f.get("name", "?") for f in fixtures]
+        # anchor=record with a memory_path seeds the reference levels from
+        # the latest record's eval_context["anchor_levels"] — the guard
+        # then bounds every fixture below the best level ever DEPLOYED
+        # across runs, not just within this invocation (a candidate can
+        # tie the current incumbent on a fixture whose peak was higher and
+        # still erode the deployed state; TAME Prop 1 whole-run bound).
+        # Needs fusion-harness >= 0.41 (EvolutionMemory.latest_record,
+        # #226); validated loudly. Without memory_path, record stays
+        # within-run (previous behavior).
+        stored_levels: Dict[str, float] = {}
+        if anchor == "record" and memory is not None:
+            latest_fn = getattr(memory, "latest_record", None)
+            if latest_fn is None:
+                return NodeResult(
+                    status=NodeStatus.FAILED,
+                    error="anchor=record with memory_path requires fusion-harness >= 0.41 "
+                    "(EvolutionMemory.latest_record); upgrade fusion-harness or drop memory_path",
+                )
+            prior = latest_fn(component)
+            if prior is not None:
+                known = set(fixture_names)
+                stored_levels = {
+                    k: float(v) for k, v in prior.eval_context.get("anchor_levels", {}).items() if k in known
+                }
+                if stored_levels:
+                    logger.info(
+                        "prompt-evolution gate: anchor=record seeded %d stored level(s) from latest record",
+                        len(stored_levels),
+                    )
         anchor_levels: Dict[str, float] = {}
         for idx, cand in enumerate(candidates):
             cand_prompt = str(cand.get("prompt", "")).strip()
@@ -278,7 +307,10 @@ class AIPromptEvolutionNode(BaseNode):
                 inc_means.append(sum(inc_scores) / trials)
                 cand_means.append(sum(cand_scores) / trials)
             if anchor != "none" and not anchor_levels:
-                anchor_levels = dict(zip(fixture_names, inc_means))
+                # stored record levels take precedence over this run's
+                # first incumbent means for shared fixtures; new fixtures
+                # start at the current incumbent level
+                anchor_levels = {**dict(zip(fixture_names, inc_means)), **stored_levels}
                 logger.info(
                     "prompt-evolution gate: anchor=%s initialized at first incumbent levels",
                     anchor,
@@ -324,7 +356,13 @@ class AIPromptEvolutionNode(BaseNode):
                             )
                         ],
                         verdict="keep" if kept else "rollback",
-                        eval_context={"trials": trials, "fixtures": len(fixtures), "model": model, "node": self.name},
+                        eval_context={
+                            "trials": trials,
+                            "fixtures": len(fixtures),
+                            "model": model,
+                            "node": self.name,
+                            **({"anchor_levels": dict(anchor_levels)} if kept and anchor == "record" else {}),
+                        },
                         provenance="fusion-cowork/ai_prompt_evolution",
                     )
                 )
