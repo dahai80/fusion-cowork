@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.158
+version: 0.5.159
 updated: 2026-11-30
 owner: "@dahai"
 source_of_truth:
@@ -17,6 +17,10 @@ source_of_truth:
 
 # Changelog
 
+
+## v0.5.159 (ai_prompt_evolution gate_stat/trim_frac/containment params, PR #690)
+
+- **PR #690**: `ai_prompt_evolution` gate node exposes the fusion-harness gate-stat selection options — `gate_stat` (`mean` default / `sign` / `trimmed_mean`), `trim_frac` (default 0.125), `containment` (`verbatim` default / `fuzzy` >= 0.8 alphanumeric-token overlap). Defaults reproduce prior behavior byte-for-byte; non-default statistic requests are capability-guarded (PyPI fusion-harness 0.34.0 predates harness #193 — fails visibly with an upgrade message instead of silently degrading to mean, per the fix-before-scoring gate discipline); `noise_band` read via `.get` (absent on old harness verdicts). Node docstring reworded to principle-based rationale. Tests `tests/test_prompt_evolution_node.py` (13 cases, incl. old-harness compatibility).
 
 ## v0.5.158 (server-side json_schema constraint for compile extraction, PR #688)
 
