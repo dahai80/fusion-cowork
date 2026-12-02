@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.162
+version: 0.5.163
 updated: 2026-11-30
 owner: "@dahai"
 source_of_truth:
@@ -17,6 +17,10 @@ source_of_truth:
 
 # Changelog
 
+
+## v0.5.163 (shell_exec quiet-zero advisory for zero-count success output, PR #700)
+
+- **PR #700**: `shell_exec` quiet-zero advisory — exit 0 with a zero-count completion output ("matched: 0", "0 items", "nothing to update") is the classic silent-failure encoding: the tool ran but the goal was likely NOT met. New `_QUIET_ZERO_RE` detects verb:0 / zero-noun / nothing-to-do / no-X phrasings in stdout (deduped, cap 8), attaches `data["quiet_zero_patterns"]` and appends a bilingual summary note on success. Advisory only — exit status untouched, follow-up to the #696 return-assumption advisory (factory-theory T3 / scenario_decorrelation finding). Tests `tests/test_quiet_zero_advisory.py` (13 cases).
 
 ## v0.5.162 (ai_prompt_evolution anchor guard against accumulated minority-fixture loss, PR #698)
 
