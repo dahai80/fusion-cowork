@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.161
+version: 0.5.162
 updated: 2026-11-30
 owner: "@dahai"
 source_of_truth:
@@ -17,6 +17,10 @@ source_of_truth:
 
 # Changelog
 
+
+## v0.5.162 (ai_prompt_evolution anchor guard against accumulated minority-fixture loss, PR #698)
+
+- **PR #698**: `ai_prompt_evolution` new params `anchor` (`none` default — behavior unchanged / `record` / `start`) + `anchor_tol` (default 0.05) — the paired gate bounds only one acceptance, so a candidate that improves the average while eroding a minority fixture passes every round and the loss accumulates silently across kept rounds. A non-default `anchor` additionally requires every fixture to stay at or above its reference level (best-ever-deployed for `record`, first-incumbent for `start`) minus tolerance; violations refuse the candidate as **rollback** with the offending fixtures named in `anchor_violations` (proven regression, not "unproven"). Capability-guarded on `fusion_harness.selection.anchor_violations` (harness #223, >= 0.40) — older harness fails visibly with an upgrade hint, never silently degrades. Tests `tests/test_prompt_evolution_node.py` (15 cases).
 
 ## v0.5.161 (step-level failure classification #695 + return-assumption advisory #696)
 
