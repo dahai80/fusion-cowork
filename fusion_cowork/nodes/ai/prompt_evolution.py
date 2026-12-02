@@ -184,10 +184,34 @@ class AIPromptEvolutionNode(BaseNode):
         gate_stat = params.get("gate_stat", "mean")
         trim_frac = float(params.get("trim_frac", 0.125))
         containment = params.get("containment", "verbatim")
+        anchor = params.get("anchor", "none")
+        anchor_tol = float(params.get("anchor_tol", 0.05))
         if gate_stat not in ("mean", "sign", "trimmed_mean"):
             return NodeResult(status=NodeStatus.FAILED, error="gate_stat must be one of: mean, sign, trimmed_mean")
         if containment not in ("verbatim", "fuzzy"):
             return NodeResult(status=NodeStatus.FAILED, error="containment must be one of: verbatim, fuzzy")
+        if anchor not in ("none", "record", "start"):
+            return NodeResult(
+                status=NodeStatus.FAILED,
+                error="anchor must be one of: none, record, start",
+            )
+        # anchor guard needs the standalone per-fixture non-regression check
+        # (fusion-harness #223, selection.anchor_violations). A paired gate
+        # against the incumbent bounds only ONE acceptance; without the
+        # guard, candidates that improve the average while eroding a
+        # minority fixture accumulate category loss across accepted rounds.
+        anchor_violations_fn = None
+        if anchor != "none":
+            import fusion_harness.selection as _selection
+
+            anchor_violations_fn = getattr(_selection, "anchor_violations", None)
+            if anchor_violations_fn is None:
+                return NodeResult(
+                    status=NodeStatus.FAILED,
+                    error="anchor requires fusion-harness >= 0.40 "
+                    "(selection.anchor_violations); upgrade fusion-harness "
+                    "or drop anchor (default none)",
+                )
 
         # gate_stat/trim_frac need the gate-stat selection options (fusion-harness
         # #193, released after PyPI 0.34.0). Default path passes no extra kwargs so
@@ -239,6 +263,8 @@ class AIPromptEvolutionNode(BaseNode):
         final_prompt = incumbent
         keeps = 0
         verdicts = []
+        fixture_names = [f.get("name", "?") for f in fixtures]
+        anchor_levels: Dict[str, float] = {}
         for idx, cand in enumerate(candidates):
             cand_prompt = str(cand.get("prompt", "")).strip()
             if not cand_prompt or cand_prompt == final_prompt:
@@ -251,8 +277,28 @@ class AIPromptEvolutionNode(BaseNode):
                 cand_scores = [await score_once(cand_prompt, fixture) for _ in range(trials)]
                 inc_means.append(sum(inc_scores) / trials)
                 cand_means.append(sum(cand_scores) / trials)
+            if anchor != "none" and not anchor_levels:
+                anchor_levels = dict(zip(fixture_names, inc_means))
+                logger.info(
+                    "prompt-evolution gate: anchor=%s initialized at first incumbent levels",
+                    anchor,
+                )
             verdict = compare_paired(inc_means, cand_means, alpha=alpha, seed=1000 + idx, **gate_kwargs)
             kept = verdict["verdict"] == "keep"
+            if kept and anchor != "none":
+                violations = anchor_violations_fn(anchor_levels, fixture_names, cand_means, anchor_tol)
+                if violations:
+                    verdict = {**verdict, "verdict": "rollback", "anchor_violations": violations}
+                    kept = False
+                    logger.warning(
+                        "prompt-evolution gate: anchor=%s refused candidate %d — fixtures below reference minus tol: %s",
+                        anchor,
+                        idx,
+                        violations,
+                    )
+            if kept and anchor == "record":
+                for name, cand_mean in zip(fixture_names, cand_means):
+                    anchor_levels[name] = max(anchor_levels.get(name, cand_mean), cand_mean)
             if kept:
                 final_prompt = cand_prompt
                 keeps += 1
@@ -263,6 +309,7 @@ class AIPromptEvolutionNode(BaseNode):
                     "delta": round(verdict["delta"], 4),
                     "p": round(verdict["p"], 4),
                     "rationale": str(cand.get("rationale", ""))[:200],
+                    **({"anchor_violations": verdict["anchor_violations"]} if "anchor_violations" in verdict else {}),
                 }
             )
             if memory is not None:
