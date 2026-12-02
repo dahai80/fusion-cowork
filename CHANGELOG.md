@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.160
+version: 0.5.161
 updated: 2026-11-30
 owner: "@dahai"
 source_of_truth:
@@ -17,6 +17,11 @@ source_of_truth:
 
 # Changelog
 
+
+## v0.5.161 (step-level failure classification #695 + return-assumption advisory #696)
+
+- **PR #695**: `engine/step_failure_class.py` — deterministic zero-LLM classifier maps `(raw error class, error text)` to `timeout`/`model_error`/`spec_error`/`tool_error`/`business_failure`/`unknown` at step granularity (model-output parse errors, rate limits, missing-required-param validation, nonzero exit codes, OS/connection errors distinguished); `WorkflowStep.failure_class` set on failed steps, ops telemetry `node_finished` carries it, runs API `_step_dict` exposes it for the waterfall drawer. Advisory only — never changes run flow; complements #656 run-level taxonomy. 13 tests.
+- **PR #696**: return-assumption advisory (RECEIPT) in `shell_exec` shell=True path — self-backgrounding commands (`&` terminator, `nohup`/`setsid`/`disown` via quote-aware shlex tokenization; `echo "a & b"` and `a && b` not flagged) attach `async_patterns` to the result and an advisory on success summaries: exit 0 means spawned, not finished. Advisory only; shell=False path untouched. 12 tests.
 
 ## v0.5.160 (factory-theory advisory batch: diversity #692, retry-amplification #693, report grounding #694)
 
