@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.164
-updated: 2026-11-30
+version: 0.5.165
+updated: 2026-12-04
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -19,6 +19,9 @@ source_of_truth:
 
 
 
+## v0.5.165 (demand LLM lead classification replaces keyword catalog gate, PR #706)
+
+- **PR #706 (issue #705)**: the keyword capability catalog gate is retired — every demand lead is now classified by one gateway-routed GLM call (`demand/classify.py`, temperature 0, max_tokens 400, strict JSON verdict; lead text fenced as DATA, anti-injection; verdict stored on the lead with `catalog_version="llm-v1"` for audit). `parked` now means only "classifier judged spam/infeasible" — never "not in the catalog" (the old gate parked 100% of Chinese-only leads). Fail-open: classifier unavailable/unparseable keeps the lead `normalized` with `needs_reclassify` + auditable reason, never parks on an outage. New `POST /api/demand/leads/{id}/classify` re-classifies existing leads (revives leads parked under the old gate); `PUT /api/demand/catalog` removed, `GET` retained as seed reference; `MatchLeadNode` (mailbox rail) uses the classifier too; draft price comes from the verdict `est_price_cny`. Field names unchanged — storefront flow page renders unmodified. `catalog_seed.json` v2 kept as reference signal table. Tests `tests/test_issue_705_llm_classify.py` (22 cases) + rewritten 587/595/605/608/645 expectations.
 ## v0.5.164 (ai_prompt_evolution anchor=record cross-run level seeding from evolution memory, PR #703)
 
 - **PR #703**: `anchor=record` + `memory_path` now seeds reference levels from the latest record's `eval_context["anchor_levels"]` (fusion-harness EvolutionMemory) — the guard then bounds every fixture below the best level ever DEPLOYED across runs, not just within this invocation (a candidate could tie the current incumbent on a fixture whose peak was higher and still erode the deployed state; TAME Prop 1 whole-run bound). Stored levels take precedence over this run's first incumbent means for shared fixtures; new fixtures start at current incumbent level. Capability-guarded on `EvolutionMemory.latest_record` (harness #226, >= 0.41) — older harness fails visibly with an upgrade hint. Without `memory_path`, `record` stays within-run (previous behavior). Kept records persist `anchor_levels` for the next run. Tests `tests/test_prompt_evolution_node.py` (+5 cases).
