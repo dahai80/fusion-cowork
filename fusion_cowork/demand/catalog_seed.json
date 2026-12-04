@@ -1,8 +1,18 @@
 {
-    "version": "1",
-    "updated": "2026-11-22",
-    "note": "Seed capability catalog — frozen rulings 2026-11-20 (factory-capability-catalog-spec). Keywords/budget ranges are the matcher's deterministic signal tables; operator-editable, version bumps on every edit.",
+    "version": "2",
+    "updated": "2026-12-04",
+    "note": "Seed capability catalog — frozen rulings 2026-11-20 (factory-capability-catalog-spec); v2 2026-12-04 adds personal-assistant + Chinese keywords (issue #705: Chinese-only leads parked). Keywords/budget ranges are the matcher's deterministic signal tables; operator-editable, version bumps on every edit.",
     "capabilities": [
+        {
+            "id": "personal-assistant",
+            "enabled": true,
+            "name_en": "Personal AI assistant (local-first)",
+            "name_zh": "个人 AI 助理（本地优先）",
+            "price_cny": 3000,
+            "budget_min_cny": 1000,
+            "budget_max_cny": 15000,
+            "keywords": ["personal assistant", "intelligent assistant", "ai assistant", "local llm", "local model", "local deployment", "email", "sms", "mail", "private data", "personal data", "智能助手", "智能助理", "个人助理", "个人助手", "本地模型", "本地部署", "邮件", "邮箱", "短信", "私人信息", "个人数据", "隐私"]
+        },
         {
             "id": "rag-qa",
             "enabled": true,
@@ -11,7 +21,7 @@
             "price_cny": 2000,
             "budget_min_cny": 1000,
             "budget_max_cny": 8000,
-            "keywords": ["rag", "knowledge base", "kb", "retrieval", "embedding", "vector", "document qa", "corpus", "q&a bot"]
+            "keywords": ["rag", "knowledge base", "kb", "retrieval", "embedding", "vector", "document qa", "corpus", "q&a bot", "知识库", "问答", "检索", "向量", "文档问答", "语料"]
         },
         {
             "id": "voice-inbound",
@@ -21,7 +31,7 @@
             "price_cny": 3500,
             "budget_min_cny": 2000,
             "budget_max_cny": 12000,
-            "keywords": ["voice agent", "voice assistant", "inbound call", "phone agent", "vapi", "retell", "twilio voice", "call center ai", "speech"]
+            "keywords": ["voice agent", "voice assistant", "inbound call", "phone agent", "vapi", "retell", "twilio voice", "call center ai", "speech", "语音", "语音助手", "语音机器人", "来电", "电话客服", "外呼"]
         },
         {
             "id": "extraction-scoring",
@@ -31,7 +41,7 @@
             "price_cny": 1800,
             "budget_min_cny": 800,
             "budget_max_cny": 6000,
-            "keywords": ["extraction", "document ai", "ocr", "resume screening", "scoring", "classification", "data extraction", "invoice", "parse documents"]
+            "keywords": ["extraction", "document ai", "ocr", "resume screening", "scoring", "classification", "data extraction", "invoice", "parse documents", "信息抽取", "文档抽取", "简历筛选", "自动评分", "分类", "发票识别", "票据"]
         },
         {
             "id": "dag-workflow",
@@ -41,7 +51,7 @@
             "price_cny": 2500,
             "budget_min_cny": 1000,
             "budget_max_cny": 10000,
-            "keywords": ["workflow automation", "n8n", "dify", "zapier", "make.com", "pipeline automation", "orchestration", "no-code workflow", "automation agent"]
+            "keywords": ["workflow automation", "n8n", "dify", "zapier", "make.com", "pipeline automation", "orchestration", "no-code workflow", "automation agent", "工作流", "流程自动化", "自动编排", "编排", "无代码", "流程引擎"]
         },
         {
             "id": "video-pipeline",
@@ -51,7 +61,7 @@
             "price_cny": 4000,
             "budget_min_cny": 2000,
             "budget_max_cny": 15000,
-            "keywords": ["video pipeline", "video generation", "transcode", "subtitles", "short video", "clip automation", "ffmpeg", "digital human"]
+            "keywords": ["video pipeline", "video generation", "transcode", "subtitles", "short video", "clip automation", "ffmpeg", "digital human", "视频", "视频生成", "视频处理", "转码", "字幕", "短视频", "剪辑", "数字人"]
         },
         {
             "id": "doc-automation",
@@ -61,7 +71,7 @@
             "price_cny": 1500,
             "budget_min_cny": 600,
             "budget_max_cny": 5000,
-            "keywords": ["document automation", "report generation", "docx", "xlsx", "pptx", "contract generation", "pdf processing", "template filling"]
+            "keywords": ["document automation", "report generation", "docx", "xlsx", "pptx", "contract generation", "pdf processing", "template filling", "文档自动化", "报告生成", "合同生成", "模板填充", "公文", "批量生成文档"]
         }
     ]
 }

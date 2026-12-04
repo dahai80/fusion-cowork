@@ -200,38 +200,31 @@ class NormalizeLeadNode(BaseNode):
 
 @register_node
 class MatchLeadNode(BaseNode):
-    # issue #587: Lead x capability catalog — pure-code scoring (keyword/skill
-    # tables + budget range), no LLM (Rule 5). Below-threshold leads parked,
-    # never dropped; catalog version recorded per row. Re-runs skip leads
-    # already scored against the current catalog version.
+    # issue #587, reworked by #705: lead classification was keyword scoring
+    # against the capability catalog (parked every demand class the catalog
+    # did not pre-cover). Now every lead is classified by the LLM; parked
+    # means only "classifier judged spam/infeasible", never "not in catalog".
+    # Fail-open: classifier unavailable keeps the lead normalized. Re-runs
+    # skip leads already classified with the current classifier version.
     name = "match"
-    display_name = "能力目录匹配"  # i18n: user-facing
+    display_name = "LLM 需求评估"  # i18n: user-facing
     category = NodeCategory.LOGIC
-    description = "Lead x capability catalog deterministic scoring (no LLM, re-runnable)"
+    description = "LLM lead classification (re-runnable, fail-open)"
     icon = "target"
-    default_label = "目录匹配"  # i18n: user-facing
+    default_label = "需求评估"  # i18n: user-facing
 
     def get_params_schema(self) -> Dict[str, Any]:
         return {
             "type": "object",
             "properties": {
-                "threshold": {
-                    "type": "number",
-                    "description": "match score threshold (below = parked)",
-                    "default": 3.0,
-                },
-                "catalog_path": {"type": "string", "description": "catalog JSON path (empty = seed)", "default": ""},
                 "db_path": {"type": "string", "description": "demand SQLite path", "default": ""},
             },
         }
 
     async def execute(self, inputs: Dict[str, Any]) -> NodeResult:
-        from fusion_cowork.demand.catalog import load_catalog, match_lead
+        from ...demand.classify import CLASSIFIER_VERSION, classify_lead, verdict_fields
 
         params = self.config.params or {}
-        threshold = float(params.get("threshold", 3.0))
-        catalog = load_catalog(params.get("catalog_path", ""))
-        catalog_version = str(catalog.get("version", ""))
         store = _open_store(params.get("db_path", ""))
         await store.connect()
         try:
@@ -240,32 +233,24 @@ class MatchLeadNode(BaseNode):
             parked = 0
             skipped = 0
             for lead in leads:
-                if lead.get("catalog_version") == catalog_version and lead.get("status") in ("matched", "parked"):
+                if lead.get("catalog_version") == CLASSIFIER_VERSION and lead.get("status") in ("matched", "parked"):
                     skipped += 1
                     continue
-                result = match_lead(lead, catalog, threshold=threshold)
-                status = "parked" if result["parked"] else "matched"
-                top = result["match_details"][0] if result["match_details"] else None
-                fields = {
-                    "matched_capabilities": result["matched_capabilities"],
-                    "match_score": result["match_score"],
-                    "match_reason": result["match_reason"],
-                    "catalog_version": result["catalog_version"],
-                    "status": status,
-                }
-                if not lead.get("budget_hint") and top:
-                    fields["budget_hint"] = f"{top['price_cny']} CNY"
+                verdict = await classify_lead(lead)
+                fields = verdict_fields(verdict)
+                if not lead.get("budget_hint") and verdict.get("price_cny"):
+                    fields["budget_hint"] = f"{verdict['price_cny']} CNY"
                 await store.update_lead(lead["id"], fields)
-                if status == "matched":
+                if fields.get("status") == "matched":
                     matched += 1
-                else:
+                elif fields.get("status") == "parked":
                     parked += 1
-                logger.debug(f"[match] lead={lead['id']} status={status} score={result['match_score']}")
-            logger.info(f"[match] matched={matched} parked={parked} skipped={skipped} catalog=v{catalog_version}")
+                logger.info(f"[match] lead={lead['id']} status={fields.get('status')} score={verdict.get('match_score')}")
+            logger.info(f"[match] matched={matched} parked={parked} skipped={skipped} classifier={CLASSIFIER_VERSION}")
             return NodeResult(
                 status=NodeStatus.SUCCESS,
-                data={"matched": matched, "parked": parked, "skipped": skipped, "catalog_version": catalog_version},
-                summary=f"matched {matched} / parked {parked} (catalog v{catalog_version})",
+                data={"matched": matched, "parked": parked, "skipped": skipped, "classifier_version": CLASSIFIER_VERSION},
+                summary=f"matched {matched} / parked {parked} (classifier {CLASSIFIER_VERSION})",
             )
         finally:
             await store.close()

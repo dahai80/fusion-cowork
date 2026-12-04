@@ -170,8 +170,8 @@ _DEMAND_MAIL_RAIL_DEF = {
             "match": {
                 "id": "match",
                 "name": "match",
-                "params": {"threshold": 3.0},
-                "config": {"label": "能力匹配"},  # i18n: user-facing
+                "params": {},
+                "config": {"label": "需求评估"},  # i18n: user-facing — issue #705 LLM classifier
             },
             "draft": {
                 "id": "draft",
@@ -6768,7 +6768,6 @@ def create_web_app(
         # so this endpoint must never hang: no network, local DB only.
         import time as _time
 
-        from ..demand.catalog import load_catalog, match_lead
         from ..demand.normalize import classify_rules
 
         body = await request.json()
@@ -6852,28 +6851,25 @@ def create_web_app(
                 "duplicate": False,
             }
             if status != "spam":
-                try:
-                    catalog = load_catalog(_demand_catalog_file())
-                except (FileNotFoundError, ValueError):
-                    catalog = load_catalog()  # in-repo seed fallback (same as GET /api/demand/catalog)
+                # issue #705: LLM classification replaces the keyword catalog
+                # gate — every lead gets classified; parked now means the
+                # classifier judged spam/infeasible, never "not in catalog".
+                from ..demand.classify import classify_lead, verdict_fields
+
                 lead = await store.get_lead(lead_id)
-                result = match_lead(lead, catalog)
-                lead_status = "parked" if result["parked"] else "matched"
-                await store.update_lead(
-                    lead_id,
-                    {
-                        "status": lead_status,
-                        "matched_capabilities": result["matched_capabilities"],
-                        "match_score": result["match_score"],
-                        "match_reason": result["match_reason"],
-                        "catalog_version": result["catalog_version"],
-                    },
-                )
+                verdict = await classify_lead(lead)
+                fields = verdict_fields(verdict)
+                if fields.get("status"):
+                    lead_status = fields.pop("status")
+                    fields["status"] = lead_status
+                else:
+                    lead_status = lead.get("status", status)
+                await store.update_lead(lead_id, fields)
                 response.update(
                     {
                         "status": lead_status,
-                        "matched_capabilities": result["matched_capabilities"],
-                        "match_score": result["match_score"],
+                        "matched_capabilities": fields.get("matched_capabilities", []),
+                        "match_score": fields.get("match_score", 0),
                     }
                 )
         logger.info(f"[demand] direct ingested: lead #{lead_id} external_id={external_id} status={response['status']}")
@@ -7007,10 +7003,8 @@ def create_web_app(
             body = await request.json()
         except Exception:
             body = {}
-        threshold = float(body.get("threshold", 3.0))
         force = bool(body.get("force", False))
         notify = bool(body.get("notify", False))
-        catalog_path = str(body.get("catalog_path") or "")
         portfolio = [str(p) for p in (body.get("portfolio_links") or []) if isinstance(p, str)]
         async with _demand_store() as store:
             lead = await store.get_lead(lead_id)
@@ -7030,31 +7024,26 @@ def create_web_app(
             # already drafted (restart-safe, mirrors the node's skip rule)
             if lead.get("draft_a") or lead.get("draft_b"):
                 return lead
-            # match first when the lead was never scored against the catalog
+            # classify first when the lead was never classified (issue #705:
+            # LLM classification replaces the keyword catalog gate)
             if not lead.get("catalog_version"):
-                from ..demand.catalog import load_catalog, match_lead
+                from ..demand.classify import classify_lead, verdict_fields
 
-                path = catalog_path or (_demand_catalog_file() if Path(_demand_catalog_file()).exists() else "")
-                catalog = load_catalog(path)
-                result = match_lead(lead, catalog, threshold=threshold)
-                top = result["match_details"][0] if result["match_details"] else None
-                fields = {
-                    "matched_capabilities": result["matched_capabilities"],
-                    "match_score": result["match_score"],
-                    "match_reason": result["match_reason"],
-                    "catalog_version": result["catalog_version"],
-                    "status": "parked" if result["parked"] else "matched",
-                }
-                if not lead.get("budget_hint") and top:
-                    fields["budget_hint"] = f"{top['price_cny']} CNY"
+                verdict = await classify_lead(lead)
+                fields = verdict_fields(verdict)
+                lead_status = fields.pop("status", lead.get("status", ""))
+                if lead_status:
+                    fields["status"] = lead_status
+                if not lead.get("budget_hint") and verdict.get("price_cny"):
+                    fields["budget_hint"] = f"{verdict['price_cny']} CNY"
                 await store.update_lead(lead_id, fields)
                 lead = await store.get_lead(lead_id)
-                if result["parked"] and not force:
+                if verdict.get("parked") and not force:
                     raise HTTPException(
                         status_code=409,
                         detail={
                             "code": "match_parked",
-                            "message": f"匹配分 {result['match_score']} 低于阈值 {threshold}, 不自动起草 (force=true 可强制)",  # i18n: user-facing
+                            "message": f"引擎评估未通过: {verdict.get('match_reason', '')} (force=true 可强制)",  # i18n: user-facing
                         },
                     )
             if not lead.get("matched_capabilities") and not force:
@@ -7065,11 +7054,11 @@ def create_web_app(
                         "message": "lead 无匹配能力, 不可起草 (force=true 可强制)",
                     },  # i18n: user-facing
                 )
-            from ..demand.catalog import load_catalog
             from ..demand.draft import CloudGLMClient, draft_one_lead, notify_ntfy
 
-            catalog = load_catalog(catalog_path)
-            price_by_cap = {c["id"]: int(c.get("price_cny", 0)) for c in catalog.get("capabilities", [])}
+            # issue #705: price comes from the LLM verdict stored on the lead
+            # (est_price_cny); the catalog price table is no longer consulted.
+            price_by_cap = {c: int(lead.get("price_cny") or 0) for c in (lead.get("matched_capabilities") or [])}
             local_client = None
             local_model = str(body.get("local_model") or "")
             try:
@@ -7129,55 +7118,23 @@ def create_web_app(
             path = ""  # fall back to the bundled seed
         return load_catalog(path)
 
-    @app.put("/api/demand/catalog")
-    async def demand_catalog_put(request: Request):
-        from ..demand.catalog import load_catalog, match_lead, save_catalog
+    @app.post("/api/demand/leads/{lead_id}/classify")
+    async def demand_lead_classify(lead_id: int):
+        # issue #705: re-run the LLM classifier on an existing lead — revives
+        # leads parked by the old keyword gate and retries classifier-fallback
+        # (normalized) leads. Operator/ops path; idempotent.
+        from ..demand.classify import classify_lead, verdict_fields
 
-        body = await request.json()
-        capabilities = body.get("capabilities")
-        if not isinstance(capabilities, list) or not capabilities:
-            raise HTTPException(
-                status_code=400,
-                detail={"code": "invalid_catalog", "message": "capabilities 必须是非空列表"},  # i18n: user-facing
-            )
-        if not str(body.get("version") or "").strip():
-            raise HTTPException(
-                status_code=400,
-                detail={"code": "invalid_catalog", "message": "version 必填"},  # # i18n: user-facing
-            )  # i18n: user-facing
-        old_version = ""
-        try:
-            old_version = str(
-                load_catalog(_demand_catalog_file() if Path(_demand_catalog_file()).exists() else "").get("version", "")
-            )
-        except Exception:
-            pass
-        version = str(body["version"]).strip()
-        if version == old_version:
-            # issue #595: every save must move the version — auto-bump on repeat
-            parts = version.rsplit(".", 1)
-            version = f"{parts[0]}.{int(parts[1]) + 1}" if len(parts) == 2 and parts[1].isdigit() else f"{version}.1"
-        data = {**body, "version": version}
-        save_catalog(data, _demand_catalog_file())
-        # re-score parked leads against the new version
-        threshold = float(body.get("threshold", 3.0))
-        re_scored = 0
         async with _demand_store() as store:
-            for lead in await store.list_leads(status="parked", limit=500):
-                result = match_lead(lead, data, threshold=threshold)
-                await store.update_lead(
-                    lead["id"],
-                    {
-                        "matched_capabilities": result["matched_capabilities"],
-                        "match_score": result["match_score"],
-                        "match_reason": result["match_reason"],
-                        "catalog_version": result["catalog_version"],
-                        "status": "parked" if result["parked"] else "matched",
-                    },
-                )
-                re_scored += 1
-        logger.info(f"[demand] catalog updated v{old_version} -> v{version}, parked re-scored={re_scored}")
-        return {"version": version, "previous_version": old_version, "parked_re_scored": re_scored}
+            lead = await store.get_lead(lead_id)
+            if lead is None:
+                raise HTTPException(status_code=404, detail={"code": "not_found", "message": f"lead 不存在: {lead_id}"})  # i18n: user-facing
+            verdict = await classify_lead(lead)
+            fields = verdict_fields(verdict)
+            await store.update_lead(lead_id, fields)
+            updated = await store.get_lead(lead_id)
+        logger.info(f"[demand] re-classified lead #{lead_id}: status={updated.get('status')} reason={verdict.get('match_reason', '')[:80]}")
+        return updated
 
     @app.get("/api/demand/settings")
     async def demand_settings_get():

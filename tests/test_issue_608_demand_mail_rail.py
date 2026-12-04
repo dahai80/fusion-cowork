@@ -49,8 +49,8 @@ class TestDemandMailRailSeed:
             "match",
             "dual_draft",
         ]
-        # threshold 3.0 per the prototype requirement
-        assert nodes["match"]["params"]["threshold"] == 3.0
+        # issue #705: match node is the LLM classifier now — no threshold param
+        assert nodes["match"]["params"] == {}
         edges = {(e["source_id"], e["target_id"]) for e in rec["workflow"]["edges"]}
         assert edges == {("poll", "normalize"), ("normalize", "match"), ("match", "draft")}
 

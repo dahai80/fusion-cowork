@@ -1,36 +1,31 @@
 # issue #605: POST /api/demand/leads direct-ingest (fusion-site#141 E1) —
 # source="direct" structured intake payloads, dedup on idx_leads_external
-# (201 new / 200 duplicate), rule spam filter from the normalize stage, same
-# match_lead scoring as mailbox leads, zero LLM calls in the web plane.
+# (201 new / 200 duplicate), rule spam filter from the normalize stage, LLM
+# classification (issue #705) instead of the retired keyword catalog gate.
 
 import asyncio
 import json
 
 import pytest
 
+MATCHED_VERDICT = {
+    "matched": True,
+    "parked": False,
+    "spam": False,
+    "matched_capabilities": ["rag-qa"],
+    "tags": ["RAG", "检索"],
+    "match_score": 8,
+    "match_reason": "RAG knowledge base, feasible",
+    "price_cny": 2000,
+    "classifier_version": "llm-v1",
+}
 
-def _catalog(path):
-    data = {
-        "version": "1",
-        "capabilities": [
-            {
-                "id": "rag-qa",
-                "enabled": True,
-                "price_cny": 2000,
-                "keywords": ["rag", "知识库"],  # i18n: user-facing
-                "skills": ["retrieval", "rag"],
-            },
-            {
-                "id": "doc-extraction",
-                "enabled": True,
-                "price_cny": 1800,
-                "keywords": ["extraction", "抽取"],  # i18n: user-facing
-                "skills": ["ocr", "parse"],
-            },
-        ],
-    }
-    path.write_text(json.dumps(data), encoding="utf-8")
-    return str(path)
+
+def _patch_classify(monkeypatch, verdict=MATCHED_VERDICT):
+    async def fake_classify(lead, client=None, model=""):
+        return dict(verdict)
+
+    monkeypatch.setattr("fusion_cowork.demand.classify.classify_lead", fake_classify)
 
 
 class TestDirectIngest:
@@ -50,7 +45,7 @@ class TestDirectIngest:
             dist_dir=tmp_path / "no-dist",
             store_root=tmp_path / "store",
             demand_db_path=db_path,
-            demand_catalog_path=_catalog(tmp_path / "catalog.json"),
+            demand_catalog_path=str(tmp_path / "catalog.json"),
         )
         auth = {"Authorization": "Bearer k605"}
         with TestClient(app) as client:
@@ -69,14 +64,15 @@ class TestDirectIngest:
         body.update(over)
         return client.post("/api/demand/leads", json=body, headers=auth)
 
-    def test_ingest_new_201_matched(self, api):
+    def test_ingest_new_201_matched(self, api, monkeypatch):
+        _patch_classify(monkeypatch)
         client, auth, _ = api
         r = self._post(client, auth)
         assert r.status_code == 201
         data = r.json()
         assert data["duplicate"] is False
         assert data["lead_id"] > 0
-        assert data["status"] in ("matched", "parked")
+        assert data["status"] == "matched"
         assert "rag-qa" in data["matched_capabilities"]
         # visible in the same inbox the mailbox channel feeds
         inbox = client.get("/api/demand/leads", headers=auth).json()
