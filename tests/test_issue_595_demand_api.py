@@ -152,40 +152,48 @@ class TestDemandAPI:
         assert m["pick_rate_cloud"] == 1.0
         assert "per_capability_win_rate" in m
 
-    # ── catalog ──
+    # ── catalog (issue #705: PUT removed — the keyword gate is retired; the
+    # LLM classifier owns matching now. GET stays for the seed reference.) ──
 
     def test_catalog_get_seed_fallback(self, api, tmp_path):
         client, auth, ids = api
         c = client.get("/api/demand/catalog", headers=auth).json()
-        assert c["version"] == "1"  # seed (runtime file absent)
-        assert len(c["capabilities"]) >= 4
+        assert c["version"] == "2"  # seed (runtime file absent)
+        assert len(c["capabilities"]) >= 7
 
-    def test_catalog_put_bumps_and_rescores_parked(self, api):
+    def test_catalog_put_removed(self, api):
         client, auth, ids = api
         c = client.get("/api/demand/catalog", headers=auth).json()
-        body = {**c, "version": "2"}
-        r = client.put("/api/demand/catalog", json=body, headers=auth).json()
-        assert r["version"] == "2"
-        assert r["previous_version"] == "1"
-        assert r["parked_re_scored"] >= 1
-        # parked lead re-scored against v2 (still parked or matched, version stamped)
-        d = client.get(f"/api/demand/leads/{ids['parked']}", headers=auth).json()
-        assert d["catalog_version"] == "2"
-        # file persisted
-        saved = json.loads(open(ids["catalog"]).read())
-        assert saved["version"] == "2"
+        assert client.put("/api/demand/catalog", json={**c, "version": "9"}, headers=auth).status_code == 405
 
-    def test_catalog_put_same_version_autobumps(self, api):
+    def test_lead_classify_endpoint(self, api, monkeypatch):
         client, auth, ids = api
-        c = client.get("/api/demand/catalog", headers=auth).json()
-        client.put("/api/demand/catalog", json={**c, "version": "2"}, headers=auth)
-        r2 = client.put("/api/demand/catalog", json={**c, "version": "2"}, headers=auth).json()
-        assert r2["version"] == "2.1"
+        from fusion_cowork.demand import classify
 
-    def test_catalog_put_invalid_400(self, api):
+        async def fake_classify(lead, client_=None, model=""):
+            return {
+                "matched": True,
+                "parked": False,
+                "spam": False,
+                "matched_capabilities": ["personal-assistant"],
+                "tags": ["个人助理"],
+                "match_score": 9,
+                "match_reason": "个人AI助理需求, 本地部署可行",
+                "price_cny": 3000,
+                "classifier_version": "llm-v1",
+            }
+
+        monkeypatch.setattr(classify, "classify_lead", fake_classify)
+        r = client.post(f"/api/demand/leads/{ids['parked']}/classify", headers=auth)
+        assert r.status_code == 200
+        d = r.json()
+        assert d["status"] == "matched"
+        assert d["matched_capabilities"] == ["personal-assistant"]
+        assert d["catalog_version"] == "llm-v1"
+
+    def test_lead_classify_missing_404(self, api):
         client, auth, ids = api
-        assert client.put("/api/demand/catalog", json={"version": "9"}, headers=auth).status_code == 400
-        assert client.put("/api/demand/catalog", json={"capabilities": [{"id": "x"}]}, headers=auth).status_code == 400
+        assert client.post("/api/demand/leads/999999/classify", headers=auth).status_code == 404
 
     # ── settings ──
 

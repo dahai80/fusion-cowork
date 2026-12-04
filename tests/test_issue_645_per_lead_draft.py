@@ -1,28 +1,35 @@
 # issue #645: per-lead draft trigger — POST /api/demand/leads/{lead_id}/draft
-# runs match (if needed) + dual_draft for exactly one lead, zero mailbox
-# involvement, so the drafted->approve path is exercisable on demand.
+# runs classify (if needed, issue #705 LLM classifier) + dual_draft for exactly
+# one lead, zero mailbox involvement, so the drafted->approve path is
+# exercisable on demand.
 
 import asyncio
-import json
 
 import pytest
 
+MATCHED_VERDICT = {
+    "matched": True,
+    "parked": False,
+    "spam": False,
+    "matched_capabilities": ["rag-qa"],
+    "tags": ["RAG", "检索"],
+    "match_score": 8,
+    "match_reason": "RAG knowledge base, feasible",
+    "price_cny": 2000,
+    "classifier_version": "llm-v1",
+}
 
-def _catalog(path):
-    data = {
-        "version": "1",
-        "capabilities": [
-            {
-                "id": "rag-qa",
-                "enabled": True,
-                "price_cny": 2000,
-                "keywords": ["rag", "知识库"],  # i18n: user-facing
-                "skills": ["retrieval", "rag"],
-            },
-        ],
-    }
-    path.write_text(json.dumps(data), encoding="utf-8")
-    return str(path)
+PARKED_VERDICT = {
+    "matched": False,
+    "parked": True,
+    "spam": False,
+    "matched_capabilities": [],
+    "tags": [],
+    "match_score": 0,
+    "match_reason": "classifier judged not feasible",
+    "price_cny": 0,
+    "classifier_version": "llm-v1",
+}
 
 
 class StubLocal:
@@ -55,6 +62,15 @@ class StubCloud:
 def _patch_clients(monkeypatch):
     monkeypatch.setattr("fusion_cowork.ai.mlx_client.FusionMLXClient", lambda: StubLocal())
     monkeypatch.setattr("fusion_cowork.demand.draft.CloudGLMClient", StubCloud)
+
+
+def _patch_classify(monkeypatch, verdict):
+    # issue #705: classification is an LLM call now — patch it out; the verdict
+    # dict is what the engine stores on the lead.
+    async def fake_classify(lead, client=None, model=""):
+        return dict(verdict)
+
+    monkeypatch.setattr("fusion_cowork.demand.classify.classify_lead", fake_classify)
 
 
 def _rewind_lead(db_path: str, lead_id: int, **fields):
@@ -92,7 +108,7 @@ class TestPerLeadDraft:
             dist_dir=tmp_path / "no-dist",
             store_root=tmp_path / "store",
             demand_db_path=db_path,
-            demand_catalog_path=_catalog(tmp_path / "catalog.json"),
+            demand_catalog_path=str(tmp_path / "catalog.json"),
         )
         auth = {"Authorization": "Bearer k645"}
         with TestClient(app) as client:
@@ -115,6 +131,7 @@ class TestPerLeadDraft:
 
     def test_draft_matched_lead_200(self, api, monkeypatch):
         _patch_clients(monkeypatch)
+        _patch_classify(monkeypatch, MATCHED_VERDICT)
         client, auth, _ = api
         lead_id = self._ingest(client, auth)
         r = client.post(f"/api/demand/leads/{lead_id}/draft", json={}, headers=auth)
@@ -139,6 +156,7 @@ class TestPerLeadDraft:
 
     def test_draft_idempotent_when_already_drafted(self, api, monkeypatch):
         _patch_clients(monkeypatch)
+        _patch_classify(monkeypatch, MATCHED_VERDICT)
         client, auth, _ = api
         lead_id = self._ingest(client, auth)
         first = client.post(f"/api/demand/leads/{lead_id}/draft", json={}, headers=auth)
@@ -147,8 +165,10 @@ class TestPerLeadDraft:
         assert second.status_code == 200
         assert second.json()["draft_a"] == first.json()["draft_a"]
 
-    def test_draft_runs_match_when_unscored(self, api, monkeypatch):
+    def test_draft_classifies_when_never_classified(self, api, monkeypatch):
+        # issue #705: the /draft match arm now runs the LLM classifier
         _patch_clients(monkeypatch)
+        _patch_classify(monkeypatch, MATCHED_VERDICT)
         client, auth, db_path = api
         lead_id = self._ingest(client, auth)
         _rewind_lead(db_path, lead_id)
@@ -157,17 +177,18 @@ class TestPerLeadDraft:
         data = r.json()
         assert data["status"] == "drafted"
         assert "rag-qa" in data["matched_capabilities"]
-        assert data["catalog_version"] == "1"
+        assert data["catalog_version"] == "llm-v1"
 
     def test_draft_parked_409_then_force(self, api, monkeypatch):
         _patch_clients(monkeypatch)
+        _patch_classify(monkeypatch, PARKED_VERDICT)
         client, auth, db_path = api
         lead_id = self._ingest(client, auth)
         _rewind_lead(db_path, lead_id)
-        r = client.post(f"/api/demand/leads/{lead_id}/draft", json={"threshold": 99}, headers=auth)
+        r = client.post(f"/api/demand/leads/{lead_id}/draft", json={}, headers=auth)
         assert r.status_code == 409
         assert r.json()["detail"]["code"] == "match_parked"
-        r2 = client.post(f"/api/demand/leads/{lead_id}/draft", json={"threshold": 99, "force": True}, headers=auth)
+        r2 = client.post(f"/api/demand/leads/{lead_id}/draft", json={"force": True}, headers=auth)
         assert r2.status_code == 200
         assert r2.json()["status"] == "drafted"
 
@@ -175,6 +196,7 @@ class TestPerLeadDraft:
         # the point of #645: approve requires status=drafted — the operator
         # trigger makes the edit-distance metric exercisable without a mailbox
         _patch_clients(monkeypatch)
+        _patch_classify(monkeypatch, MATCHED_VERDICT)
         client, auth, _ = api
         lead_id = self._ingest(client, auth)
         assert client.post(f"/api/demand/leads/{lead_id}/draft", json={}, headers=auth).status_code == 200

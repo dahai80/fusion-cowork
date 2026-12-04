@@ -147,9 +147,38 @@ async def _insert_leads(db, leads):
     await store.close()
 
 
-async def test_node_match_updates_statuses_and_records_version(tmp_path, cat):
+async def test_node_match_updates_statuses_and_records_version(tmp_path, monkeypatch):
+    # issue #705: the node classifies via the LLM — patch the classifier
     db = str(tmp_path / "demand.db")
-    cat_path = str(tmp_path / "cat.json")
+    verdicts = {
+        "m1": {
+            "matched": True,
+            "parked": False,
+            "spam": False,
+            "matched_capabilities": ["rag-qa"],
+            "tags": ["RAG"],
+            "match_score": 8,
+            "match_reason": "RAG chatbot, feasible",
+            "price_cny": 2000,
+            "classifier_version": "llm-v1",
+        },
+        "m2": {
+            "matched": False,
+            "parked": True,
+            "spam": False,
+            "matched_capabilities": [],
+            "tags": [],
+            "match_score": 0,
+            "match_reason": "classifier judged not feasible",
+            "price_cny": 0,
+            "classifier_version": "llm-v1",
+        },
+    }
+
+    async def fake_classify(lead, client=None, model=""):
+        return dict(verdicts[lead["message_id"]])
+
+    monkeypatch.setattr("fusion_cowork.demand.classify.classify_lead", fake_classify)
     await _insert_leads(
         db,
         [
@@ -169,22 +198,22 @@ async def test_node_match_updates_statuses_and_records_version(tmp_path, cat):
             },
         ],
     )
-    node = MatchLeadNode("n1", NodeConfig(params={"db_path": db, "catalog_path": cat_path, "threshold": 3.0}))
+    node = MatchLeadNode("n1", NodeConfig(params={"db_path": db}))
     r = await node.execute({})
     assert r.status == NodeStatus.SUCCESS
     assert r.data["matched"] == 1
     assert r.data["parked"] == 1
-    assert r.data["catalog_version"] == "7"
+    assert r.data["classifier_version"] == "llm-v1"
 
     store = LeadStore(db)
     await store.connect()
     leads = {ld["message_id"]: ld for ld in await store.list_leads()}
     await store.close()
     assert leads["m1"]["status"] == "matched"
-    assert leads["m1"]["catalog_version"] == "7"
+    assert leads["m1"]["catalog_version"] == "llm-v1"
     assert leads["m1"]["matched_capabilities"] == ["rag-qa"]
     assert leads["m2"]["status"] == "parked"  # parked, not deleted
-    assert leads["m1"]["budget_hint"] == "2000 CNY"  # catalog price filled
+    assert leads["m1"]["budget_hint"] == "2000 CNY"  # verdict price filled
 
     # backlog re-score: nothing new -> all skipped (fast, no rescoring)
     r2 = await node.execute({})
@@ -192,17 +221,41 @@ async def test_node_match_updates_statuses_and_records_version(tmp_path, cat):
     assert r2.data["matched"] == 0
 
 
-async def test_node_rescores_when_catalog_version_changes(tmp_path):
+async def test_node_rescores_when_classifier_version_changes(tmp_path, monkeypatch):
+    # a new classifier version re-scores the backlog (same rule as the old
+    # catalog-version bump)
     db = str(tmp_path / "demand.db")
-    cat_path = tmp_path / "cat.json"
-    cat_path.write_text(json.dumps({"version": "1", "capabilities": []}), encoding="utf-8")
+    verdict = {
+        "matched": False,
+        "parked": True,
+        "spam": False,
+        "matched_capabilities": [],
+        "tags": [],
+        "match_score": 0,
+        "match_reason": "classifier judged not feasible",
+        "price_cny": 0,
+        "classifier_version": "llm-v1",
+    }
+
+    async def fake_classify(lead, client=None, model=""):
+        return dict(verdict)
+
+    monkeypatch.setattr("fusion_cowork.demand.classify.classify_lead", fake_classify)
+    # backlog lead stamped by an OLDER classifier version — must be re-scored
     await _insert_leads(
-        db, [{"message_id": "m1", "source": "direct", "title": "RAG bot", "description": "rag", "status": "normalized"}]
+        db,
+        [
+            {
+                "message_id": "m1",
+                "source": "direct",
+                "title": "RAG bot",
+                "description": "rag",
+                "status": "parked",
+                "catalog_version": "llm-v0",
+            }
+        ],
     )
-    node = MatchLeadNode("n1", NodeConfig(params={"db_path": db, "catalog_path": str(cat_path)}))
-    await node.execute({})
-    # operator edits catalog + bumps version -> backlog re-scored
-    cat_path.write_text(json.dumps({"version": "2", "capabilities": []}), encoding="utf-8")
+    node = MatchLeadNode("n1", NodeConfig(params={"db_path": db}))
     r2 = await node.execute({})
     assert r2.data["skipped"] == 0
     assert r2.data["parked"] == 1
@@ -210,7 +263,7 @@ async def test_node_rescores_when_catalog_version_changes(tmp_path):
     await store.connect()
     lead = (await store.list_leads())[0]
     await store.close()
-    assert lead["catalog_version"] == "2"
+    assert lead["catalog_version"] == "llm-v1"
 
 
 async def test_node_spam_never_scored(tmp_path, cat):
