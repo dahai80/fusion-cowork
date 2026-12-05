@@ -7138,12 +7138,16 @@ def create_web_app(
         async with _demand_store() as store:
             lead = await store.get_lead(lead_id)
             if lead is None:
-                raise HTTPException(status_code=404, detail={"code": "not_found", "message": f"lead 不存在: {lead_id}"})  # i18n: user-facing
+                raise HTTPException(
+                    status_code=404, detail={"code": "not_found", "message": f"lead 不存在: {lead_id}"}
+                )  # i18n: user-facing
             verdict = await classify_lead(lead)
             fields = verdict_fields(verdict)
             await store.update_lead(lead_id, fields)
             updated = await store.get_lead(lead_id)
-        logger.info(f"[demand] re-classified lead #{lead_id}: status={updated.get('status')} reason={verdict.get('match_reason', '')[:80]}")
+        logger.info(
+            f"[demand] re-classified lead #{lead_id}: status={updated.get('status')} reason={verdict.get('match_reason', '')[:80]}"
+        )
         return updated
 
     @app.get("/api/demand/settings")
