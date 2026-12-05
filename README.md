@@ -533,6 +533,10 @@ Both cowork composers (task home, run view) now use the shared FCS-1 `Composer` 
 - test: fault-injection chaos suite, seven scenarios (kill boundary, rerun scope, upstream 503, cancel long-gen, placeholder mismatch, budget park, deploy drift) under `tests/chaos/` (#393).
 - test: vendored agent-studio run API contract fixtures consumed by `studio_run` tests, byte-identical sync check against the upstream repo (#396).
 
+### Effect Receipt Journal (resume effect idempotency)
+
+- feat: per-side-effect idempotency for resumed runs. Engine resume skips completed steps per **node**, not per side effect — a node interrupted between two external effects re-executed the effects it already committed (measured by the recovery-bench: crash between a file write and an HTTP call, resume duplicated both committed effects while the run claimed success). New `engine/effect_journal.py`: `EffectJournal` (SQLite receipts keyed `(execution_id, node_id, effect_key)`) bound to node bodies through a task-local ContextVar; nodes guard each external effect with `BaseNode.effect_pending(key)` and record the receipt with `BaseNode.effect_committed(key)` **after** the effect commits (a recorded receipt always implies the effect happened; a crash between the two still duplicates that one effect — the window is honest, not hidden). `WorkflowEngine(effect_journal=...)` opts in; `web serve` attaches one next to the approval journal automatically. Without a journal both helpers are pass-through — zero behavior change for existing nodes. Tests: `tests/test_resume_effect_idempotency.py`.
+
 ### Transactional Outbox (v0.5.93, issue #382)
 
 - feat: fusion-harness outbox kernel (harness#11) wired into the workflow engine — node results + declared side effects journaled in ONE sqlite transaction (`OutboxBridge.record_step` via `commit_step`); a kill -9 between state change and side effect loses nothing (#384).
