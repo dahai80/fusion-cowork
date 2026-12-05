@@ -245,11 +245,18 @@ class MatchLeadNode(BaseNode):
                     matched += 1
                 elif fields.get("status") == "parked":
                     parked += 1
-                logger.info(f"[match] lead={lead['id']} status={fields.get('status')} score={verdict.get('match_score')}")
+                logger.info(
+                    f"[match] lead={lead['id']} status={fields.get('status')} score={verdict.get('match_score')}"
+                )
             logger.info(f"[match] matched={matched} parked={parked} skipped={skipped} classifier={CLASSIFIER_VERSION}")
             return NodeResult(
                 status=NodeStatus.SUCCESS,
-                data={"matched": matched, "parked": parked, "skipped": skipped, "classifier_version": CLASSIFIER_VERSION},
+                data={
+                    "matched": matched,
+                    "parked": parked,
+                    "skipped": skipped,
+                    "classifier_version": CLASSIFIER_VERSION,
+                },
                 summary=f"matched {matched} / parked {parked} (classifier {CLASSIFIER_VERSION})",
             )
         finally:
