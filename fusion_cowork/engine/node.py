@@ -42,6 +42,8 @@ except ImportError as exc:
 
     raise harness_import_error(exc) from exc
 
+from .effect_journal import current_effect_receipts
+
 logger = logging.getLogger(__name__)
 
 # ── Param type coercion (absorbed from Squish tool_registry.py) ──
@@ -311,6 +313,24 @@ class BaseNode(KernelBaseNode, ABC):
         # claude_dispatch dispatch timeout) raise the engine watchdog floor so the
         # engine never kills a node before its own deadline; 0 = no override
         return 0.0
+
+    def effect_pending(self, effect_key: str) -> bool:
+        # Effect receipt journal (recovery-bench Arm A): True when the external effect
+        # keyed effect_key has NOT been recorded committed for this run+node — the node
+        # should perform it, then call effect_committed(effect_key) right after.
+        # Without a journal (engine without effect_journal=) always True: legacy behavior.
+        receipts = current_effect_receipts()
+        if receipts is None:
+            return True
+        return receipts.pending(effect_key)
+
+    def effect_committed(self, effect_key: str) -> None:
+        # Record the receipt AFTER the effect itself is committed — never before, so a
+        # recorded receipt always implies the effect happened. Crash between the effect
+        # and this call still duplicates that one effect on resume.
+        receipts = current_effect_receipts()
+        if receipts is not None:
+            receipts.commit(effect_key)
 
     def collect_outbox_effects(self) -> List[Dict[str, Any]]:
         # issue #382: outbox effects declared by this node, enqueued with the node

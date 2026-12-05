@@ -29,6 +29,8 @@ from ..observability.ops_telemetry import failure_signature, workflow_definition
 from ..observability.trace import set_trace_id
 from ._harness_guard import harness_import_error
 from .diversity import diversity_warnings
+from .effect_journal import EffectReceipts
+from .effect_journal import effect_receipts_var as _current_effect_receipts
 from .evidence import canonical_output_bytes as _evidence_bytes
 from .executors import NodeExecutionContext, executor_for_node, executor_names
 from .failure_taxonomy import failure_tags_for_run
@@ -858,6 +860,7 @@ class WorkflowEngine:
         ops_telemetry=None,
         repair_client=None,
         evidence_store=None,
+        effect_journal=None,
     ):
         self._executions: Dict[str, WorkflowExecution] = {}
         self._cancel_flags: Dict[str, bool] = {}
@@ -871,6 +874,10 @@ class WorkflowEngine:
         self._hitl_pause = bool(hitl_pause)
         # issue #260: per-run HITL gate override — unattended runs can fail fast per run without touching the global env
         self._hitl_pause_overrides: Dict[str, bool] = {}
+        # recovery-bench Arm A: per-side-effect receipt journal — nodes guard external
+        # effects with effect_pending/effect_committed; on resume the journal skips
+        # effects the crashed attempt already committed. None = off (legacy behavior)
+        self._effect_journal = effect_journal
         # issue #187: approval wait limit — timeout auto-denies, never silently allows
         self._hitl_timeout = _parse_hitl_timeout(os.environ.get("FUSION_COWORK_HITL_TIMEOUT", "1800"))
         # issue #404: HITL email notification callback — wired by create_web_app (when SMTP_HOST exists), the engine just calls it
@@ -2014,6 +2021,12 @@ class WorkflowEngine:
                     try:
                         # issue #462: expose engine context during node execution (for sub_workflow recursive execution)
                         engine_token = _current_engine.set(self)
+                        # effect journal: bind per-node receipts for the node body (task-local via ContextVar)
+                        receipts_token = _current_effect_receipts.set(
+                            EffectReceipts(self._effect_journal, exec_id, node_id)
+                            if self._effect_journal is not None
+                            else None
+                        )
                         try:
                             if timeout > 0:
                                 result = await asyncio.wait_for(
@@ -2022,6 +2035,7 @@ class WorkflowEngine:
                             else:
                                 result = await executor.execute(node, node_input, ctx)
                         finally:
+                            _current_effect_receipts.reset(receipts_token)
                             _current_engine.reset(engine_token)
                         if result.status == NodeStatus.FAILED:
                             err_txt = result.error or "业务失败"  # i18n: user-facing
@@ -2102,6 +2116,11 @@ class WorkflowEngine:
                     )
                     try:
                         engine_token2 = _current_engine.set(self)
+                        receipts_token2 = _current_effect_receipts.set(
+                            EffectReceipts(self._effect_journal, exec_id, node_id)
+                            if self._effect_journal is not None
+                            else None
+                        )
                         try:
                             if timeout > 0:
                                 result = await asyncio.wait_for(
@@ -2110,6 +2129,7 @@ class WorkflowEngine:
                             else:
                                 result = await executor.execute(node, node_input, ctx2)
                         finally:
+                            _current_effect_receipts.reset(receipts_token2)
                             _current_engine.reset(engine_token2)
                         if result.status == NodeStatus.FAILED:
                             _err_class = "BusinessFailure"

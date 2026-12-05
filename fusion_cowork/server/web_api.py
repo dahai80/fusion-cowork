@@ -2153,6 +2153,16 @@ def create_web_app(
         evidence_store = EvidenceStore(Path(store_root) / "evidence" if store_root else None)
         engine.evidence_store = evidence_store
         logger.info("issue #650 evidence store attached (per-stage artifacts)")
+    # recovery-bench Arm A: effect receipt journal — attach to the engine (never overrides
+    # an engine-provided one; tests can inject a temp store) so resumed runs skip external
+    # effects the crashed attempt already committed (opt-in per node via effect_pending/effect_committed)
+    effect_journal = getattr(engine, "_effect_journal", None)
+    if effect_journal is None:
+        from ..engine.effect_journal import EffectJournal
+
+        effect_journal = EffectJournal(Path(store_root) / "effect_journal.db" if store_root else None)
+        engine._effect_journal = effect_journal
+        logger.info("effect receipt journal attached (resume effect idempotency)")
     # issue #404: HITL email notification — enabled when SMTP_HOST is set;
     # fire-and-forget, failure logs a warning only. Never overrides an injected notifier.
     if getattr(engine, "hitl_notifier", None) is None:
