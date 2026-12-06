@@ -1,3 +1,15 @@
+---
+doc_id: fusion-cowork/guide/file-exchange-protocol
+product: fusion-cowork
+class: platform
+entry: service
+doc_type: guide
+title: {zh: "文件优先跨引擎协作协议", en: "File-first cross-engine collaboration protocol"}
+audience: engineer
+status: draft
+version: 0.5.167
+---
+
 # File-First Cross-Engine Collaboration Protocol (issue #714)
 
 Tier 1 contract that lets heterogeneous agents — different vendors, runtimes, and memory
