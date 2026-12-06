@@ -435,6 +435,12 @@ class WorkflowExecution:
     # delivery_required); True/False = the run passed/failed the delivery predicate
     # (terminal success AND a passed verify_objective artifact). Distinct from status.
     delivered: Optional[bool] = None
+    # issue #720: three-way terminal classification — delivered_ok (normal terminal success with
+    # the delivery predicate satisfied when claimed) / task_failed (terminal failure after work,
+    # including success-without-delivery when delivery_required) / termination_failure (budget or
+    # cap death without a delivery claim). None = no classification (still running / cancelled).
+    terminal_class: Optional[str] = None
+    terminal_reason: Optional[str] = None
 
 
 @dataclass
@@ -448,6 +454,8 @@ class _RunState:
     passed_data: Dict[str, Dict[str, Any]]
     completed_ids: Set[str]
     hitl_lock: asyncio.Lock
+    # issue #722: run resumed from a snapshot (state note always injected on resume)
+    resumed_from_snapshot: bool = False
 
 
 @dataclass
@@ -901,6 +909,13 @@ class WorkflowEngine:
         # triggers downstream re-verification for nodes opting in via reverify_on_low_confidence;
         # unknown (unannotated) inputs never trigger (absence = unknown, not high)
         self._low_confidence_threshold = max(0.0, min(1.0, float(low_confidence_threshold)))
+        # issue #722: descriptive state note gate — injected once the run is long enough that
+        # the full node state is no longer trivially visible (env-tunable; 0 disables)
+        _raw_ssn = os.environ.get("FUSION_COWORK_RUN_STATE_MIN_NODES", "").strip()
+        try:
+            self._run_state_min_nodes = max(0, int(_raw_ssn)) if _raw_ssn else 8
+        except ValueError:
+            self._run_state_min_nodes = 8
         # issue #716: FUSION_COWORK_RETRY_JITTER=0 forces jitter 0 globally (rollback /
         # deterministic tests); unset = per-node NodeConfig.retry_jitter applies
         _raw_rj = os.environ.get("FUSION_COWORK_RETRY_JITTER", "").strip()
@@ -1024,6 +1039,46 @@ class WorkflowEngine:
         if not names:
             return False
         return any(cls.__name__ in names for cls in type(err).__mro__)
+
+    def _run_state_note(self, state: _RunState, node_id: str) -> Optional[Dict[str, Any]]:
+        # issue #722: descriptive run-state note (plain-language belief state, no imperative
+        # phrasing). None = short run where the whole state is trivially visible — zero
+        # input change. Resumed runs always carry the note (that is where the mode bites).
+        workflow = state.workflow
+        total = len(workflow.nodes)
+        is_resumed = bool(state.resumed_from_snapshot)
+        if not is_resumed and total < self._run_state_min_nodes:
+            return None
+        # completed = nodes with a successful result recorded so far (live loop and resume both land here)
+        done_ids = sorted(
+            nid for nid, r in state.node_results.items() if r.status == NodeStatus.SUCCESS and nid != node_id
+        )
+        failed_ids = sorted(
+            s.node_id for s in state.execution.steps if s.status in (NodeStatus.FAILED, NodeStatus.DENIED)
+        )
+        remaining_ids = sorted(nid for nid in workflow.nodes if nid not in state.node_results and nid != node_id)
+        if workflow.delivery_required:
+            verify_ok = any(
+                s.node_name == "verify_objective" and s.status == NodeStatus.SUCCESS for s in state.execution.steps
+            )
+            delivered_predicate = "passed" if verify_ok else "not_yet_met"
+        else:
+            delivered_predicate = "not_applicable"
+        return {
+            "note": (
+                f"run state (descriptive): nodes completed={len(done_ids)}/{total}, "
+                f"remaining={len(remaining_ids)}, failed_or_denied={len(failed_ids)}, "
+                f"delivered_predicate={delivered_predicate}"
+            ),
+            "completed": done_ids,
+            "completed_count": len(done_ids),
+            "remaining": remaining_ids,
+            "remaining_count": len(remaining_ids),
+            "failed_or_denied": failed_ids,
+            "failed_count": len(failed_ids),
+            "delivered_predicate": delivered_predicate,
+            "resumed": is_resumed,
+        }
 
     def pop_directive_error(self, execution_id: str) -> Optional[Dict[str, Any]]:
         # issue #465: take the most recent structured redirection rejection (directly usable as API 409/400 detail)
@@ -1324,6 +1379,7 @@ class WorkflowEngine:
                 passed_data=passed_data,
                 completed_ids=completed_ids,
                 hitl_lock=asyncio.Lock(),
+                resumed_from_snapshot=bool(resume_steps),
             )
             order_idx = 0
             done: Set[str] = set()
@@ -1367,6 +1423,8 @@ class WorkflowEngine:
                     )
                     execution.status = WorkflowStatus.FAILED
                     execution.error = "预算耗尽: 执行被中止"  # i18n: user-facing
+                    # issue #720: budget death is a termination failure, not a task failure
+                    execution.terminal_reason = "budget_exhausted"
                     break
 
                 # issue #189: ready-set waves — nodes whose predecessors are all done execute in the same wave.
@@ -1499,6 +1557,29 @@ class WorkflowEngine:
                 logger.info(
                     f"[{exec_id}] run end: delivered={execution.delivered} "
                     f"(delivery_required=True, verify_pass={verify_ok}, status={execution.status.value})"
+                )
+            # issue #720: three-way terminal classification (additive — status itself never changes)
+            if execution.status in (
+                WorkflowStatus.SUCCESS,
+                WorkflowStatus.FAILED,
+                WorkflowStatus.COMPLETED_WITH_DENIALS,
+            ):
+                if execution.status == WorkflowStatus.SUCCESS:
+                    # success without the delivery predicate satisfied (delivery_required runs
+                    # whose verify_objective never passed) is a task failure, not a delivery
+                    if workflow.delivery_required and not execution.delivered:
+                        execution.terminal_class = "task_failed"
+                        execution.terminal_reason = execution.terminal_reason or "success_without_delivery"
+                    else:
+                        execution.terminal_class = "delivered_ok"
+                elif execution.terminal_reason:
+                    # budget/cap death without a delivery claim — report separately from task failures
+                    execution.terminal_class = "termination_failure"
+                else:
+                    execution.terminal_class = "task_failed"
+                logger.info(
+                    f"[{exec_id}] run end: terminal_class={execution.terminal_class} "
+                    f"reason={execution.terminal_reason} status={execution.status.value}"
                 )
             # issue #656: tag failed runs with a taxonomy class at failure time
             if execution.status == WorkflowStatus.FAILED and not execution.failure_tags:
@@ -1780,6 +1861,24 @@ class WorkflowEngine:
         # issue #283: expose the run id to nodes — approval-task payloads carry
         # run_id so external decisions (agent-studio GUI) route back via webhook.
         node_input.setdefault("run_id", exec_id)
+
+        # issue #722: per-turn descriptive state note — a plain-language enumeration of run
+        # progress (completed / remaining / failed-unavailable nodes + delivered-predicate
+        # status) injected into the node input. Descriptive only, no imperative phrasing:
+        # the #722 evidence shows instruction-flavored variants flip models into premature
+        # termination while the bare state line eliminates the non-terminating mode.
+        # Gated to long runs (>= threshold nodes) or resumed runs; short runs see the whole
+        # state trivially and get zero input change.
+        _state_note = self._run_state_note(state, node_id)
+        if _state_note is not None:
+            node_input["_run_state"] = _state_note
+            logger.info(
+                f"[{exec_id}] run state note on node '{node.name}': "
+                f"completed={_state_note['completed_count']} "
+                f"remaining={_state_note['remaining_count']} "
+                f"failed={_state_note['failed_count']} "
+                f"delivered_predicate={_state_note['delivered_predicate']}"
+            )
 
         # issue #422: data-driven conditional skip — the node is marked SKIPPED when all config.skip_if conditions match
         # (not executed, not permission/HITL gated), the base primitive of verdict branch routing
