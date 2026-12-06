@@ -1365,7 +1365,7 @@ class RunRegistry:
 
     def resume_from(self, run_id: str, node_id: str) -> Dict[str, Any]:
         """issue #226: re-run from a given step of a historical run — the new run chains back to the original, completed steps continue from snapshot."""
-        record = self._runs.get(run_id)
+        record = self._hydrate_from_summary(run_id)
         if not record:
             raise KeyError(run_id)
         if record["status"] in ("running", "pending", "paused"):
@@ -1431,12 +1431,55 @@ class RunRegistry:
             "context": stats,
         }
 
+    # issue #726: lazy hydration — a terminal run missing from the in-memory registry
+    # (daemon restart) is rebuilt from its run_summaries row (which now carries
+    # workflow_def), so stage retry / rewind keep working across restarts instead of 404ing
+    # and forcing the caller to relaunch the whole pipeline (duplicate LLM spend).
+    def _hydrate_from_summary(self, run_id: str) -> Optional[Dict[str, Any]]:
+        if run_id in self._runs:
+            return self._runs[run_id]
+        if self.run_store is None or not hasattr(self.run_store, "load_summary"):
+            return None
+        try:
+            row = self.run_store.load_summary(run_id)
+        except Exception as e:
+            logger.warning(f"terminal summary read failed {run_id}: {e}")
+            return None
+        if not row or not row.get("workflow_def"):
+            return None
+        record: Dict[str, Any] = {
+            "run_id": run_id,
+            "workflow_id": row.get("workflow_id", ""),
+            "workflow_name": row.get("workflow_name", ""),
+            "status": str(row.get("status") or "failed"),
+            "paused_reason": "",
+            "created_at": float(row.get("created_at") or 0.0),
+            "started_at": float(row.get("started_at") or row.get("created_at") or 0.0),
+            "finished_at": row.get("finished_at") or None,
+            "steps": row.get("steps") or [],
+            "result": None,
+            "error": row.get("error"),
+            "review": None,
+            "workflow_def": row.get("workflow_def") or {},
+            "artifacts": [],
+            "memory": False,
+            "space_id": str(row.get("space_id") or ""),
+            "source": str(row.get("source", "")),
+            "labels": row.get("labels") or {},
+            "failure_tags": [],
+            "recovered": True,
+        }
+        self._runs[run_id] = record
+        self._last_event[run_id] = time.time()
+        logger.info(f"[{run_id}] hydrated terminal run from summary row (post-restart retry support, issue #726)")
+        return record
+
     # issue #676: per-stage retry — relaunch the SAME run in place: the failed stage + its
     # downstream re-execute, unchanged prior outputs (upstream successes and independent
     # branches) replay from the resume snapshot. Differs from resume_from (#226): no new
     # run_id — the run keeps its identity, history and labels.
     def retry_stage(self, run_id: str, stage_id: str) -> Dict[str, Any]:
-        record = self._runs.get(run_id)
+        record = self._hydrate_from_summary(run_id)
         if not record:
             raise KeyError(run_id)
         if record["status"] in self._ACTIVE_RUN_STATUSES:
@@ -1468,13 +1511,27 @@ class RunRegistry:
                     descendants.add(edge.target_id)
                     frontier.append(edge.target_id)
         descendants.discard(stage_id)
-        resume_steps = [
-            dict(s)
-            for s in steps
-            if isinstance(s, dict)
-            and str(s.get("status", "")).lower() in ("success", "completed")
-            and s.get("node_id") not in descendants
-        ]
+        # issue #726: a step is only replay-safe when its output survived persistence —
+        # hydrated summary steps without output_data (or flagged output_truncated) re-execute
+        # instead of feeding empty inputs downstream
+        reexecuted_hydrated: list = []
+        resume_steps = []
+        for s in steps:
+            if not isinstance(s, dict):
+                continue
+            if str(s.get("status", "")).lower() not in ("success", "completed"):
+                continue
+            if s.get("node_id") in descendants:
+                continue
+            if s.get("output_truncated") or "output_data" not in s:
+                reexecuted_hydrated.append(str(s.get("node_id") or ""))
+                continue
+            resume_steps.append(dict(s))
+        if reexecuted_hydrated:
+            logger.warning(
+                f"[{run_id}] stage retry: {len(reexecuted_hydrated)} upstream step(s) lack persisted "
+                f"outputs, re-executing: {sorted(reexecuted_hydrated)}"
+            )
         # issue #182-consistent attempt index: cross-execution attempt count for the retried stage —
         # seeded from failed steps still visible in the timeline, accumulated per node in
         # stage_retry_attempts (later retries see a truncated timeline, the map keeps the count)
@@ -1552,7 +1609,7 @@ class RunRegistry:
         same key return the same run while the produced run is active; each rewind records history
         (who/when/which rule) into the original run's rewinds field.
         """
-        record = self._runs.get(run_id)
+        record = self._hydrate_from_summary(run_id)
         if not record:
             raise KeyError(run_id)
         for rw in reversed(record.get("rewinds") or []):
