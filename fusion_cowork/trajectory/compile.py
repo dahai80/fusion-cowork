@@ -1,9 +1,9 @@
 import json
 import logging
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fusion_cowork.trajectory.cond_distill import build_evidence, extract_plan, plan_to_workflow
-from fusion_cowork.trajectory.plan_cache import cached_compile, plan_signature
+from fusion_cowork.trajectory.plan_cache import cached_compile, get_plan_library, plan_signature
 from fusion_cowork.trajectory.prune import prune_unexecuted_enabled, prune_unexecuted_steps
 
 logger = logging.getLogger(__name__)
@@ -25,11 +25,16 @@ async def compile_workflow(
     workflow: Any,
     model: str = "",
     run_success: bool = True,
+    run_id: str = "",
+    terminal_class: str = "",
+    fault_flags: Optional[List[Any]] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     # steps: ordered execution records (dicts with node_name/status/output_data/
     # error, or engine WorkflowStep objects). create_node(name) -> BaseNode
     # (caller wires the registry). Returns (plan, node_ids); empty steps or an
     # unparseable LLM reply yield an empty plan and no nodes (visible log).
+    # issue #727: run_id/terminal_class/fault_flags flow into the pool admission
+    # gate (ExpGuard) — provenance travels with the candidate, refusals quarantine.
     evidence = build_evidence(steps, run_success=run_success)
     if not evidence:
         logger.warning("flywheel_compile: no steps in input, empty plan")
@@ -42,6 +47,9 @@ async def compile_workflow(
         plan_signature(steps),
         lambda: extract_plan(client, evidence, model=model),
         store_ok=run_success,
+        run_id=run_id,
+        terminal_class=terminal_class or ("delivered_ok" if run_success else "task_failed"),
+        fault_flags=fault_flags,
     )
     if not plan.get("steps"):
         logger.warning("flywheel_compile: extraction produced empty plan")
@@ -207,7 +215,16 @@ async def compile_trajectory(body: Dict[str, Any], mlx: Any, create_node) -> Dic
         model or "(auto)",
     )
     try:
-        plan, node_ids = await compile_workflow(steps, mlx, create_node, wf, model=model)
+        plan, node_ids = await compile_workflow(
+            steps,
+            mlx,
+            create_node,
+            wf,
+            model=model,
+            run_id=run_id,
+            terminal_class=str(body.get("terminal_class") or ""),
+            fault_flags=body.get("fault_flags") if isinstance(body.get("fault_flags"), list) else None,
+        )
     except CompileError:
         raise
     except Exception as e:
@@ -215,4 +232,20 @@ async def compile_trajectory(body: Dict[str, Any], mlx: Any, create_node) -> Dic
         raise CompileError("compile_failed", f"编译失败: {e}") from e  # i18n: user-facing
     if not node_ids:
         raise CompileError("empty_plan", "条件抽取产出空计划 (轨迹无成功步骤或回复不可解析)")  # i18n: user-facing
-    return {"plan": plan, "node_ids": node_ids, "steps_used": len(steps), "workflow": wf.to_dict()}
+    # issue #727: surface the admission verdict (admitted vs quarantined + reason)
+    admission: Dict[str, Any] = {}
+    prov = get_plan_library().provenance(plan_signature(steps))
+    if prov is not None:
+        admission = {
+            "admitted": prov.admitted,
+            "reason": prov.reason,
+            "terminal_class": prov.terminal_class,
+            "run_id": prov.run_id,
+        }
+    return {
+        "plan": plan,
+        "node_ids": node_ids,
+        "steps_used": len(steps),
+        "workflow": wf.to_dict(),
+        "admission": admission,
+    }
