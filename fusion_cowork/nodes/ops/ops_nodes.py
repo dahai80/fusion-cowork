@@ -962,6 +962,9 @@ class ClaudeDispatchNode(BaseNode):
         {"key": "pr_url", "label": "PR 链接", "type": "string"},  # i18n: user-facing
         {"key": "pr_number", "label": "PR 编号", "type": "number"},  # i18n: user-facing
         {"key": "total_tokens", "label": "会话 token 用量", "type": "number"},  # i18n: user-facing
+        # issue #724: real session accounting surfaced for run-level cost rollup
+        {"key": "usage", "label": "会话 token 明细", "type": "object"},  # i18n: user-facing
+        {"key": "spend_usd", "label": "会话实际花费 (USD)", "type": "number"},  # i18n: user-facing
     ]
 
     def get_params_schema(self) -> Dict[str, Any]:
@@ -1296,7 +1299,9 @@ class ClaudeDispatchNode(BaseNode):
             )
 
         # claude -p --output-format json: array of messages, final carries result + usage
-        result_text, usage = "", {}
+        # issue #724: total_cost_usd is the session's real accounting — previously dropped,
+        # leaving run-level spend_usd at 0 for every claude_dispatch delivery
+        result_text, usage, cost_usd = "", {}, 0.0
         for line in reversed(output.splitlines()):
             line = line.strip()
             if not line.startswith("{"):
@@ -1308,9 +1313,24 @@ class ClaudeDispatchNode(BaseNode):
             if isinstance(obj, dict) and "result" in obj:
                 result_text = str(obj.get("result") or "")
                 usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+                try:
+                    cost_usd = float(obj.get("total_cost_usd") or 0.0)
+                except (TypeError, ValueError):
+                    cost_usd = 0.0
                 break
 
-        total = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+        prompt_t = int(usage.get("input_tokens") or 0)
+        completion_t = int(usage.get("output_tokens") or 0)
+        total = prompt_t + completion_t
+        # issue #724: usage dict in the node output — _extract_tokens lifts it into step.tokens,
+        # so the run-level token rollup stops reading 0 for claude_dispatch steps
+        usage_out = {
+            "prompt_tokens": prompt_t,
+            "completion_tokens": completion_t,
+            "total_tokens": total,
+        }
+        if cost_usd > 0:
+            logger.info(f"claude_dispatch session spend: {repo}#{issue_number} ${cost_usd:.4f} ({total} tokens)")
         pr_url = self._extract_pr_url(result_text)
         if total > max_tokens:
             restored = await self._back_to_ready(repo, issue_number, ready_label, dispatched_label)
@@ -1319,7 +1339,12 @@ class ClaudeDispatchNode(BaseNode):
                 status=NodeStatus.FAILED,
                 # i18n: user-facing
                 error=f"token 预算超限 ({total} > {max_tokens}), 任务已回退 ({'state:ready 已恢复' if restored else '标签恢复失败'})",
-                data={"notification": f"task {repo}#{issue_number} token budget exceeded ({total})", "pr_url": pr_url},
+                data={
+                    "notification": f"task {repo}#{issue_number} token budget exceeded ({total})",
+                    "pr_url": pr_url,
+                    "usage": usage_out,
+                    "spend_usd": cost_usd,
+                },
             )
         # issue #381: declared re-delivery takes precedence — session linked the task
         # issue to an existing open PR (Closes #N + delivered_pr declared) instead of
@@ -1335,6 +1360,8 @@ class ClaudeDispatchNode(BaseNode):
                         "pr_url": linked,
                         "pr_number": int(linked.rsplit("/", 1)[-1]),
                         "total_tokens": total,
+                        "usage": usage_out,
+                        "spend_usd": cost_usd,
                         "session_claim": result_text.strip()[:500],
                         "outcome": "linked_existing_pr",
                     },
@@ -1357,6 +1384,8 @@ class ClaudeDispatchNode(BaseNode):
                         "pr_url": "",
                         "pr_number": 0,
                         "total_tokens": total,
+                        "usage": usage_out,
+                        "spend_usd": cost_usd,
                         "session_claim": result_text.strip()[:500],
                         "outcome": "closed_no_pr",
                     },
@@ -1390,6 +1419,8 @@ class ClaudeDispatchNode(BaseNode):
                         "pr_url": "",
                         "pr_number": 0,
                         "total_tokens": total,
+                        "usage": usage_out,
+                        "spend_usd": cost_usd,
                         "session_claim": result_text.strip()[:500],
                         "outcome": "closed_no_pr",
                     },
@@ -1413,6 +1444,8 @@ class ClaudeDispatchNode(BaseNode):
                 "pr_url": pr_url,
                 "pr_number": pr_number,
                 "total_tokens": total,
+                "usage": usage_out,
+                "spend_usd": cost_usd,
                 "session_claim": result_text.strip()[:500],
             },
             summary=f"{repo}#{issue_number} -> {pr_url} (tokens {total})",
