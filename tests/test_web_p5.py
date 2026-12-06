@@ -72,7 +72,7 @@ class TestEnginePauseResume:
         from fusion_cowork.engine.node import NodeRegistry
         from fusion_cowork.engine.workflow import Workflow, WorkflowEngine
 
-        registry_saved = dict(NodeRegistry._registry)
+        registry_saved = NodeRegistry.snapshot()
         first = _make_node_class("p5_first", 0.02)
         second = _make_node_class("p5_second", 0.02)
         try:
@@ -105,14 +105,13 @@ class TestEnginePauseResume:
             assert len(execution.steps) == 2
             assert engine.is_paused("exec-p5") is False
         finally:
-            NodeRegistry._registry.clear()
-            NodeRegistry._registry.update(registry_saved)
+            NodeRegistry.restore(registry_saved)
 
     async def test_cancel_wakes_paused_execution(self):
         from fusion_cowork.engine.node import NodeRegistry
         from fusion_cowork.engine.workflow import Workflow, WorkflowEngine
 
-        registry_saved = dict(NodeRegistry._registry)
+        registry_saved = NodeRegistry.snapshot()
         node_cls = _make_node_class("p5_cancel_node", 0.02)
         try:
             NodeRegistry.register(node_cls)
@@ -137,8 +136,7 @@ class TestEnginePauseResume:
             execution = await asyncio.wait_for(task, timeout=2)
             assert execution.status.value == "cancelled"
         finally:
-            NodeRegistry._registry.clear()
-            NodeRegistry._registry.update(registry_saved)
+            NodeRegistry.restore(registry_saved)
 
     def test_pause_unknown_execution(self):
         from fusion_cowork.engine.workflow import WorkflowEngine

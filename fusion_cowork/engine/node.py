@@ -246,13 +246,6 @@ class NodeConfig:
     # this node once with "_reverify": True in the inputs (the node re-verifies its work
     # instead of silently consuming the low-confidence input). Default OFF = legacy path.
     reverify_on_low_confidence: bool = False
-    # issue #716: retry policy (LangGraph/Temporal-shaped). retry_jitter spreads the fixed
-    # retry delay as delay * (1 + U(-j, j)) clamped >= 0 (thundering-herd relief on shared
-    # local services); FUSION_COWORK_RETRY_JITTER=0 forces 0 globally (rollback/determinism).
-    retry_jitter: float = 0.2
-    # non_retryable_errors: exception class names (exact or any base via __mro__) that
-    # break the retry loop immediately — deterministic failures must not burn the budget.
-    non_retryable_errors: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -664,6 +657,40 @@ class NodeRegistry:
             cls._protected_names.clear()
             cls._builtin_names.clear()
             cls._builtins_frozen = False
+
+    @classmethod
+    def snapshot(cls) -> Dict[str, Any]:
+        """issue #719: capture full registry state (mirror + aliases + protected names).
+
+        Test fixtures must use this instead of snapshotting `_registry` directly:
+        a raw dict copy misses alias/protected state, and restoring it later
+        leaves the kernel registry stale (rebuilt only on force-registration),
+        which is how CI shards hit `Unknown node type` after interleaved
+        fixture restores.
+        """
+        with cls._lock:
+            return {
+                "registry": dict(cls._registry),
+                "aliases": dict(cls._name_aliases),
+                "protected": set(cls._protected_names),
+            }
+
+    @classmethod
+    def restore(cls, snap: Dict[str, Any]) -> None:
+        """issue #719: restore a snapshot() state and rebuild the kernel registry.
+
+        Direct `_registry` dict mutation does not rebuild the kernel instance —
+        always restore through this API so mirror and kernel stay consistent.
+        """
+        with cls._lock:
+            registry = snap.get("registry", {})
+            cls._registry.clear()
+            cls._registry.update(registry)
+            cls._name_aliases.clear()
+            cls._name_aliases.update(snap.get("aliases", {}))
+            cls._protected_names.clear()
+            cls._protected_names.update(snap.get("protected", set()))
+            cls._rebuild_kernel_registry()
 
 
 def register_node(func=None, *, name: str = ""):

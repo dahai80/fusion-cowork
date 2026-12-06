@@ -141,12 +141,11 @@ class TestNodeRegistry:
 
     def test_clear(self):
         # Save registry state to avoid breaking other tests
-        saved_registry = dict(NodeRegistry._registry)
+        saved_registry = NodeRegistry.snapshot()
         NodeRegistry.clear()
         assert NodeRegistry.get("mock_success") is None
         # Restore registry
-        NodeRegistry._registry.clear()
-        NodeRegistry._registry.update(saved_registry)
+        NodeRegistry.restore(saved_registry)
 
 
 # ── BaseNode tests ──
@@ -758,13 +757,12 @@ class TestWorkflowSerialization:
 class TestNodeRegistryCleanup:
     def test_unregister(self):
         # Save registry state to avoid breaking other tests
-        saved_registry = dict(NodeRegistry._registry)
+        saved_registry = NodeRegistry.snapshot()
         NodeRegistry.register(MockSuccessNode)
         NodeRegistry.unregister("mock_success")
         assert NodeRegistry.get("mock_success") is None
         # Restore registry
-        NodeRegistry._registry.clear()
-        NodeRegistry._registry.update(saved_registry)
+        NodeRegistry.restore(saved_registry)
 
 
 # ── macOS node tests (basic) ──

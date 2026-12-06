@@ -24,13 +24,11 @@ from fusion_cowork.nodes.io.deliverables import XlsxWriteNode as XlsxCls
 
 @pytest.fixture(autouse=True)
 def _register_nodes():
-    saved = dict(NodeRegistry._registry)
+    saved = NodeRegistry.snapshot()
     for cls in (XlsxCls, PptxCls):
-        if cls.name not in NodeRegistry._registry:
-            NodeRegistry._registry[cls.name] = cls
+        NodeRegistry.register(cls)
     yield
-    NodeRegistry._registry.clear()
-    NodeRegistry._registry.update(saved)
+    NodeRegistry.restore(saved)
 
 
 def _node(name: str, params: dict):

@@ -30,7 +30,7 @@ def client(tmp_path, monkeypatch):
     from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeRegistry, NodeResult, NodeStatus, register_node
     from fusion_cowork.server import web_api
 
-    saved = dict(NodeRegistry._registry)
+    saved = NodeRegistry.snapshot()
     monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", STATIC_KEY)
 
     @register_node
@@ -63,8 +63,7 @@ def client(tmp_path, monkeypatch):
         nl_generator=_NL(),
     )
     yield TestClient(app)
-    NodeRegistry._registry.clear()
-    NodeRegistry._registry.update(saved)
+    NodeRegistry.restore(saved)
 
 
 def _auth():
@@ -325,9 +324,9 @@ class TestIssue150Citations:
         from fusion_cowork.engine.node import NodeConfig, NodeRegistry
         from fusion_cowork.nodes.ai.classify import AISummarizeNode
 
-        saved = dict(NodeRegistry._registry)
+        saved = NodeRegistry.snapshot()
         try:
-            NodeRegistry._registry.setdefault(AISummarizeNode.name, AISummarizeNode)
+            NodeRegistry.register(AISummarizeNode)
             node = AISummarizeNode(config=NodeConfig(params={"model": "stub"}))
             node._mlx = _StubMlx(content='{"title": "t", "summary": "s", "keywords": [], "conclusions": []}')
             result = await node.execute({"files": [str(f1)]})
@@ -335,8 +334,7 @@ class TestIssue150Citations:
             citations = result.data["citations"]
             assert citations and citations[0]["path"] == str(f1) and citations[0]["type"] == "file"
         finally:
-            NodeRegistry._registry.clear()
-            NodeRegistry._registry.update(saved)
+            NodeRegistry.restore(saved)
 
     def test_collect_artifacts_carries_citations(self):
         from types import SimpleNamespace

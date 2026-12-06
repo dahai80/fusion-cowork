@@ -57,7 +57,7 @@ def _register_nodes():
         NodeRegistry.register(cls, force=True)
     yield
     for cls in (ProducerNode, ConsumerNode, PlainConsumerNode):
-        NodeRegistry._registry.pop(cls.name, None)
+        NodeRegistry.unregister(cls.name)
 
 
 @pytest.mark.asyncio

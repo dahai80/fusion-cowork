@@ -42,7 +42,7 @@ def client(static_key_env, store_root, tmp_path, scheduler):
     from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeRegistry, NodeResult, NodeStatus, register_node
     from fusion_cowork.server import web_api
 
-    saved = dict(NodeRegistry._registry)
+    saved = NodeRegistry.snapshot()
     try:
         monkey_target = web_api
         monkey_target._WEB_DIR = tmp_path / "web"
@@ -64,8 +64,7 @@ def client(static_key_env, store_root, tmp_path, scheduler):
         )
         yield TestClient(app)
     finally:
-        NodeRegistry._registry.clear()
-        NodeRegistry._registry.update(saved)
+        NodeRegistry.restore(saved)
 
 
 def _auth(client):

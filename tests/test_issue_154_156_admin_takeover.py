@@ -27,7 +27,7 @@ def client(tmp_path, monkeypatch):
     from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeRegistry, NodeResult, NodeStatus, register_node
     from fusion_cowork.server import web_api
 
-    saved = dict(NodeRegistry._registry)
+    saved = NodeRegistry.snapshot()
     monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", STATIC_KEY)
     monkeypatch.setenv("FUSION_COWORK_ADMIN_KEY", ADMIN_KEY)
     monkeypatch.delenv("FUSION_COWORK_PUSH_WEBHOOK_URL", raising=False)
@@ -50,8 +50,7 @@ def client(tmp_path, monkeypatch):
         space_data_dir=tmp_path / "spaces",
     )
     yield TestClient(app)
-    NodeRegistry._registry.clear()
-    NodeRegistry._registry.update(saved)
+    NodeRegistry.restore(saved)
 
 
 def _auth():
@@ -165,7 +164,7 @@ class TestPendingPushHooks:
                 self.events.append((kind, payload))
                 return True
 
-        saved = dict(NodeRegistry._registry)
+        saved = NodeRegistry.snapshot()
 
         @register_node
         class PushMockNode(BaseNode):
@@ -200,8 +199,7 @@ class TestPendingPushHooks:
             assert kind == "run_finished"
             assert payload["run_id"] == rid
         finally:
-            NodeRegistry._registry.clear()
-            NodeRegistry._registry.update(saved)
+            NodeRegistry.restore(saved)
 
 
 # ── WS takeover ────────────────────────────────────────────────────────────

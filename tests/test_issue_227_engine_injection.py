@@ -46,7 +46,7 @@ def three_node_workflow():
     from fusion_cowork.engine.node import NodeRegistry
     from fusion_cowork.engine.workflow import Workflow
 
-    saved = dict(NodeRegistry._registry)
+    saved = NodeRegistry.snapshot()
     NodeRegistry.register(_make_echo_node("inj_first"))
     NodeRegistry.register(_make_echo_node("inj_second"))
     NodeRegistry.register(_make_echo_node("inj_third"))
@@ -67,8 +67,7 @@ def three_node_workflow():
             }
         )
     finally:
-        NodeRegistry._registry.clear()
-        NodeRegistry._registry.update(saved)
+        NodeRegistry.restore(saved)
 
 
 async def _pause_after_first(engine, exec_id):

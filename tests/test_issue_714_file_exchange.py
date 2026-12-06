@@ -101,7 +101,7 @@ async def test_timeout_fails_visibly(tmp_path):
 @pytest.mark.asyncio
 async def test_workflow_end_to_end(tmp_path):
     _import_exchange_node()
-    NodeRegistry._registry.pop("exchange_task", None)
+    NodeRegistry.unregister("exchange_task")
     import fusion_cowork.nodes.tools.exchange_node as mod
 
     NodeRegistry.register(mod.ExchangeTaskNode, force=True)

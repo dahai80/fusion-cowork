@@ -253,8 +253,7 @@ class TestApplyEditScope:
 
 class TestRegisterHijackGuard:
     def test_register_refuses_override_by_different_class(self):
-        saved = dict(NodeRegistry._registry)
-        saved_prot = set(NodeRegistry._protected_names)
+        saved = NodeRegistry.snapshot()
         try:
             NodeRegistry.clear()
 
@@ -279,14 +278,11 @@ class TestRegisterHijackGuard:
             # Orig still registered (not overridden)
             assert NodeRegistry.get("cr20_test_node") is Orig
         finally:
-            NodeRegistry._registry.clear()
-            NodeRegistry._registry.update(saved)
-            NodeRegistry._protected_names.clear()
-            NodeRegistry._protected_names.update(saved_prot)
+            NodeRegistry.restore(saved)
+
 
     def test_register_same_class_idempotent(self):
-        saved = dict(NodeRegistry._registry)
-        saved_prot = set(NodeRegistry._protected_names)
+        saved = NodeRegistry.snapshot()
         try:
             NodeRegistry.clear()
 
@@ -302,14 +298,11 @@ class TestRegisterHijackGuard:
             NodeRegistry.register(ReReg)  # same-class re-registration is idempotent
             assert NodeRegistry.get("cr20_rereg") is ReReg
         finally:
-            NodeRegistry._registry.clear()
-            NodeRegistry._registry.update(saved)
-            NodeRegistry._protected_names.clear()
-            NodeRegistry._protected_names.update(saved_prot)
+            NodeRegistry.restore(saved)
+
 
     def test_register_force_overrides(self):
-        saved = dict(NodeRegistry._registry)
-        saved_prot = set(NodeRegistry._protected_names)
+        saved = NodeRegistry.snapshot()
         try:
             NodeRegistry.clear()
 
@@ -333,10 +326,8 @@ class TestRegisterHijackGuard:
             NodeRegistry.register(B, force=True)
             assert NodeRegistry.get("cr20_force") is B
         finally:
-            NodeRegistry._registry.clear()
-            NodeRegistry._registry.update(saved)
-            NodeRegistry._protected_names.clear()
-            NodeRegistry._protected_names.update(saved_prot)
+            NodeRegistry.restore(saved)
+
 
 
 # ── CR-21: sandbox=false plugin trust allowlist ──

@@ -41,7 +41,7 @@ def _register_nodes():
     NodeRegistry.register(VerifyFailNode, force=True)
     yield
     for cls in (OkNode, VerifyPassNode, VerifyFailNode):
-        NodeRegistry._registry.pop(cls.name, None)
+        NodeRegistry.unregister(cls.name)
 
 
 def _make_workflow(delivery_required, with_verify=True, verify_fail=False):

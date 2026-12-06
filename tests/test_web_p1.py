@@ -60,7 +60,7 @@ def _build_client(tmp_path, session_store, generator):
     from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeRegistry, NodeResult, NodeStatus, register_node
     from fusion_cowork.server import web_api
 
-    saved = dict(NodeRegistry._registry)
+    saved = NodeRegistry.snapshot()
     try:
         web_api._WEB_DIR = tmp_path / "web"
 
@@ -83,8 +83,7 @@ def _build_client(tmp_path, session_store, generator):
         )
         return TestClient(app)
     finally:
-        NodeRegistry._registry.clear()
-        NodeRegistry._registry.update(saved)
+        NodeRegistry.restore(saved)
 
 
 @pytest.fixture
