@@ -773,6 +773,11 @@ class RunRegistry:
             "json_repairs": int(getattr(s, "json_repairs", 0) or 0),
             # semantic failure class (failed steps only; timeout/model_error/spec_error/tool_error/business_failure/unknown)
             "failure_class": getattr(s, "failure_class", ""),
+            # issue #710: uncertainty-aware DAG — output confidence annotation, min upstream
+            # input confidence (None = unknown/unannotated), re-verification trigger flag
+            "confidence": getattr(s, "confidence", None),
+            "input_confidence": getattr(s, "input_confidence", None),
+            "reverified": bool(getattr(s, "reverified", False)),
         }
 
     @staticmethod

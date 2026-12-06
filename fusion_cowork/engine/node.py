@@ -241,6 +241,12 @@ class NodeConfig:
     # nodes. Default OFF preserves issue #422 skip semantics exactly.
     degrade_on_skip: bool = False
 
+    # issue #710: uncertainty-aware DAG — when True and the assembled upstream input
+    # carries a confidence annotation below the engine threshold, the engine re-executes
+    # this node once with "_reverify": True in the inputs (the node re-verifies its work
+    # instead of silently consuming the low-confidence input). Default OFF = legacy path.
+    reverify_on_low_confidence: bool = False
+
 
 @dataclass
 class NodeResult:
@@ -253,6 +259,10 @@ class NodeResult:
     output_files: List[str] = field(default_factory=list)
     summary: str = ""
     schema: Optional[Dict[str, Any]] = None
+    # issue #710: optional confidence annotation on the output (provider logprobs or a
+    # node self-check). Absence = unknown, NOT high — unknown inputs never satisfy the
+    # confidence gate.
+    confidence: Optional[float] = None
 
     def validate(self) -> bool:
         if self.schema and self.data is not None:
