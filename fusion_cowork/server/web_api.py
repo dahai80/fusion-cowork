@@ -823,9 +823,25 @@ class RunRegistry:
                 # issue #461: tokens/spend surface with the list (for /api/usage aggregation, default None, zero change for old callers)
                 "tokens": r.get("tokens"),
                 "spend_usd": r.get("spend_usd"),
+                # issue #720: terminal class rides with the list (aggregation input, default None for old data)
+                "terminal_class": r.get("terminal_class"),
             }
             for r in items
         ]
+        # issue #720: terminal-class aggregation — task_failed and termination_failure rates are
+        # reported separately (a cap death with all nodes ok is not a plain failure)
+        _tc_counts: Dict[str, int] = {"delivered_ok": 0, "task_failed": 0, "termination_failure": 0, "unclassified": 0}
+        for r in out:
+            tc = r.get("terminal_class")
+            _tc_counts[tc if tc in ("delivered_ok", "task_failed", "termination_failure") else "unclassified"] += 1
+        _terminal_total = sum(1 for r in out if r.get("terminal_class"))
+        _terminal_stats = {
+            "counts": _tc_counts,
+            "task_failed_rate": round(_tc_counts["task_failed"] / _terminal_total, 4) if _terminal_total else 0.0,
+            "termination_failure_rate": round(_tc_counts["termination_failure"] / _terminal_total, 4)
+            if _terminal_total
+            else 0.0,
+        }
         # issue #399: runs after restart/eviction only have a terminal summary row — the list backfills
         # persisted rows (in-memory records win, same run_id skipped); capped at 100 rows, no full-table scan
         if self.run_store is not None and hasattr(self.run_store, "load_summaries"):
@@ -1079,6 +1095,15 @@ class RunRegistry:
             if _delivered is not None:
                 record["delivered"] = _delivered
                 record["result"]["delivered"] = _delivered
+            # issue #720: three-way terminal classification + the guard reason that produced it
+            _terminal_class = getattr(execution, "terminal_class", None)
+            if _terminal_class:
+                record["terminal_class"] = _terminal_class
+                record["result"]["terminal_class"] = _terminal_class
+                _terminal_reason = getattr(execution, "terminal_reason", None)
+                if _terminal_reason:
+                    record["terminal_reason"] = _terminal_reason
+                    record["result"]["terminal_reason"] = _terminal_reason
             # issue #571: run summary MAST attribution (failure attribution routing; default None)
             _attr = getattr(execution, "attribution", None)
             if _attr:
@@ -2967,7 +2992,29 @@ def create_web_app(
     async def runs_list(space_id: str = ""):
         # issue #223: ?space_id= workspace filter — default returns all (zero change for old callers)
         items = runs.list(space_id=space_id)
-        return {"runs": items, "count": len(items)}
+        # issue #720: terminal-class aggregation — task_failed and termination_failure rates are
+        # reported separately (a cap death with all nodes ok is not a plain failure)
+        tc_counts: Dict[str, int] = {
+            "delivered_ok": 0,
+            "task_failed": 0,
+            "termination_failure": 0,
+            "unclassified": 0,
+        }
+        for r in items:
+            tc = r.get("terminal_class")
+            tc_counts[tc if tc in ("delivered_ok", "task_failed", "termination_failure") else "unclassified"] += 1
+        terminal_total = sum(1 for r in items if r.get("terminal_class"))
+        return {
+            "runs": items,
+            "count": len(items),
+            "terminal_stats": {
+                "counts": tc_counts,
+                "task_failed_rate": round(tc_counts["task_failed"] / terminal_total, 4) if terminal_total else 0.0,
+                "termination_failure_rate": round(tc_counts["termination_failure"] / terminal_total, 4)
+                if terminal_total
+                else 0.0,
+            },
+        }
 
     # ── issue #223: home page directory-selection aggregation — Space cards + member count + task count + recent activity ──
     @app.get("/api/workspaces")

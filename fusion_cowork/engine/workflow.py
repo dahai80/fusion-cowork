@@ -435,6 +435,12 @@ class WorkflowExecution:
     # delivery_required); True/False = the run passed/failed the delivery predicate
     # (terminal success AND a passed verify_objective artifact). Distinct from status.
     delivered: Optional[bool] = None
+    # issue #720: three-way terminal classification — delivered_ok (normal terminal success with
+    # the delivery predicate satisfied when claimed) / task_failed (terminal failure after work,
+    # including success-without-delivery when delivery_required) / termination_failure (budget or
+    # cap death without a delivery claim). None = no classification (still running / cancelled).
+    terminal_class: Optional[str] = None
+    terminal_reason: Optional[str] = None
 
 
 @dataclass
@@ -1367,6 +1373,8 @@ class WorkflowEngine:
                     )
                     execution.status = WorkflowStatus.FAILED
                     execution.error = "预算耗尽: 执行被中止"  # i18n: user-facing
+                    # issue #720: budget death is a termination failure, not a task failure
+                    execution.terminal_reason = "budget_exhausted"
                     break
 
                 # issue #189: ready-set waves — nodes whose predecessors are all done execute in the same wave.
@@ -1499,6 +1507,25 @@ class WorkflowEngine:
                 logger.info(
                     f"[{exec_id}] run end: delivered={execution.delivered} "
                     f"(delivery_required=True, verify_pass={verify_ok}, status={execution.status.value})"
+                )
+            # issue #720: three-way terminal classification (additive — status itself never changes)
+            if execution.status in (WorkflowStatus.SUCCESS, WorkflowStatus.FAILED, WorkflowStatus.COMPLETED_WITH_DENIALS):
+                if execution.status == WorkflowStatus.SUCCESS:
+                    # success without the delivery predicate satisfied (delivery_required runs
+                    # whose verify_objective never passed) is a task failure, not a delivery
+                    if workflow.delivery_required and not execution.delivered:
+                        execution.terminal_class = "task_failed"
+                        execution.terminal_reason = execution.terminal_reason or "success_without_delivery"
+                    else:
+                        execution.terminal_class = "delivered_ok"
+                elif execution.terminal_reason:
+                    # budget/cap death without a delivery claim — report separately from task failures
+                    execution.terminal_class = "termination_failure"
+                else:
+                    execution.terminal_class = "task_failed"
+                logger.info(
+                    f"[{exec_id}] run end: terminal_class={execution.terminal_class} "
+                    f"reason={execution.terminal_reason} status={execution.status.value}"
                 )
             # issue #656: tag failed runs with a taxonomy class at failure time
             if execution.status == WorkflowStatus.FAILED and not execution.failure_tags:
