@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.165
+version: 0.5.166
 updated: 2026-12-04
 owner: "@dahai"
 source_of_truth:
@@ -17,7 +17,7 @@ source_of_truth:
 
 # Changelog
 
-## Unreleased (effect receipt journal — resume effect idempotency)
+## v0.5.166 (effect receipt journal — per-side-effect idempotency for resumed runs, PR #708)
 
 - feat: `engine/effect_journal.py` + `BaseNode.effect_pending/effect_committed` — per-side-effect receipts so resumed runs skip external effects the crashed attempt already committed (recovery-bench Arm A: mid-node crash + resume duplicated committed file/SQLite effects while claiming success). `WorkflowEngine(effect_journal=...)` opt-in; `web serve` attaches one automatically. No journal = legacy behavior. Tests: `tests/test_resume_effect_idempotency.py`.
 
