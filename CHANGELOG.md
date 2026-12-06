@@ -17,6 +17,10 @@ source_of_truth:
 
 # Changelog
 
+## Unreleased (effect receipt journal — resume effect idempotency)
+
+- feat: `engine/effect_journal.py` + `BaseNode.effect_pending/effect_committed` — per-side-effect receipts so resumed runs skip external effects the crashed attempt already committed (recovery-bench Arm A: mid-node crash + resume duplicated committed file/SQLite effects while claiming success). `WorkflowEngine(effect_journal=...)` opt-in; `web serve` attaches one automatically. No journal = legacy behavior. Tests: `tests/test_resume_effect_idempotency.py`.
+
 
 
 ## v0.5.165 (demand LLM lead classification replaces keyword catalog gate, PR #706)
