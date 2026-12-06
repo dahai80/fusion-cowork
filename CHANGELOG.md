@@ -17,6 +17,10 @@ source_of_truth:
 
 # Changelog
 
+## Unreleased (delivered predicate — verification phase as a state, issue #711)
+
+- feat: `delivered` predicate on run results, distinct from terminal status (issue #711 — SWE-CoWork F1/F2: per-node success aggregation is not delivery). `Workflow(delivery_required=True)` opts in; predicate = terminal SUCCESS AND a passed `verify_objective` artifact step. Without the flag `delivered` stays `None` (no delivery claim, zero behavior change). Exposed via run records `delivered` + `result.delivered`. Tests `tests/test_issue_711_delivered.py` (5 cases).
+
 ## v0.5.166 (effect receipt journal — per-side-effect idempotency for resumed runs, PR #708)
 
 - feat: `engine/effect_journal.py` + `BaseNode.effect_pending/effect_committed` — per-side-effect receipts so resumed runs skip external effects the crashed attempt already committed (recovery-bench Arm A: mid-node crash + resume duplicated committed file/SQLite effects while claiming success). `WorkflowEngine(effect_journal=...)` opt-in; `web serve` attaches one automatically. No journal = legacy behavior. Tests: `tests/test_resume_effect_idempotency.py`.

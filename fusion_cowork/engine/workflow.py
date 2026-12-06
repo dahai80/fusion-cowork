@@ -424,6 +424,10 @@ class WorkflowExecution:
     # deterministic classification, MAST verdict wins when present) — feeds the
     # monthly public failure postmortem
     failure_tags: List[str] = field(default_factory=list)
+    # issue #711: delivered predicate — None = no delivery claim (workflow did not set
+    # delivery_required); True/False = the run passed/failed the delivery predicate
+    # (terminal success AND a passed verify_objective artifact). Distinct from status.
+    delivered: Optional[bool] = None
 
 
 @dataclass
@@ -493,11 +497,16 @@ class Workflow:
         workflow_id: str = "",
         tags: List[str] = None,
         verification_policy: str = "lenient",
+        delivery_required: bool = False,
     ):
         self.id = workflow_id or f"wf_{uuid.uuid4().hex[:12]}"
         self.name = name or f"工作流_{datetime.now().strftime('%Y%m%d_%H%M%S')}"  # i18n: user-facing
         self.description = description
         self.tags = tags or []
+        # issue #711: when True the run result carries a delivered predicate (None without
+        # it): delivered = terminal success AND a passed verify_objective artifact —
+        # per-node success aggregation alone is not delivery (SWE-CoWork F1/F2)
+        self.delivery_required = bool(delivery_required)
         # issue #480: terminal deliverables must have a verify_objective predecessor — strict = validation error,
         # lenient = warning only (default, zero breakage for existing workflows), off = silent
         self.verification_policy = str(verification_policy or "lenient").strip().lower()
@@ -736,6 +745,7 @@ class Workflow:
             "description": self.description,
             "tags": self.tags,
             "verification_policy": self.verification_policy,
+            "delivery_required": self.delivery_required,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "nodes": {nid: node.to_dict() for nid, node in self.nodes.items()},
@@ -769,6 +779,7 @@ class Workflow:
             workflow_id=data.get("id", ""),
             tags=data.get("tags", []),
             verification_policy=data.get("verification_policy", "lenient"),
+            delivery_required=bool(data.get("delivery_required", False)),
         )
         # restore nodes (both dict and list formats)
         nodes_data = data.get("nodes", {})
@@ -1437,6 +1448,18 @@ class WorkflowEngine:
         finally:
             execution.completed_at = time.time()
             execution.total_time = execution.completed_at - execution.started_at
+            # issue #711: delivered predicate — per-node success aggregation is not delivery.
+            # A run only "delivers" when it reached terminal success AND a verify_objective
+            # artifact passed; without delivery_required the run makes no claim (None).
+            if workflow.delivery_required:
+                verify_ok = any(
+                    s.node_name == "verify_objective" and s.status == NodeStatus.SUCCESS for s in execution.steps
+                )
+                execution.delivered = execution.status == WorkflowStatus.SUCCESS and verify_ok
+                logger.info(
+                    f"[{exec_id}] run end: delivered={execution.delivered} "
+                    f"(delivery_required=True, verify_pass={verify_ok}, status={execution.status.value})"
+                )
             # issue #656: tag failed runs with a taxonomy class at failure time
             if execution.status == WorkflowStatus.FAILED and not execution.failure_tags:
                 execution.failure_tags = failure_tags_for_run(execution.steps, execution.attribution)
