@@ -545,6 +545,23 @@ def _token_rollup(steps: List[Dict[str, Any]]) -> Dict[str, int]:
     return tot
 
 
+def _real_spend_rollup(steps: List[Dict[str, Any]]) -> float:
+    # issue #724: real per-session cost (e.g. claude_dispatch total_cost_usd) beats estimation —
+    # sum spend_usd reported by node outputs; 0.0 when no node carries real accounting
+    tot = 0.0
+    for s in steps or []:
+        if not isinstance(s, dict):
+            continue
+        out = s.get("output_data")
+        if not isinstance(out, dict):
+            continue
+        try:
+            tot += float(out.get("spend_usd") or 0.0)
+        except (TypeError, ValueError):
+            continue
+    return tot
+
+
 def _spend_usd(total_tokens: int) -> float:
     # issue #461: spend estimation — constant 0.0 when unit price (USD per million tokens) is unset (honestly not estimated)
     price = _float_env("FUSION_COWORK_SPEND_USD_PER_MTOK", 0.0)
@@ -688,7 +705,10 @@ class RunRegistry:
             self._apply_stage_retry_attempt(record)
             # issue #461: per-run token/spend attribution — rolled live with events
             record["tokens"] = _token_rollup(record["steps"])
-            record["spend_usd"] = _spend_usd(record["tokens"]["total_tokens"])
+            # issue #724: real session spend (node-reported) rides on top of the token estimate
+            _real = _real_spend_rollup(record["steps"])
+            _est = _spend_usd(record["tokens"]["total_tokens"])
+            record["spend_usd"] = round(_real + _est, 6) if _real else _est
             # issue #571: MAST attribution rolled live (visible once failed nodes land a verdict)
             _attr = getattr(execution, "attribution", None)
             if _attr:
@@ -1068,7 +1088,10 @@ class RunRegistry:
             record["artifacts"] = _collect_artifacts(execution.steps)
             # issue #461: terminal token/spend attribution
             record["tokens"] = _token_rollup(record["steps"])
-            record["spend_usd"] = _spend_usd(record["tokens"]["total_tokens"])
+            # issue #724: real session spend (node-reported) rides on top of the token estimate
+            _real = _real_spend_rollup(record["steps"])
+            _est = _spend_usd(record["tokens"]["total_tokens"])
+            record["spend_usd"] = round(_real + _est, 6) if _real else _est
             status = execution.status.value if hasattr(execution.status, "value") else str(execution.status)
             record["status"] = status
             record["result"] = {
@@ -3110,7 +3133,10 @@ def create_web_app(
         # issue #461: live token/spend attribution — per-step usage rollup, computed on the fly even for old records without the field
         if record.get("steps"):
             record["tokens"] = _token_rollup(record["steps"])
-            record["spend_usd"] = _spend_usd(record["tokens"]["total_tokens"])
+            # issue #724: real session spend (node-reported) rides on top of the token estimate
+            _real = _real_spend_rollup(record["steps"])
+            _est = _spend_usd(record["tokens"]["total_tokens"])
+            record["spend_usd"] = round(_real + _est, 6) if _real else _est
         # issue #558 (#132): terminal failed runs carry edge-level handoff candidates — kernel
         # FailureAnalyzer deterministic heuristics (no model call); purely additive field, failure never breaks the API
         if record.get("status") == "failed":
