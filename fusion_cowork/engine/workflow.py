@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import re
 import time
 import uuid
@@ -900,6 +901,10 @@ class WorkflowEngine:
         # triggers downstream re-verification for nodes opting in via reverify_on_low_confidence;
         # unknown (unannotated) inputs never trigger (absence = unknown, not high)
         self._low_confidence_threshold = max(0.0, min(1.0, float(low_confidence_threshold)))
+        # issue #716: FUSION_COWORK_RETRY_JITTER=0 forces jitter 0 globally (rollback /
+        # deterministic tests); unset = per-node NodeConfig.retry_jitter applies
+        _raw_rj = os.environ.get("FUSION_COWORK_RETRY_JITTER", "").strip()
+        self._retry_jitter_env = float(_raw_rj) if _raw_rj else None
         # issue #187: approval wait limit — timeout auto-denies, never silently allows
         self._hitl_timeout = _parse_hitl_timeout(os.environ.get("FUSION_COWORK_HITL_TIMEOUT", "1800"))
         # issue #404: HITL email notification callback — wired by create_web_app (when SMTP_HOST exists), the engine just calls it
@@ -995,6 +1000,30 @@ class WorkflowEngine:
         self._directive_errors: Dict[str, List[Dict[str, Any]]] = {}
         # issue #465: exec_id -> running workflow reference — directive structural validation (node/edge existence)
         self._run_workflows: Dict[str, Any] = {}
+
+    def _retry_sleep_seconds(self, node: BaseNode) -> float:
+        # issue #716: retry delay with jitter — delay * (1 + U(-j, j)) clamped >= 0
+        # (Temporal-shaped thundering-herd relief). FUSION_COWORK_RETRY_JITTER=0 forces
+        # jitter 0 globally; otherwise the per-node NodeConfig.retry_jitter applies.
+        delay = float(getattr(node.config, "retry_delay", 0.0) or 0.0)
+        if delay <= 0:
+            return 0.0
+        jitter = (
+            self._retry_jitter_env
+            if self._retry_jitter_env is not None
+            else float(getattr(node.config, "retry_jitter", 0.2) or 0.0)
+        )
+        if jitter <= 0:
+            return delay
+        return max(0.0, delay * (1.0 + random.uniform(-jitter, jitter)))
+
+    def _is_non_retryable(self, node: BaseNode, err: BaseException) -> bool:
+        # issue #716: deterministic failures (schema/permission/TypeError-class) must not
+        # burn the retry budget — matched by exact class name or any base via __mro__
+        names = list(getattr(node.config, "non_retryable_errors", []) or [])
+        if not names:
+            return False
+        return any(cls.__name__ in names for cls in type(err).__mro__)
 
     def pop_directive_error(self, execution_id: str) -> Optional[Dict[str, Any]]:
         # issue #465: take the most recent structured redirection rejection (directly usable as API 409/400 detail)
@@ -2034,7 +2063,6 @@ class WorkflowEngine:
                 logger.info(f"Node '{node.name}' watchdog raised to {floor:g}s (node-parsed deadline)")
                 timeout = floor
             max_retries = int(node.config.max_retries or 0)
-            retry_delay = float(node.config.retry_delay or 0.0)
             # issue #182: business failures (FAILED result, not exception) do not retry by default, opt in explicitly to retry
             retry_business = bool(node.config.retry_on_business_failure)
             result = None
@@ -2120,8 +2148,9 @@ class WorkflowEngine:
                                 logger.warning(
                                     f"Node '{node.name}' business failure attempt={attempt + 1}/{max_retries + 1}: {err_txt}"
                                 )
-                                if retry_delay > 0:
-                                    await asyncio.sleep(retry_delay)
+                                _sleep = self._retry_sleep_seconds(node)
+                                if _sleep > 0:
+                                    await asyncio.sleep(_sleep)
                                 continue
                             # business failure without opt-in / retries exhausted
                             break
@@ -2134,6 +2163,12 @@ class WorkflowEngine:
                         attempt_errors.append(last_err)
                         logger.warning(f"{last_err} attempt={attempt + 1}/{max_retries + 1}")
                         result = None
+                        # issue #716: TimeoutError explicitly listed as non-retryable breaks the loop
+                        if self._is_non_retryable(node, te):
+                            logger.warning(
+                                f"Node '{node.name}' timeout matched non_retryable_errors — breaking retry loop immediately"
+                            )
+                            break
                     except asyncio.CancelledError:
                         raise
                     except Exception as ne:
@@ -2142,11 +2177,19 @@ class WorkflowEngine:
                         attempt_errors.append(f"异常: {last_err}")  # i18n: user-facing
                         logger.warning(f"Node '{node.name}' exception attempt={attempt + 1}/{max_retries + 1}: {ne}")
                         result = None
+                        # issue #716: deterministic failure classes break the loop immediately (no budget burn)
+                        if self._is_non_retryable(node, ne):
+                            logger.warning(
+                                f"Node '{node.name}' {type(ne).__name__} matched non_retryable_errors — breaking retry loop immediately"
+                            )
+                            break
                     finally:
                         if heartbeat_task is not None:
                             heartbeat_task.cancel()
-                    if attempt < max_retries and retry_delay > 0:
-                        await asyncio.sleep(retry_delay)
+                    if attempt < max_retries:
+                        _sleep = self._retry_sleep_seconds(node)
+                        if _sleep > 0:
+                            await asyncio.sleep(_sleep)
             finally:
                 outbox_ctx.reset(_ob_token)
             if result is None:
