@@ -17,6 +17,10 @@ source_of_truth:
 
 # Changelog
 
+## Unreleased (file-first cross-engine collaboration protocol, issue #714)
+
+- feat: Tier 1 file-first message contract for heterogeneous agents with no shared runtime (tap, arXiv 2606.14445 — the shared file tree IS the coordination medium). `engine/file_exchange.py::FileExchangeMailbox` — structured markdown messages with metadata front-matter (message_id/sender/kind/ts/in_reply_to/run_id) in an append-only `{seq:06d}_{sender}_{kind}_{msgid}.md` exchange directory, atomic publish, malformed files skipped. New `exchange_task` node posts a task and polls for a reply correlated by `in_reply_to` (bounded `timeout_s`, fail-visible on timeout — an unanswered task is never silently consumed); a foreign agent joins by reading/writing files only. Tier 2 (real-time notification) optional — correctness never depends on it. Contract doc `docs/file-exchange-protocol.md`. Tests `tests/test_issue_714_file_exchange.py` (6 cases incl. simulated foreign-agent E2E through the production engine).
+
 ## v0.5.167 (uncertainty-aware DAG — confidence annotations + low-confidence re-verification gate #710)
 
 - feat: node outputs carry an optional `confidence` annotation (`NodeResult.confidence`, None = unknown — NOT high; UA-ChatDev F4: equal-reliability assumption propagates hallucinations along consumer edges). The engine annotates each step with `input_confidence` (min over upstream producers; any unknown producer = unknown) and `reverified`. Downstream nodes opting in via class attr `reverify_on_low_confidence = True` receive `"_reverify": True` + `"_upstream_confidence": <float>` in their inputs when the aggregate falls below `WorkflowEngine(low_confidence_threshold=0.5)` — the node re-verifies its work in the same execution instead of silently consuming (single execution, no duplicated side effects). Default zero behavior change: unannotated DAGs never trigger the gate. Step fields exposed via run steps API. Tests `tests/test_issue_710_confidence.py` (5 cases).
