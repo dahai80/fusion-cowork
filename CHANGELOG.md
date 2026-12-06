@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.166
+version: 0.5.167
 updated: 2026-12-04
 owner: "@dahai"
 source_of_truth:
@@ -17,11 +17,11 @@ source_of_truth:
 
 # Changelog
 
-## Unreleased (uncertainty-aware DAG — confidence annotations + low-confidence re-verification gate, issue #710)
+## v0.5.167 (uncertainty-aware DAG — confidence annotations + low-confidence re-verification gate #710)
 
 - feat: node outputs carry an optional `confidence` annotation (`NodeResult.confidence`, None = unknown — NOT high; UA-ChatDev F4: equal-reliability assumption propagates hallucinations along consumer edges). The engine annotates each step with `input_confidence` (min over upstream producers; any unknown producer = unknown) and `reverified`. Downstream nodes opting in via class attr `reverify_on_low_confidence = True` receive `"_reverify": True` + `"_upstream_confidence": <float>` in their inputs when the aggregate falls below `WorkflowEngine(low_confidence_threshold=0.5)` — the node re-verifies its work in the same execution instead of silently consuming (single execution, no duplicated side effects). Default zero behavior change: unannotated DAGs never trigger the gate. Step fields exposed via run steps API. Tests `tests/test_issue_710_confidence.py` (5 cases).
 
-## Unreleased (delivered predicate — verification phase as a state, issue #711)
+## v0.5.167 (delivered predicate — verification phase as a state #711)
 
 - feat: `delivered` predicate on run results, distinct from terminal status (issue #711 — SWE-CoWork F1/F2: per-node success aggregation is not delivery). `Workflow(delivery_required=True)` opts in; predicate = terminal SUCCESS AND a passed `verify_objective` artifact step. Without the flag `delivered` stays `None` (no delivery claim, zero behavior change). Exposed via run records `delivered` + `result.delivered`. Tests `tests/test_issue_711_delivered.py` (5 cases).
 
