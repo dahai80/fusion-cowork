@@ -280,7 +280,6 @@ class TestRegisterHijackGuard:
         finally:
             NodeRegistry.restore(saved)
 
-
     def test_register_same_class_idempotent(self):
         saved = NodeRegistry.snapshot()
         try:
@@ -299,7 +298,6 @@ class TestRegisterHijackGuard:
             assert NodeRegistry.get("cr20_rereg") is ReReg
         finally:
             NodeRegistry.restore(saved)
-
 
     def test_register_force_overrides(self):
         saved = NodeRegistry.snapshot()
@@ -327,7 +325,6 @@ class TestRegisterHijackGuard:
             assert NodeRegistry.get("cr20_force") is B
         finally:
             NodeRegistry.restore(saved)
-
 
 
 # ── CR-21: sandbox=false plugin trust allowlist ──
