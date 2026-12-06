@@ -398,6 +398,12 @@ class WorkflowStep:
     # factory-research attribution thread: semantic failure class (timeout/model_error/
     # spec_error/tool_error/business_failure/unknown), empty on non-failed steps
     failure_class: str = ""
+    # issue #710: uncertainty-aware DAG — node output confidence annotation (None = unknown,
+    # NOT high), the min known upstream confidence this node consumed, and whether the node
+    # was re-executed in re-verify mode because a low-confidence upstream input was detected
+    confidence: Optional[float] = None
+    input_confidence: Optional[float] = None
+    reverified: bool = False
 
 
 @dataclass
@@ -872,6 +878,7 @@ class WorkflowEngine:
         repair_client=None,
         evidence_store=None,
         effect_journal=None,
+        low_confidence_threshold: float = 0.5,
     ):
         self._executions: Dict[str, WorkflowExecution] = {}
         self._cancel_flags: Dict[str, bool] = {}
@@ -889,6 +896,10 @@ class WorkflowEngine:
         # effects with effect_pending/effect_committed; on resume the journal skips
         # effects the crashed attempt already committed. None = off (legacy behavior)
         self._effect_journal = effect_journal
+        # issue #710: uncertainty-aware DAG — upstream confidence at or below this threshold
+        # triggers downstream re-verification for nodes opting in via reverify_on_low_confidence;
+        # unknown (unannotated) inputs never trigger (absence = unknown, not high)
+        self._low_confidence_threshold = max(0.0, min(1.0, float(low_confidence_threshold)))
         # issue #187: approval wait limit — timeout auto-denies, never silently allows
         self._hitl_timeout = _parse_hitl_timeout(os.environ.get("FUSION_COWORK_HITL_TIMEOUT", "1800"))
         # issue #404: HITL email notification callback — wired by create_web_app (when SMTP_HOST exists), the engine just calls it
@@ -1650,6 +1661,18 @@ class WorkflowEngine:
         if node_id in passed_data:
             node_input.update(passed_data[node_id])
 
+        # issue #710: uncertainty-aware DAG — annotate the assembled input with the min
+        # confidence across upstream producers. Absence of an annotation = unknown, NOT
+        # high: any unknown producer makes the aggregate unknown (None) and unknown never
+        # triggers the gate (zero behavior change for unannotated DAGs).
+        input_confidence: Optional[float] = None
+        upstream_ids = [e.source_id for e in in_edges if e.source_id in node_results]
+        if upstream_ids:
+            confs = [getattr(node_results[u], "confidence", None) for u in upstream_ids]
+            known = [c for c in confs if c is not None]
+            if len(known) == len(upstream_ids):
+                input_confidence = min(known)
+
         # issue #327: ${step.<id>.<path>} / ${result.<path>} references in params/inputs resolve here —
         # upstream artifacts (PRD/architecture/scaffold paths) are wired explicitly into downstream targets, no more manual copy-paste in templates;
         # config.params replaced in place (every run builds a fresh Workflow via from_dict, no cross-run contamination)
@@ -1758,6 +1781,23 @@ class WorkflowEngine:
             step.completed_at = time.time()
             step.execution_time = 0
             return [step], "continue", ""
+
+        # issue #710: low-confidence upstream input — nodes opting in via
+        # reverify_on_low_confidence re-verify their work instead of silently consuming;
+        # the node sees "_reverify": True + "_upstream_confidence": <float> in its inputs
+        reverified = False
+        if (
+            input_confidence is not None
+            and input_confidence < self._low_confidence_threshold
+            and getattr(node, "reverify_on_low_confidence", False)
+        ):
+            node_input["_upstream_confidence"] = input_confidence
+            node_input["_reverify"] = True
+            reverified = True
+            logger.info(
+                f"[{exec_id}] confidence gate: node '{node.name}' input confidence "
+                f"{input_confidence:.2f} < {self._low_confidence_threshold:.2f}, requesting re-verification"
+            )
 
         # issue #650: gate transition validation — a decision_gate transition requires every
         # upstream stage to have sealed evidence; without it the gate is rejected with an
@@ -2241,6 +2281,10 @@ class WorkflowEngine:
             step.tokens = _extract_tokens(step.output_data)
             step.error = result.error
             step.summary = result.summary
+            # issue #710: confidence annotations on the step record
+            step.confidence = getattr(result, "confidence", None)
+            step.input_confidence = input_confidence
+            step.reverified = reverified
             # semantic failure class (factory-research attribution thread): deterministic,
             # advisory label on failed steps; empty on success/gated
             if result.status == NodeStatus.FAILED:
