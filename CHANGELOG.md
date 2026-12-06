@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.167
+version: 0.5.168
 updated: 2026-12-04
 owner: "@dahai"
 source_of_truth:
@@ -17,11 +17,11 @@ source_of_truth:
 
 # Changelog
 
-## Unreleased (file-first cross-engine collaboration protocol, issue #714)
+## v0.5.168 (file-first cross-engine collaboration protocol #714)
 
 - feat: Tier 1 file-first message contract for heterogeneous agents with no shared runtime (tap, arXiv 2606.14445 — the shared file tree IS the coordination medium). `engine/file_exchange.py::FileExchangeMailbox` — structured markdown messages with metadata front-matter (message_id/sender/kind/ts/in_reply_to/run_id) in an append-only `{seq:06d}_{sender}_{kind}_{msgid}.md` exchange directory, atomic publish, malformed files skipped. New `exchange_task` node posts a task and polls for a reply correlated by `in_reply_to` (bounded `timeout_s`, fail-visible on timeout — an unanswered task is never silently consumed); a foreign agent joins by reading/writing files only. Tier 2 (real-time notification) optional — correctness never depends on it. Contract doc `docs/file-exchange-protocol.md`. Tests `tests/test_issue_714_file_exchange.py` (6 cases incl. simulated foreign-agent E2E through the production engine).
 
-## Unreleased (retry policy — jitter + non-retryable error classes, issue #716)
+## v0.5.168 (retry policy — jitter + non-retryable error classes #716)
 
 - feat: per-node retry policy shaped after LangGraph/Temporal (`NodeConfig.retry_jitter = 0.2` default, `non_retryable_errors: list[str] = []`). Retry delay becomes `retry_delay * (1 + U(-j, j))` clamped >= 0 (thundering-herd relief on shared local services); `FUSION_COWORK_RETRY_JITTER=0` forces 0 globally (rollback / deterministic tests). Exceptions matched by exact class name or any base via `__mro__` (TimeoutError included) break the retry loop immediately with a log line — deterministic failures no longer burn the budget. Defaults are no-behavior-change: empty list, and `retry_delay=0` paths never sleep. Tests `tests/test_issue_716_retry_policy.py` (7 cases).
 
