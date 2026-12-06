@@ -100,9 +100,21 @@ class _BizFailNode716(BaseNode):
         return NodeResult(status=NodeStatus.FAILED, error=f"业务失败-{self.calls}")
 
 
+_NODE_CLASSES = {
+    "raise_node_716": _RaiseNode716,
+    "flaky_node_716": _FlakyNode716,
+    "biz_fail_node_716": _BizFailNode716,
+}
+
+
 def _wf(node_name: str, config: NodeConfig):
     wf = Workflow(name="wf-716")
     node = NodeRegistry.create(node_name)
+    if node is None:
+        # CI pytest-split shards can purge the registry (direct _registry
+        # restore in some fixtures) between collection and test — the class
+        # object is still importable here, so construct directly.
+        node = _NODE_CLASSES[node_name]()
     node.config = config
     wf.add_node(node)
     return wf, node
