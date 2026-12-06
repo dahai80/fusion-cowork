@@ -1074,6 +1074,11 @@ class RunRegistry:
             record["result"] = {
                 "summary": execution.result_summary,
             }
+            # issue #711: delivered predicate on run results (None = workflow made no delivery claim)
+            _delivered = getattr(execution, "delivered", None)
+            if _delivered is not None:
+                record["delivered"] = _delivered
+                record["result"]["delivered"] = _delivered
             # issue #571: run summary MAST attribution (failure attribution routing; default None)
             _attr = getattr(execution, "attribution", None)
             if _attr:

@@ -21,6 +21,10 @@ source_of_truth:
 
 - feat: node outputs carry an optional `confidence` annotation (`NodeResult.confidence`, None = unknown — NOT high; UA-ChatDev F4: equal-reliability assumption propagates hallucinations along consumer edges). The engine annotates each step with `input_confidence` (min over upstream producers; any unknown producer = unknown) and `reverified`. Downstream nodes opting in via class attr `reverify_on_low_confidence = True` receive `"_reverify": True` + `"_upstream_confidence": <float>` in their inputs when the aggregate falls below `WorkflowEngine(low_confidence_threshold=0.5)` — the node re-verifies its work in the same execution instead of silently consuming (single execution, no duplicated side effects). Default zero behavior change: unannotated DAGs never trigger the gate. Step fields exposed via run steps API. Tests `tests/test_issue_710_confidence.py` (5 cases).
 
+## Unreleased (delivered predicate — verification phase as a state, issue #711)
+
+- feat: `delivered` predicate on run results, distinct from terminal status (issue #711 — SWE-CoWork F1/F2: per-node success aggregation is not delivery). `Workflow(delivery_required=True)` opts in; predicate = terminal SUCCESS AND a passed `verify_objective` artifact step. Without the flag `delivered` stays `None` (no delivery claim, zero behavior change). Exposed via run records `delivered` + `result.delivered`. Tests `tests/test_issue_711_delivered.py` (5 cases).
+
 ## v0.5.166 (effect receipt journal — per-side-effect idempotency for resumed runs, PR #708)
 
 - feat: `engine/effect_journal.py` + `BaseNode.effect_pending/effect_committed` — per-side-effect receipts so resumed runs skip external effects the crashed attempt already committed (recovery-bench Arm A: mid-node crash + resume duplicated committed file/SQLite effects while claiming success). `WorkflowEngine(effect_journal=...)` opt-in; `web serve` attaches one automatically. No journal = legacy behavior. Tests: `tests/test_resume_effect_idempotency.py`.
