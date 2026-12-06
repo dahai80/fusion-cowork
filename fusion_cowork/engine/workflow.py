@@ -1509,7 +1509,11 @@ class WorkflowEngine:
                     f"(delivery_required=True, verify_pass={verify_ok}, status={execution.status.value})"
                 )
             # issue #720: three-way terminal classification (additive — status itself never changes)
-            if execution.status in (WorkflowStatus.SUCCESS, WorkflowStatus.FAILED, WorkflowStatus.COMPLETED_WITH_DENIALS):
+            if execution.status in (
+                WorkflowStatus.SUCCESS,
+                WorkflowStatus.FAILED,
+                WorkflowStatus.COMPLETED_WITH_DENIALS,
+            ):
                 if execution.status == WorkflowStatus.SUCCESS:
                     # success without the delivery predicate satisfied (delivery_required runs
                     # whose verify_objective never passed) is a task failure, not a delivery
