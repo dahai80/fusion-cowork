@@ -1525,10 +1525,37 @@ class RepoScaffoldNode(BaseNode):
         pkg = f"fusion_ai_{base_slug.replace('-', '_')}"
         title = display_name or f"ai-{base_slug}"
         files: Dict[str, str] = {
+            # issue #723: test extra is mandatory — pip silently ignores undefined extras, so a scaffold without
+            # [project.optional-dependencies] breaks `pip install -e ".[test]"` reproducibility on clean checkouts
             "pyproject.toml": (
                 f'[build-system]\nrequires = ["setuptools>=68"]\nbuild-backend = "setuptools.build_meta"\n\n'
                 f'[project]\nname = "{pkg}"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n\n'
-                f'[tool.setuptools.packages.find]\nwhere = ["src"]\n'
+                f'[project.optional-dependencies]\ntest = ["pytest>=8", "pytest-asyncio"]\n\n'
+                f'[tool.setuptools.packages.find]\nwhere = ["src"]\n\n'
+                f'[tool.pytest.ini_options]\nasyncio_mode = "auto"\ntestpaths = ["tests"]\n'
+            ),
+            # issue #723: minimal CI so every delivered PR gets independent runner verification
+            ".github/workflows/ci.yml": (
+                "name: CI\n"
+                "on:\n"
+                "  push:\n"
+                "    branches: [main]\n"
+                "  pull_request:\n"
+                "jobs:\n"
+                "  test:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@v4\n"
+                "      - uses: actions/setup-python@v5\n"
+                "        with:\n"
+                "          python-version: '3.12'\n"
+                "      - run: python -m pip install -e '.[test]'\n"
+                "      - run: python -m pytest tests/ -v\n"
+            ),
+            "tests/__init__.py": "",
+            "tests/test_smoke.py": (
+                f"from fusion_ai_{base_slug.replace('-', '_')} import __version__\n\n\n"
+                f"def test_version():\n    assert __version__ == '0.1.0'\n"
             ),
             "CLAUDE.md": (
                 f"# {title}\n\n"
