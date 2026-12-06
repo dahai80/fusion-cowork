@@ -8,6 +8,10 @@ title: {zh: "文件优先跨引擎协作协议", en: "File-first cross-engine co
 audience: engineer
 status: draft
 version: 0.5.167
+updated: 2026-12-06
+owner: "@dahai"
+source_of_truth:
+  - docs/file-exchange-protocol.md
 ---
 
 # File-First Cross-Engine Collaboration Protocol (issue #714)
