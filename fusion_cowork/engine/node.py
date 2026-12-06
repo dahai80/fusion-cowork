@@ -246,6 +246,13 @@ class NodeConfig:
     # this node once with "_reverify": True in the inputs (the node re-verifies its work
     # instead of silently consuming the low-confidence input). Default OFF = legacy path.
     reverify_on_low_confidence: bool = False
+    # issue #716: retry policy (LangGraph/Temporal-shaped). retry_jitter spreads the fixed
+    # retry delay as delay * (1 + U(-j, j)) clamped >= 0 (thundering-herd relief on shared
+    # local services); FUSION_COWORK_RETRY_JITTER=0 forces 0 globally (rollback/determinism).
+    retry_jitter: float = 0.2
+    # non_retryable_errors: exception class names (exact or any base via __mro__) that
+    # break the retry loop immediately — deterministic failures must not burn the budget.
+    non_retryable_errors: List[str] = field(default_factory=list)
 
 
 @dataclass
