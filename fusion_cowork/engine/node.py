@@ -216,6 +216,10 @@ class NodeConfig:
     continue_on_error: bool = False
     max_retries: int = 0
     retry_delay: float = 1.0
+    # issue #716: jittered retry backoff (Temporal-style 0.2 default); FUSION_COWORK_RETRY_JITTER=0 forces 0 globally
+    retry_jitter: float = 0.2
+    # issue #716: exception class names never retried — matched against type(err).__mro__ names
+    non_retryable_errors: List[str] = field(default_factory=list)
     timeout: float = 0.0  # 0 = no timeout
     # issue #182: business failures (NodeResult FAILED, not exceptions) are not retried by default; opt-in to join engine retries
     retry_on_business_failure: bool = False
@@ -382,6 +386,8 @@ class BaseNode(KernelBaseNode, ABC):
                 "continue_on_error": self.config.continue_on_error,
                 "max_retries": self.config.max_retries,
                 "retry_delay": self.config.retry_delay,
+                "retry_jitter": self.config.retry_jitter,
+                "non_retryable_errors": self.config.non_retryable_errors,
                 "retry_on_business_failure": self.config.retry_on_business_failure,
                 "timeout": self.config.timeout,
                 "executor": self.config.executor,
@@ -414,6 +420,8 @@ class BaseNode(KernelBaseNode, ABC):
             continue_on_error=data.get("config", {}).get("continue_on_error", False),
             max_retries=data.get("config", {}).get("max_retries", 0),
             retry_delay=data.get("config", {}).get("retry_delay", 1.0),
+            retry_jitter=float(data.get("config", {}).get("retry_jitter", 0.2)),
+            non_retryable_errors=list(data.get("config", {}).get("non_retryable_errors", []) or []),
             retry_on_business_failure=data.get("config", {}).get("retry_on_business_failure", False),
             timeout=data.get("config", {}).get("timeout", 0.0),
             executor=data.get("config", {}).get("executor", "simple"),

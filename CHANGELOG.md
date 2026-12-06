@@ -17,6 +17,10 @@ source_of_truth:
 
 # Changelog
 
+## Unreleased (non-retryable error classes + jittered retry delay, issue #716)
+
+- feat: per-node retry policy matching LangGraph/Temporal retry semantics (issue #716 — deterministic failures burned the full retry budget; fixed delay caused thundering-herd wakes against shared local services). `NodeConfig.non_retryable_errors: list[str]` — exception class names matched by exact name or any base-class name via `type(err).__mro__`; a matched error fails the node immediately with a log line instead of burning retries. `NodeConfig.retry_jitter: float = 0.2` (Temporal default) — retry sleep becomes `retry_delay * (1 + U(-j, j))` clamped >= 0, applied to both the exception and business-failure retry paths; inert while `retry_delay <= 0`. Env kill switch `FUSION_COWORK_RETRY_JITTER=0` forces jitter 0 globally (rollback / deterministic tests); invalid values are ignored with a warning. Both fields serialize through `to_dict`/`from_dict`. Default zero behavior change: empty list, jitter bounded, delay-0 paths untouched. Tests `tests/test_issue_716_retry_jitter.py` (16 cases).
+
 ## Unreleased (uncertainty-aware DAG — confidence annotations + low-confidence re-verification gate, issue #710)
 
 - feat: node outputs carry an optional `confidence` annotation (`NodeResult.confidence`, None = unknown — NOT high; UA-ChatDev F4: equal-reliability assumption propagates hallucinations along consumer edges). The engine annotates each step with `input_confidence` (min over upstream producers; any unknown producer = unknown) and `reverified`. Downstream nodes opting in via class attr `reverify_on_low_confidence = True` receive `"_reverify": True` + `"_upstream_confidence": <float>` in their inputs when the aggregate falls below `WorkflowEngine(low_confidence_threshold=0.5)` — the node re-verifies its work in the same execution instead of silently consuming (single execution, no duplicated side effects). Default zero behavior change: unannotated DAGs never trigger the gate. Step fields exposed via run steps API. Tests `tests/test_issue_710_confidence.py` (5 cases).

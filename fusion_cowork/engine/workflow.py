@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import re
 import time
 import uuid
@@ -350,6 +351,34 @@ def _extract_tokens(output: Any) -> Optional[Dict[str, int]]:
     if prompt_t <= 0 and completion_t <= 0 and total_t <= 0:
         return None
     return {"prompt_tokens": prompt_t, "completion_tokens": completion_t, "total_tokens": total_t}
+
+
+# issue #716: FUSION_COWORK_RETRY_JITTER env override — forces jitter globally (kill switch "0" for deterministic tests / rollback)
+def _env_retry_jitter_override() -> Optional[float]:
+    raw = os.environ.get("FUSION_COWORK_RETRY_JITTER")
+    if raw is None or raw == "":
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        logger.warning(f"FUSION_COWORK_RETRY_JITTER={raw!r} is not a float — ignored")
+        return None
+
+
+# issue #716: delay * (1 + U(-j, j)) clamped >= 0; jitter inert when delay or jitter is 0
+def _jittered_retry_delay(retry_delay: float, jitter: float) -> float:
+    if retry_delay <= 0 or jitter <= 0:
+        return max(0.0, retry_delay)
+    j = max(0.0, min(jitter, 1.0))
+    return max(0.0, retry_delay * (1.0 + random.uniform(-j, j)))
+
+
+# issue #716: exception class names matched by exact name or any base-class name via __mro__
+def _is_non_retryable_error(err: BaseException, non_retryable: List[str]) -> bool:
+    if not non_retryable:
+        return False
+    names = {c.__name__ for c in type(err).__mro__}
+    return bool(set(non_retryable) & names)
 
 
 class WorkflowStatus(Enum):
@@ -2035,6 +2064,9 @@ class WorkflowEngine:
                 timeout = floor
             max_retries = int(node.config.max_retries or 0)
             retry_delay = float(node.config.retry_delay or 0.0)
+            # issue #716: env override wins over per-node jitter (kill switch)
+            _env_jitter = _env_retry_jitter_override()
+            retry_jitter = node.config.retry_jitter if _env_jitter is None else _env_jitter
             # issue #182: business failures (FAILED result, not exception) do not retry by default, opt in explicitly to retry
             retry_business = bool(node.config.retry_on_business_failure)
             result = None
@@ -2121,7 +2153,7 @@ class WorkflowEngine:
                                     f"Node '{node.name}' business failure attempt={attempt + 1}/{max_retries + 1}: {err_txt}"
                                 )
                                 if retry_delay > 0:
-                                    await asyncio.sleep(retry_delay)
+                                    await asyncio.sleep(_jittered_retry_delay(retry_delay, retry_jitter))
                                 continue
                             # business failure without opt-in / retries exhausted
                             break
@@ -2142,11 +2174,18 @@ class WorkflowEngine:
                         attempt_errors.append(f"异常: {last_err}")  # i18n: user-facing
                         logger.warning(f"Node '{node.name}' exception attempt={attempt + 1}/{max_retries + 1}: {ne}")
                         result = None
+                        # issue #716: non-retryable error classes fail immediately instead of burning the retry budget
+                        if _is_non_retryable_error(ne, node.config.non_retryable_errors):
+                            logger.warning(
+                                f"Node '{node.name}' non-retryable error class={type(ne).__name__} "
+                                f"attempt={attempt + 1}/{max_retries + 1}: {ne}"
+                            )
+                            break
                     finally:
                         if heartbeat_task is not None:
                             heartbeat_task.cancel()
                     if attempt < max_retries and retry_delay > 0:
-                        await asyncio.sleep(retry_delay)
+                        await asyncio.sleep(_jittered_retry_delay(retry_delay, retry_jitter))
             finally:
                 outbox_ctx.reset(_ob_token)
             if result is None:
