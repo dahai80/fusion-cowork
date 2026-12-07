@@ -767,6 +767,14 @@ class RunRegistry:
                     paused_reason = "hitl"
             except Exception:
                 pass
+        # Stop-rule persistence: snapshot the engine budget tracker (cap + spent)
+        # into the run row so a resumed run keeps its original stop-rule progress
+        tracker = getattr(self._engine, "_budget_tracker", None)
+        if tracker is not None:
+            try:
+                record["budget"] = tracker.to_dict()
+            except Exception as e:
+                logger.warning(f"budget snapshot persist failed (ignored) {run_id}: {e}")
         try:
             self.run_store.save(record, paused_reason=paused_reason)
         except Exception as e:
@@ -1789,6 +1797,24 @@ class RunRegistry:
                 "space_id": str(row.get("space_id") or ""),
             }
             self._runs[run_id] = record
+            # Stop-rule persistence: restore the budget tracker snapshot (cap + spent)
+            # so a resumed run stops at the ORIGINAL budget, not a fresh one. Only
+            # attaches when the engine has no tracker already (injected engines win).
+            try:
+                budget_row = json.loads(row.get("budget") or "{}")
+            except (TypeError, ValueError):
+                budget_row = {}
+            if budget_row and getattr(self._engine, "_budget_tracker", None) is None:
+                try:
+                    from ..ai.budget import BudgetTracker
+
+                    self._engine._budget_tracker = BudgetTracker.from_dict(budget_row)
+                    logger.info(
+                        f"[{run_id}] budget stop-rule restored: spent ${budget_row.get('cost_usd', 0):.4f}"
+                        f" / cap ${budget_row.get('max_budget_usd', 0):.4f}"
+                    )
+                except Exception as e:
+                    logger.warning(f"[{run_id}] budget stop-rule restore failed (ignored): {e}")
             # issue #463: durable HITL — journal pending rows are rebuilt into the approval queue (recovered runs only)
             journal = getattr(self._engine, "_approval_journal", None)
             pm = getattr(self._engine, "_permission_manager", None)
