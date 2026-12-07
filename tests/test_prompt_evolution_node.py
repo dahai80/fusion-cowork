@@ -553,3 +553,59 @@ async def test_root_cause_summary_absent_on_old_harness(tmp_path, monkeypatch):
     )
     assert result.status == NodeStatus.SUCCESS
     assert "root_cause_summary" not in result.data
+
+
+@pytest.mark.asyncio
+async def test_anchor_refusal_recorded_with_refusal_kind_line(tmp_path, monkeypatch):
+    # 8 fixtures: candidate improves 7 (+1.0), erodes f5 (1.0 -> 0.5).
+    # Gate keeps (p = 3/256 < 0.05); anchor=start refuses the erosion.
+    # The refusal kind must land in the memory record's observed lines
+    # so root-cause grouping tags it rollback|anchor-violations.
+    async def fake_compact(self, model, prompt, fixture, temperature):
+        if "SKIPF5" in prompt and fixture["name"] == "f5":
+            # marker_recall 0.0 + rule_recall 0.5 = 0.5 vs incumbent 1.0
+            return fixture["rules"][0]
+        if "verbatim" in prompt:
+            return "Pinned rules: " + " | ".join(fixture["rules"]) + "\n" + " ".join(fixture["task_markers"])
+        if "MARKERSONLY" in prompt:
+            return " ".join(fixture["task_markers"])
+        return "Brief summary of the chat."
+
+    from fusion_cowork.nodes.ai import prompt_evolution as pe
+
+    monkeypatch.setattr(pe.AIPromptEvolutionNode, "_compact_once", fake_compact)
+    from fusion_harness.evolution_memory import EvolutionMemory
+    from fusion_harness.prompt_evolution import root_cause_key
+
+    node = _node(tmp_path)
+    node.config.params.update({"anchor": "start"})
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE + " Copy every token starting with TASK_MARKER_. MARKERSONLY",
+            "candidates": [
+                {
+                    "prompt": GOOD + " SKIPF5",
+                    "rationale": "skip f5",
+                    "predicted_outcomes": ["x"],
+                }
+            ],
+            "fixtures": [
+                _fixture("f0", ["TASK_MARKER_a", "TASK_MARKER_b"], ["Rule one.", "Rule two."]),
+                _fixture("f1", ["TASK_MARKER_b", "TASK_MARKER_c"], ["Rule two.", "Rule three."]),
+                _fixture("f2", ["TASK_MARKER_a", "TASK_MARKER_c"], ["Rule one.", "Rule three."]),
+                _fixture("f3", ["TASK_MARKER_a", "TASK_MARKER_b"], ["Rule two.", "Rule three."]),
+                _fixture("f4", ["TASK_MARKER_b", "TASK_MARKER_c"], ["Rule one.", "Rule two."]),
+                _fixture("f5", ["TASK_MARKER_a", "TASK_MARKER_c"], ["Rule one.", "Rule two."]),
+                _fixture("f6", ["TASK_MARKER_a", "TASK_MARKER_b"], ["Rule one.", "Rule three."]),
+                _fixture("f7", ["TASK_MARKER_b", "TASK_MARKER_c"], ["Rule two.", "Rule three."]),
+            ],
+        }
+    )
+    assert result.status == NodeStatus.SUCCESS
+    assert result.data["keeps"] == 0
+    assert result.data["verdicts"][0]["verdict"] == "rollback"
+    assert result.data["verdicts"][0]["anchor_violations"] == ["f5"]
+    mem = EvolutionMemory(path=str(tmp_path / "mem.jsonl"))
+    record = mem.latest_record("cowork:prompt")
+    assert any(line.startswith("anchor violations:") for line in record.observed_outcomes)
+    assert root_cause_key(record) == "rollback|anchor-violations"

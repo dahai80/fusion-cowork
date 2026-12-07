@@ -354,7 +354,12 @@ class AIPromptEvolutionNode(BaseNode):
                             "delta {:.3f} band {:.3f} p {:.4f} verdict {}".format(
                                 verdict["delta"], verdict.get("noise_band", 0.0), verdict["p"], verdict["verdict"]
                             )
-                        ],
+                        ]
+                        + (
+                            ["anchor violations: {}".format(", ".join(verdict["anchor_violations"]))]
+                            if "anchor_violations" in verdict
+                            else []
+                        ),
                         verdict="keep" if kept else "rollback",
                         eval_context={
                             "trials": trials,
