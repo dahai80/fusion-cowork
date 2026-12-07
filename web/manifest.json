@@ -44,6 +44,11 @@
       "title_en": "Runs"
     },
     {
+      "route": "/workitems",
+      "title": "任务账单",
+      "title_en": "Task bill"
+    },
+    {
       "route": "/sessions",
       "title": "会话",
       "title_en": "Sessions"

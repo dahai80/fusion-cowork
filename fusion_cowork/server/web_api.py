@@ -2302,6 +2302,11 @@ def create_web_app(
     if run_store is None:
         run_store = RunStateStore(Path(store_root) / "run_states.db" if store_root else None)
     runs = RunRegistry(engine, event_emitter=emitter, run_store=run_store)
+    # issue #738: requirement-level work items — parent order spanning multiple runs,
+    # with acceptance write-back (estimates never presented as paid cost)
+    from .work_items import ACCEPTANCE_OUTCOMES, WorkItemStore
+
+    work_item_store = WorkItemStore(Path(store_root) / "work_items.json" if store_root else None)
     if scheduler is None:
         from ..engine.scheduler import TaskScheduler
 
@@ -7267,6 +7272,111 @@ def create_web_app(
     async def demand_metrics():
         async with _demand_store() as store:
             return await store.metrics()
+
+    # issue #738: task-efficiency integration — requirement-level work items spanning runs,
+    # with acceptance write-back. Run IDs are cowork-surface only (the Console factory-ai
+    # pipeline is a different surface; its IDs are not assumed to match).
+    def _work_item_run_record(run_id: str) -> Optional[Dict[str, Any]]:
+        record = runs.get(run_id)
+        if record is None and hasattr(runs, "_hydrate_from_summary"):
+            try:
+                record = runs._hydrate_from_summary(run_id)
+            except Exception as e:
+                logger.warning(f"work item run hydrate failed {run_id}: {e}")
+                record = None
+        return record
+
+    @app.get("/api/work-items")
+    async def work_items_list():
+        items = work_item_store.list()
+        for item in items:
+            item["run_count"] = len(item.get("runs", []))
+            item["acceptance_outcome"] = (item.get("acceptance") or {}).get("outcome")
+        return {"items": items, "count": len(items)}
+
+    @app.post("/api/work-items", status_code=201)
+    async def work_items_create(request: Request):
+        body = await request.json()
+        title = str(body.get("title") or "").strip()
+        if not title:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "title 必填"},  # i18n: user-facing
+            )
+        run_ids = [str(r).strip() for r in (body.get("run_ids") or []) if str(r).strip()]
+        item = work_item_store.create(title, source=str(body.get("source") or ""), run_ids=run_ids)
+        return item
+
+    @app.get("/api/work-items/{work_item_id}")
+    async def work_items_get(work_item_id: str):
+        item = work_item_store.get(work_item_id)
+        if item is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "not_found", "message": f"work item 不存在: {work_item_id}"},  # i18n: user-facing
+            )
+        run_records: Dict[str, Any] = {}
+        for run_id in item.get("runs", []):
+            record = _work_item_run_record(run_id)
+            if record is not None:
+                run_records[run_id] = record
+        from .work_items import build_bill
+
+        bill = build_bill(item, run_records)
+        return {"item": item, "bill": bill, "runs_missing": [r for r in item.get("runs", []) if r not in run_records]}
+
+    @app.post("/api/work-items/{work_item_id}/runs")
+    async def work_items_attach_run(work_item_id: str, request: Request):
+        item = work_item_store.get(work_item_id)
+        if item is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "not_found", "message": f"work item 不存在: {work_item_id}"},  # i18n: user-facing
+            )
+        body = await request.json()
+        run_id = str(body.get("run_id") or "").strip()
+        if not run_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "run_id 必填"},  # i18n: user-facing
+            )
+        if _work_item_run_record(run_id) is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "run_not_found", "message": f"运行不存在: {run_id}"},  # i18n: user-facing
+            )
+        updated = work_item_store.attach_run(work_item_id, run_id)
+        return updated
+
+    @app.post("/api/work-items/{work_item_id}/acceptance")
+    async def work_items_acceptance(work_item_id: str, request: Request):
+        item = work_item_store.get(work_item_id)
+        if item is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "not_found", "message": f"work item 不存在: {work_item_id}"},  # i18n: user-facing
+            )
+        body = await request.json()
+        outcome = str(body.get("outcome") or "").strip()
+        # issue #738: only explicit acceptance outcomes count — a green PR/pipeline is
+        # evidence (evidence field), never an outcome; HTTP 200 / workflow completion /
+        # file generation are not delivery acceptance and are never auto-recorded.
+        if outcome not in ACCEPTANCE_OUTCOMES:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "bad_outcome",
+                    "message": f"outcome 必须是 {'/'.join(ACCEPTANCE_OUTCOMES)}",  # i18n: user-facing
+                },
+            )
+        updated = work_item_store.record_acceptance(
+            work_item_id,
+            outcome,
+            evidence=str(body.get("evidence") or ""),
+            accepted_by=str(body.get("accepted_by") or ""),
+        )
+        logger.info(f"[work-items] acceptance write-back {work_item_id}: {outcome} (explicit)")
+        return updated
 
     @app.get("/api/demand/catalog")
     async def demand_catalog_get():

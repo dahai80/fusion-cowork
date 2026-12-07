@@ -34,6 +34,7 @@ import { TemplatesPage } from './pages/TemplatesPage';
 import { UsagePage } from './pages/UsagePage';
 import VoicePage from './pages/VoicePage';
 import WizardPage from './pages/WizardPage';
+import { WorkItemsPage } from './pages/WorkItemsPage';
 import { WorkflowsPage } from './pages/WorkflowsPage';
 import { embeddedParam, isEmbedded } from './sdk';
 
@@ -57,6 +58,7 @@ type Route =
     | 'approvals'
     | 'cluster'
     | 'usage'
+    | 'workitems'
     | 'admin'
     | 'skills'
     | 'extensions'
@@ -87,6 +89,7 @@ const ROUTES: Route[] = [
     'approvals',
     'cluster',
     'usage',
+    'workitems',
     'admin',
     'skills',
     'extensions',
@@ -118,6 +121,7 @@ function parseHash(): { route: Route; arg: string } {
     if (head === 'approvals') return { route: 'approvals', arg };
     if (head === 'cluster') return { route: 'cluster', arg };
     if (head === 'usage') return { route: 'usage', arg };
+    if (head === 'workitems') return { route: 'workitems', arg };
     if (head === 'admin') return { route: 'admin', arg };
     if (head === 'skills') return { route: 'skills', arg };
     if (head === 'extensions') return { route: 'extensions', arg };
@@ -165,6 +169,8 @@ function routeLabel(r: Route, t: (zh: string, en: string) => string): string {
             return t('集群', 'Cluster'); // i18n: user-facing
         case 'usage':
             return t('用量', 'Usage'); // i18n: user-facing
+        case 'workitems':
+            return t('任务账单', 'Task bill'); // i18n: user-facing
         case 'admin':
             return t('管理', 'Admin'); // i18n: user-facing
         case 'skills':
@@ -294,6 +300,8 @@ export function App() {
                     <ClusterPage />
                 ) : route === 'usage' ? (
                     <UsagePage />
+                ) : route === 'workitems' ? (
+                    <WorkItemsPage />
                 ) : route === 'admin' ? (
                     <AdminPage />
                 ) : route === 'skills' ? (

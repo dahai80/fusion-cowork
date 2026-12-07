@@ -298,6 +298,50 @@ export interface UsageInfo {
     unlimited: boolean;
 }
 
+// issue #738: requirement-level work items spanning runs, with acceptance write-back
+export interface WorkItemAcceptance {
+    outcome: string;
+    evidence: string;
+    accepted_by: string;
+    accepted_at: string;
+}
+
+export interface WorkItem {
+    work_item_id: string;
+    title: string;
+    source: string;
+    status: string;
+    runs: string[];
+    acceptance: WorkItemAcceptance | null;
+    created_at: number;
+    updated_at: number;
+}
+
+export interface WorkItemBillRow {
+    run_id: string;
+    node_id: string;
+    stage: string;
+    attempt: number;
+    tokens: number;
+    spend_estimate: number;
+    status: string;
+}
+
+export interface WorkItemBill {
+    schema: string;
+    work_item_id: string;
+    rows: WorkItemBillRow[];
+    totals: {
+        attempts: number;
+        total_tokens: number;
+        spend_estimate: number;
+        amounts_are_estimates: boolean;
+        paid: boolean;
+        failed_runs_retained: number;
+    };
+    acceptance: WorkItemAcceptance | null;
+}
+
 export interface MobileOverview {
     runs: { run_id: string; workflow_name: string; status: string; created_at: number; error: string | null }[];
     pending_approvals: GuardApproval[];
@@ -973,6 +1017,21 @@ export const api = {
             { approved, note }
         ),
     usage: () => get<UsageInfo>('/api/usage'),
+    workItems: () => get<{ items: WorkItem[]; count: number }>('/api/work-items'),
+    workItem: (id: string) =>
+        get<{ item: WorkItem; bill: WorkItemBill; runs_missing: string[] }>(
+            `/api/work-items/${encodeURIComponent(id)}`
+        ),
+    createWorkItem: (title: string, source = '', runIds: string[] = []) =>
+        post<WorkItem>('/api/work-items', { title, source, run_ids: runIds }),
+    attachWorkItemRun: (id: string, runId: string) =>
+        post<WorkItem>(`/api/work-items/${encodeURIComponent(id)}/runs`, { run_id: runId }),
+    recordWorkItemAcceptance: (id: string, outcome: string, evidence = '', acceptedBy = '') =>
+        post<WorkItem>(`/api/work-items/${encodeURIComponent(id)}/acceptance`, {
+            outcome,
+            evidence,
+            accepted_by: acceptedBy,
+        }),
     mobileOverview: () => get<MobileOverview>('/api/mobile/overview'),
     deliver: (runId: string, targetDeviceId = '') =>
         post<{ delivered: boolean; run_id: string; receiver: string }>('/api/deliver', {
