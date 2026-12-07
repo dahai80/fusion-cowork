@@ -518,3 +518,38 @@ async def test_record_seeding_on_old_harness_fails_visibly(tmp_path, monkeypatch
     )
     assert result.status.value == "failed"
     assert "fusion-harness >= 0.41" in (result.error or "")
+
+
+@pytest.mark.asyncio
+async def test_root_cause_summary_in_output(tmp_path, monkeypatch):
+    _patch_scores(monkeypatch)
+    node = _node(tmp_path)
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "copy", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
+    assert result.status == NodeStatus.SUCCESS
+    summary = result.data["root_cause_summary"]
+    assert "root-cause groups for cowork:prompt" in summary
+    assert "keep|plain x1" in summary
+
+
+@pytest.mark.asyncio
+async def test_root_cause_summary_absent_on_old_harness(tmp_path, monkeypatch):
+    _patch_scores(monkeypatch)
+    from fusion_harness.evolution_memory import EvolutionMemory
+
+    monkeypatch.delattr(EvolutionMemory, "group_by_root_cause", raising=False)
+    node = _node(tmp_path)
+    result = await node.execute(
+        {
+            "incumbent_prompt": BASE,
+            "candidates": [{"prompt": GOOD, "rationale": "x", "predicted_outcomes": ["x"]}],
+            "fixtures": SIX,
+        }
+    )
+    assert result.status == NodeStatus.SUCCESS
+    assert "root_cause_summary" not in result.data
