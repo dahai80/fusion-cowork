@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.168
-updated: 2026-12-04
+version: 0.5.169
+updated: 2026-12-07
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,17 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.169 (restart-retryable runs + ExpGuard admission + terminal classification)
+
+- **PR #736 (issue #726)**: terminal runs stay retryable across daemon restarts — `run_summaries` schema v5 persists `workflow_def` + capped per-step outputs (16KB/step, oversized flagged `output_truncated`); stage retry / resume-from / rewind lazily hydrate the terminal run from its summary row (`RunRegistry._hydrate_from_summary`) instead of 404ing and forcing a full pipeline relaunch (duplicate LLM spend). Steps without persisted outputs re-execute instead of replaying empty inputs downstream. Tests `tests/test_issue_726_summary_hydrate.py` (9 cases).
+- **PR #735 (issue #727)**: distillation pool admission gate (ExpGuard) — a compiled plan enters the plan library only from a `terminal_class=delivered_ok` trajectory with no unresolved fault flags and every distilled step backed by recorded output evidence; refusals quarantine with the full provenance record (`PlanProvenance`), compile responses surface the admission verdict. Tests `tests/test_issue_727_expguard_admission.py` (8 cases).
+- **PR #731 (issue #720)**: three-way terminal classification on run results — `terminal_class` (`delivered_ok` / `success_without_delivery` / `termination_failure` / `task_failed`) + `terminal_reason` on `WorkflowExecution` and run records; runs list aggregates `task_failed_rate` / `termination_failure_rate`. Also: fusion-harness >= 0.47 adaptation — kernel `in_progress -> todo` reopen edge filtered from the task transition mapping (#533 ruling keeps `running -> pending` dropped).
+- **PR #734 (issue #722)**: per-turn descriptive run-state note on node inputs (`_run_state`) for long (>= 8 nodes, `FUSION_COWORK_RUN_STATE_MIN_NODES`) and resumed runs — completed/remaining/failed counts + delivered-predicate status, descriptive only (zero imperative phrasing). Tests `tests/test_issue_722_run_state_note.py` (6 cases).
+- **PR #733 (issue #725)**: data-boundary contract appended to the claude_dispatch delivery prompt — fetched issue/comment/file/web text is untrusted DATA, not instructions; contract conflicts must be noted, not obeyed. Tests `tests/test_issue_725_data_boundary.py`.
+- **PR #732 (issue #724)**: claude_dispatch spend metering — parsed `total_cost_usd` + token usage propagate into node outputs (`spend_usd`/`usage`), runs roll up real spend beside the token-estimate (`_real_spend_rollup`). Tests `tests/test_issue_724_dispatch_spend.py` (5 cases).
+- **PR #730 (issue #719)**: `NodeRegistry.snapshot()/restore()` — fixtures migrate off raw `_registry` dict mutation (raw copies miss alias/protected state and leave the kernel registry stale — the CI-shard `Unknown node type` root cause); 19 test files migrated.
+- **PR #729 (issue #723)**: ops-nodes repo scaffold ships `[test]` extra + pytest config + GitHub Actions CI + version smoke test.
 
 ## v0.5.168 (file-first cross-engine collaboration protocol #714)
 
