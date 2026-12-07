@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.169
+version: 0.5.170
 updated: 2026-12-07
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.170 (deterministic failure attribution record)
+
+- **PR #742 (issue #737)**: deterministic failure attribution record from receipts — when a run fails, the engine computes an `attribution/v1` record purely from execution receipts (root = first failed/denied step in execution order, downstream blast radius = BFS over workflow edges, per-node receipts with status/failure_class/delivered output keys/consumed-from, `upstream_healthy`). New `WorkflowExecution.attribution_record`, computed in the terminal finally block for every FAILED run — no model call, no env gate (distinct from the opt-in LLM-based MAST `attribution`, #571); computation failure is logged and never breaks the terminal path. Exposed live + terminal on the web run record as `attribution_record`. Per the issue's non-goal: a structured record, not a topology hint line in error reports; per-position failure priors deferred. Tests `tests/test_issue_737_attribution_record.py` (6 cases).
 
 ## v0.5.169 (restart-retryable runs + ExpGuard admission + terminal classification)
 
