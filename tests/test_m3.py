@@ -138,7 +138,7 @@ class TestMCPPermission:
             async def execute(self, params):
                 raise RuntimeError("internal SQL path /secret leak: SELECT * FROM users")
 
-        saved = dict(NodeRegistry._registry)
+        saved = NodeRegistry.snapshot()
         saved_aliases = dict(getattr(NodeRegistry, "_name_aliases", {}))
         NodeRegistry.clear()
         NodeRegistry.register(_BoomNode)
@@ -146,7 +146,7 @@ class TestMCPPermission:
         try:
             result = await registry.call_tool("read_file", {"path": "/tmp/x"})
         finally:
-            NodeRegistry._registry = saved
+            NodeRegistry.restore(saved)
             NodeRegistry._name_aliases = saved_aliases
         assert result.get("isError") is True
         assert "_trace_id" in result
@@ -864,7 +864,7 @@ class TestBuiltinNodeUnregisterGuard:
             async def execute(self, params):
                 return {"status": "ok"}
 
-        saved = dict(NodeRegistry._registry)
+        saved = NodeRegistry.snapshot()
         saved_builtins = set(NodeRegistry._builtin_names)
         saved_frozen = NodeRegistry._builtins_frozen
         try:
@@ -879,7 +879,7 @@ class TestBuiltinNodeUnregisterGuard:
             NodeRegistry.unregister("e13_builtin_node", force=True)
             assert "e13_builtin_node" not in NodeRegistry._registry
         finally:
-            NodeRegistry._registry = saved
+            NodeRegistry.restore(saved)
             NodeRegistry._builtin_names = saved_builtins
             NodeRegistry._builtins_frozen = saved_frozen
 
@@ -898,7 +898,7 @@ class TestBuiltinNodeUnregisterGuard:
             async def execute(self, params):
                 return {"status": "ok"}
 
-        saved = dict(NodeRegistry._registry)
+        saved = NodeRegistry.snapshot()
         saved_builtins = set(NodeRegistry._builtin_names)
         saved_frozen = NodeRegistry._builtins_frozen
         try:
@@ -911,7 +911,7 @@ class TestBuiltinNodeUnregisterGuard:
             NodeRegistry.unregister("e13_plugin_node")
             assert "e13_plugin_node" not in NodeRegistry._registry
         finally:
-            NodeRegistry._registry = saved
+            NodeRegistry.restore(saved)
             NodeRegistry._builtin_names = saved_builtins
             NodeRegistry._builtins_frozen = saved_frozen
 

@@ -665,6 +665,40 @@ class NodeRegistry:
             cls._builtin_names.clear()
             cls._builtins_frozen = False
 
+    @classmethod
+    def snapshot(cls) -> Dict[str, Any]:
+        """issue #719: capture full registry state (mirror + aliases + protected names).
+
+        Test fixtures must use this instead of snapshotting `_registry` directly:
+        a raw dict copy misses alias/protected state, and restoring it later
+        leaves the kernel registry stale (rebuilt only on force-registration),
+        which is how CI shards hit `Unknown node type` after interleaved
+        fixture restores.
+        """
+        with cls._lock:
+            return {
+                "registry": dict(cls._registry),
+                "aliases": dict(cls._name_aliases),
+                "protected": set(cls._protected_names),
+            }
+
+    @classmethod
+    def restore(cls, snap: Dict[str, Any]) -> None:
+        """issue #719: restore a snapshot() state and rebuild the kernel registry.
+
+        Direct `_registry` dict mutation does not rebuild the kernel instance —
+        always restore through this API so mirror and kernel stay consistent.
+        """
+        with cls._lock:
+            registry = snap.get("registry", {})
+            cls._registry.clear()
+            cls._registry.update(registry)
+            cls._name_aliases.clear()
+            cls._name_aliases.update(snap.get("aliases", {}))
+            cls._protected_names.clear()
+            cls._protected_names.update(snap.get("protected", set()))
+            cls._rebuild_kernel_registry()
+
 
 def register_node(func=None, *, name: str = ""):
     """Decorator: convenient node registration.

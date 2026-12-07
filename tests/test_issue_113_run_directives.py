@@ -57,7 +57,7 @@ def _workflow(nodes, edges, wf_id="wf-113"):
 def two_node_workflow():
     from fusion_cowork.engine.node import NodeRegistry
 
-    saved = dict(NodeRegistry._registry)
+    saved = NodeRegistry.snapshot()
     first = _make_value_node("dir_first")
     second = _make_value_node("dir_second")
     NodeRegistry.register(first)
@@ -71,8 +71,7 @@ def two_node_workflow():
             [{"source_id": "n1", "target_id": "n2"}],
         )
     finally:
-        NodeRegistry._registry.clear()
-        NodeRegistry._registry.update(saved)
+        NodeRegistry.restore(saved)
 
 
 async def _pause_at_checkpoint(engine, exec_id):
@@ -114,7 +113,7 @@ class TestEngineDirectives:
         from fusion_cowork.engine.node import NodeRegistry
         from fusion_cowork.engine.workflow import WorkflowEngine
 
-        saved = dict(NodeRegistry._registry)
+        saved = NodeRegistry.snapshot()
         NodeRegistry.register(_make_value_node("dir_inserted"))
         try:
             engine = WorkflowEngine()
@@ -140,8 +139,7 @@ class TestEngineDirectives:
             inserted = next(s for s in execution.steps if s.node_name == "dir_inserted")
             assert inserted.output_data["value"] == "I"
         finally:
-            NodeRegistry._registry.clear()
-            NodeRegistry._registry.update(saved)
+            NodeRegistry.restore(saved)
 
     async def test_skip_remaining_marks_skipped(self, two_node_workflow):
         from fusion_cowork.engine.workflow import WorkflowEngine

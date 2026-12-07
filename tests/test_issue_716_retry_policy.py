@@ -44,7 +44,7 @@ def _register_nodes():
     NodeRegistry.register(FlakyNode, force=True)
     NodeRegistry.register(SlowRetryNode, force=True)
     yield
-    NodeRegistry._registry.pop(FlakyNode.name, None)
+    NodeRegistry.unregister(FlakyNode.name)
     NodeRegistry._registry.pop(SlowRetryNode.name, None)
 
 

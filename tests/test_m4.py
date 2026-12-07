@@ -241,15 +241,15 @@ class TestDeskRPCNodesSerialization:
     @pytest.mark.asyncio
     async def test_nodes_list_empty_registry_returns_empty(self):
         rpc = DeskRPCServer()
-        saved = dict(NodeRegistry._registry)
+        saved = NodeRegistry.snapshot()
         try:
-            NodeRegistry._registry.clear()
+            NodeRegistry.clear()
             result = await rpc._handle_nodes_list({})
             assert result == {"nodes": [], "count": 0}
             # Empty results must also be serializable
             json.dumps(result)
         finally:
-            NodeRegistry._registry.update(saved)
+            NodeRegistry.restore(saved)
 
     async def test_write_response_serialization_failure_sends_error_frame(self):
         """_write_response should degrade to an error frame on non-serializable objects, not silently disconnect."""

@@ -41,7 +41,7 @@ def client(static_key_env, store_root, tmp_path):
     from fusion_cowork.server.web_api import create_web_app
 
     # Mock node registration (saves/restores registry state, per test conventions)
-    saved = dict(NodeRegistry._registry)
+    saved = NodeRegistry.snapshot()
     try:
         from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
 
@@ -61,8 +61,7 @@ def client(static_key_env, store_root, tmp_path):
         app = create_web_app(engine=engine, dist_dir=tmp_path / "no-dist", store_root=store_root)
         yield TestClient(app)
     finally:
-        NodeRegistry._registry.clear()
-        NodeRegistry._registry.update(saved)
+        NodeRegistry.restore(saved)
 
 
 class TestStaticKeyAuth:

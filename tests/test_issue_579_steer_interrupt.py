@@ -25,7 +25,7 @@ from fusion_cowork.engine.node import (
 )
 from fusion_cowork.engine.workflow import WorkflowEngine, WorkflowStatus
 
-SAVED_REGISTRY = dict(NodeRegistry._registry)
+SAVED_REGISTRY = NodeRegistry.snapshot()
 
 
 def _register_probe_node(name, sleep_s):
@@ -68,8 +68,7 @@ def _wf(*node_names):
 @pytest.fixture(autouse=True)
 def _restore_registry():
     yield
-    NodeRegistry._registry.clear()
-    NodeRegistry._registry.update(SAVED_REGISTRY)
+    NodeRegistry.restore(SAVED_REGISTRY)
 
 
 class TestDirectiveMode:
