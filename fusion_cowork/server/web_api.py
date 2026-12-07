@@ -717,6 +717,10 @@ class RunRegistry:
             _tags = list(getattr(execution, "failure_tags", []) or [])
             if _tags:
                 record["failure_tags"] = _tags
+            # issue #737: deterministic attribution record rolled live
+            _attr_record = getattr(execution, "attribution_record", None)
+            if _attr_record:
+                record["attribution_record"] = _attr_record
             status = execution.status.value if hasattr(execution.status, "value") else str(execution.status)
             # issue #191: a paused record is never flipped back to running by run events —
             # engine pause checkpoints / HITL boundaries do not change execution.status; status flips are driven explicitly by resume() only
@@ -1137,6 +1141,11 @@ class RunRegistry:
             if _tags:
                 record["failure_tags"] = _tags
                 record["result"]["failure_tags"] = _tags
+            # issue #737: deterministic attribution record into the terminal record
+            _attr_record = getattr(execution, "attribution_record", None)
+            if _attr_record:
+                record["attribution_record"] = _attr_record
+                record["result"]["attribution_record"] = _attr_record
             if execution.error:
                 record["error"] = execution.error
             # issue #157: write back on successful run end (failed/cancelled runs are not stored — only valid output settles)
