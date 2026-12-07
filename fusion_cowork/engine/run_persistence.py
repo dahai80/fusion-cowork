@@ -20,7 +20,9 @@ logger = logging.getLogger("fusion_cowork.run_persistence")
 #   (GET /api/runs/{id} still queryable after daemon restart; 90-day retention)
 # v5 (issue #726): +workflow_def column on run_summaries — terminal runs stay retryable
 #   (stage retry / rewind) after a daemon restart via lazy hydration from the summary row
-SCHEMA_VERSION = 5
+# v6 (stop-rule persistence): +budget column on run_states — the BudgetTracker snapshot
+#   (cap + spent) rides the run row so a resumed run keeps its original stop-rule progress
+SCHEMA_VERSION = 6
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS run_states (
@@ -111,6 +113,12 @@ class RunStateStore:
                 self._conn.execute("ALTER TABLE run_summaries ADD COLUMN workflow_def TEXT NOT NULL DEFAULT '{}'")
             except sqlite3.OperationalError:
                 pass
+        if version < 6:
+            # stop-rule persistence: v5 DB backfill of run_states budget column — idempotent ALTER
+            try:
+                self._conn.execute("ALTER TABLE run_states ADD COLUMN budget TEXT NOT NULL DEFAULT '{}'")
+            except sqlite3.OperationalError:
+                pass
         if version < SCHEMA_VERSION:
             self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._conn.commit()
@@ -130,8 +138,8 @@ class RunStateStore:
                 """
                 INSERT OR REPLACE INTO run_states
                     (run_id, workflow_id, workflow_name, status, paused_reason, workflow_def,
-                     steps, directives, memory, space_id, source, labels, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     steps, directives, memory, space_id, source, labels, budget, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -146,6 +154,7 @@ class RunStateStore:
                     str(record.get("space_id") or ""),
                     str(record.get("source") or ""),
                     json.dumps(record.get("labels") or {}, ensure_ascii=False),
+                    json.dumps(record.get("budget") or {}, ensure_ascii=False),
                     float(record.get("created_at") or time.time()),
                     time.time(),
                 ),

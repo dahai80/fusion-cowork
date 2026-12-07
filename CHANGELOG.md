@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.169
+version: 0.5.170
 updated: 2026-12-07
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.170 (stop-rule persistence — budget progress survives restarts)
+
+- feat: serialized termination conditions with run state (agent-harness survey proposal 4, AG2 pattern) — `BudgetTracker.from_dict()` rebuilds a tracker with its accumulated cap + spend from a `to_dict()` snapshot; `run_states` schema v6 adds a `budget` column, `RunRegistry._persist` snapshots the engine tracker into the run row on every persist, and `recover_persisted()` re-attaches the persisted tracker when the engine has none (injected engines win, env-funnel wiring at run-create no longer overwrites it). A run paused at 80% of its budget and resumed after a daemon restart stops at the ORIGINAL budget instead of restarting at zero. Zero behavior change when no tracker is wired or the budget column is empty (pre-v6 rows). Tests `tests/test_stop_rules_persist.py` (5 cases: tracker roundtrip incl. already-over-cap stop, store column on fresh + migrated DB, registry persist + recovery attach).
 
 ## v0.5.169 (restart-retryable runs + ExpGuard admission + terminal classification)
 
