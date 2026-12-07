@@ -441,6 +441,10 @@ class WorkflowExecution:
     # cap death without a delivery claim). None = no classification (still running / cancelled).
     terminal_class: Optional[str] = None
     terminal_reason: Optional[str] = None
+    # issue #737: deterministic attribution record computed from receipts (root cause node +
+    # downstream blast radius + per-node receipts). Always computed for FAILED runs — no env
+    # gate, no model call (distinct from the opt-in LLM-based MAST `attribution` above).
+    attribution_record: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -1585,6 +1589,15 @@ class WorkflowEngine:
             if execution.status == WorkflowStatus.FAILED and not execution.failure_tags:
                 execution.failure_tags = failure_tags_for_run(execution.steps, execution.attribution)
                 logger.info(f"[{exec_id}] failure taxonomy: {execution.failure_tags} (workflow={workflow.id})")
+            # issue #737: deterministic attribution record from receipts (root + downstream)
+            if execution.status == WorkflowStatus.FAILED and execution.attribution_record is None:
+                try:
+                    # local import — attribution_record imports workflow types (import cycle)
+                    from .attribution_record import build_attribution_record
+
+                    execution.attribution_record = build_attribution_record(workflow, execution)
+                except Exception as e:  # never let diagnostics break the run terminal path
+                    logger.warning(f"[{exec_id}] attribution record computation failed: {e}")
             # issue #465: exception bypass also clears in-wave state (the terminal cleanup block only covers the normal loop exit path)
             self._wave_running.pop(exec_id, None)
             self._interrupt_events.pop(exec_id, None)
