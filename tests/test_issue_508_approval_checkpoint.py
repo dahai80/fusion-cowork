@@ -142,7 +142,10 @@ class TestPerNodeTimeoutPolicy:
         exec_id = "run-508-timeout-deny"
         gate_params = {
             "prompt": "ok?",
-            "timeout_policy": {"timeout_s": 0.2, "on_timeout": "deny"},
+            # 0.2s made the second gate timeout fire between the poll-loop break and the
+            # assertions below on slow CI runners (macos shard flakes: runs==3) — 2s keeps
+            # one deny/revision cycle deterministic while still exercising on_timeout=deny
+            "timeout_policy": {"timeout_s": 2.0, "on_timeout": "deny"},
             "on_reject": "revise",
             "revision_node": "n1",
         }
