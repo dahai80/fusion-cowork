@@ -113,6 +113,10 @@ def build_resume_snapshot(
         if isinstance(s, dict)
         and str(s.get("status", "")).lower() in SNAPSHOT_ELIGIBLE_STATUSES
         and not s.get("user_correction")
+        # issue #726: a hydrated summary step without persisted output would replay as an
+        # empty input downstream — exclude it so the node re-executes instead
+        and not s.get("output_truncated")
+        and "output_data" in s
     ]
     keep = keep_recent()
     older: List[Dict[str, Any]] = []

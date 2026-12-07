@@ -42,10 +42,10 @@ class TestSchemaV3:
             r["name"] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         assert "run_summaries" in tables
-        # v4 (issue #399) added run_summaries.space_id; source/labels stay from v3
-        assert SCHEMA_VERSION == 4
+        # v4 (issue #399) added run_summaries.space_id; v5 (issue #726) added workflow_def
+        assert SCHEMA_VERSION == 5
         scols = {r["name"] for r in store._conn.execute("PRAGMA table_info(run_summaries)").fetchall()}
-        assert {"space_id"} <= scols
+        assert {"space_id", "workflow_def"} <= scols
         store.close()
 
     def test_v2_db_migrates_idempotent(self, tmp_path):
@@ -97,7 +97,9 @@ class TestSummaries:
         assert s["status"] == "success"
         assert [st["node_id"] for st in s["steps"]] == ["n1", "n2"]
         assert s["steps"][1]["execution_time"] == 3.0
-        assert s["steps"][0].get("input_data") is None and s["steps"][0].get("output_data") is None
+        # issue #726: input_data still dropped; output_data kept (capped) for post-restart replay
+        assert s["steps"][0].get("input_data") is None
+        assert s["steps"][0].get("output_data") is not None
         store.close()
 
     def test_summary_steps_drop_heavy_fields(self, tmp_path):
@@ -107,7 +109,8 @@ class TestSummaries:
         store = RunStateStore(tmp_path / "rs.db")
         store.save_summary(rec)
         s = store.load_summary("run_s2")
-        assert "input_data" not in s["steps"][0] and "output_data" not in s["steps"][0]
+        assert "input_data" not in s["steps"][0]
+        assert s["steps"][0]["output_data"] == {"out": 1}
         store.close()
 
     def test_load_missing_and_list(self, tmp_path):

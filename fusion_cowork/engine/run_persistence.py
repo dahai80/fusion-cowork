@@ -18,7 +18,9 @@ logger = logging.getLogger("fusion_cowork.run_persistence")
 # v2 (issue #223): +space_id column — run belongs to a workspace (Space), home page filters by directory
 # v3 (issue #388): +source/labels columns (attribution persistence) + run_summaries terminal summary table
 #   (GET /api/runs/{id} still queryable after daemon restart; 90-day retention)
-SCHEMA_VERSION = 4
+# v5 (issue #726): +workflow_def column on run_summaries — terminal runs stay retryable
+#   (stage retry / rewind) after a daemon restart via lazy hydration from the summary row
+SCHEMA_VERSION = 5
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS run_states (
@@ -103,6 +105,12 @@ class RunStateStore:
                 self._conn.execute("ALTER TABLE run_summaries ADD COLUMN space_id TEXT NOT NULL DEFAULT ''")
             except sqlite3.OperationalError:
                 pass
+        if version < 5:
+            # issue #726: v4 DB backfill of run_summaries workflow_def column — idempotent ALTER
+            try:
+                self._conn.execute("ALTER TABLE run_summaries ADD COLUMN workflow_def TEXT NOT NULL DEFAULT '{}'")
+            except sqlite3.OperationalError:
+                pass
         if version < SCHEMA_VERSION:
             self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._conn.commit()
@@ -174,20 +182,38 @@ class RunStateStore:
 
     @staticmethod
     def _summary_steps(steps: Any) -> List[Dict[str, Any]]:
-        # per-step summary: attribution/billing only needs node identity + status + duration; drops the input/output blobs
+        # per-step summary: attribution/billing needs node identity + status + duration;
+        # issue #726: output_data is now kept (capped per step) so a hydrated terminal run
+        # can replay upstream outputs on stage retry — steps whose output exceeded the cap
+        # are flagged output_truncated and re-executed instead of replayed with empty inputs
         out: List[Dict[str, Any]] = []
         for s in steps or []:
             if not isinstance(s, dict):
                 continue
-            out.append(
-                {
-                    "node_id": str(s.get("node_id", "")),
-                    "node_name": str(s.get("node_name", "")),
-                    "status": str(s.get("status", "")),
-                    "execution_time": s.get("execution_time"),
-                    "attempt": s.get("attempt"),
-                }
-            )
+            output = s.get("output_data")
+            truncated = False
+            if isinstance(output, dict) and output:
+                try:
+                    if len(json.dumps(output, ensure_ascii=False, default=str)) > 16384:
+                        output, truncated = {}, True
+                except (TypeError, ValueError):
+                    output, truncated = {}, True
+            else:
+                output = {}
+            entry: Dict[str, Any] = {
+                "node_id": str(s.get("node_id", "")),
+                "node_name": str(s.get("node_name", "")),
+                "status": str(s.get("status", "")),
+                "execution_time": s.get("execution_time"),
+                "attempt": s.get("attempt"),
+                # issue #726: keep the error text (truncated) so post-restart stage retry
+                # surfaces previous_error instead of an empty string
+                "error": str(s.get("error") or "")[:500],
+                "output_data": output if isinstance(output, dict) else {},
+            }
+            if truncated:
+                entry["output_truncated"] = True
+            out.append(entry)
         return out
 
     def save_summary(self, record: Dict[str, Any]) -> None:
@@ -201,8 +227,8 @@ class RunStateStore:
                 """
                 INSERT OR REPLACE INTO run_summaries
                     (run_id, workflow_id, workflow_name, source, labels, status, error,
-                     steps, created_at, started_at, finished_at, space_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     steps, created_at, started_at, finished_at, space_id, workflow_def)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -217,6 +243,7 @@ class RunStateStore:
                     float(record.get("started_at") or 0.0),
                     float(record.get("finished_at") or time.time()),
                     str(record.get("space_id") or ""),
+                    json.dumps(record.get("workflow_def") or {}, ensure_ascii=False),
                 ),
             )
             self._conn.commit()
@@ -235,6 +262,10 @@ class RunStateStore:
             d["steps"] = json.loads(d.get("steps") or "[]")
         except (TypeError, ValueError):
             d["steps"] = []
+        try:
+            d["workflow_def"] = json.loads(d.get("workflow_def") or "{}")
+        except (TypeError, ValueError):
+            d["workflow_def"] = {}
         return d
 
     def load_summaries(self, limit: int = 100) -> List[Dict[str, Any]]:
@@ -254,6 +285,10 @@ class RunStateStore:
                 d["steps"] = json.loads(d.get("steps") or "[]")
             except (TypeError, ValueError):
                 d["steps"] = []
+            try:
+                d["workflow_def"] = json.loads(d.get("workflow_def") or "{}")
+            except (TypeError, ValueError):
+                d["workflow_def"] = {}
             out.append(d)
         return out
 

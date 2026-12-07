@@ -41,7 +41,8 @@ class TestSchemaV4:
         store = RunStateStore(tmp_path / "rs.db")
         cols = {r["name"] for r in store._conn.execute("PRAGMA table_info(run_summaries)").fetchall()}
         assert "space_id" in cols
-        assert SCHEMA_VERSION == 4
+        # v5 (issue #726) added run_summaries.workflow_def; space_id stays from v4
+        assert SCHEMA_VERSION == 5
         store.close()
 
     def test_v3_db_migrates_idempotent(self, tmp_path):
