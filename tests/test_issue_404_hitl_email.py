@@ -111,8 +111,8 @@ class TestSend:
 
         n = HitlEmailNotifier(_cfg(), base_url="http://w.test", send_fn=fake_send)
         n("run_x", "ba_gate", {}, "pending", "")
-        time.sleep(0.5)
-        assert len(sent) == 1
+        # fire-and-forget daemon thread: poll instead of fixed sleep (coverage leg, CI load)
+        assert _wait_for(lambda: len(sent) == 1, 5.0)
         msg = sent[0][1]
         assert "run_x" in msg["Subject"]
         body = msg.get_content()
