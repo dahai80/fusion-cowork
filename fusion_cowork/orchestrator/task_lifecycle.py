@@ -44,19 +44,17 @@ _KERNEL_TO_COWORK = {
 
 
 def _derive_kernel_transitions() -> Set[Tuple[str, str]]:
-    # Dropped edges: scheduling regressions have no product counterpart — cowork
-    # models rework reopen as failed/completed -> pending (explicit extensions
-    # below). fusion-harness >= 0.47 added in_progress -> todo (kernel-side
-    # reopen); mapping it would reintroduce running -> pending, which the #533
-    # K4 Phase B ruling explicitly dropped. Upstream drift must not silently
-    # widen the product state machine — filtered here, loudly.
-    dropped = {("running", "pending")}
+    # issue #739: the derivation tracks kernel edges by design — fusion-harness
+    # >= 0.47 added in_progress -> todo (kernel-side reopen), which maps to
+    # running -> pending and is ACCEPTED derived behavior (supersedes the
+    # earlier #533 Phase B drop; cowork still models rework reopen via the
+    # failed/completed -> pending extensions below).
     out: Set[Tuple[str, str]] = set()
     for src, dst in _kernel_tr._TASK_TRANSITIONS:
         if src not in _KERNEL_TO_COWORK or dst not in _KERNEL_TO_COWORK:
             continue
         edge = (_KERNEL_TO_COWORK[src], _KERNEL_TO_COWORK[dst])
-        if edge[0] != edge[1] and edge not in dropped:
+        if edge[0] != edge[1]:
             out.add(edge)
     return out
 
