@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.170
-updated: 2026-12-07
+version: 0.5.171
+updated: 2026-12-08
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -21,6 +21,12 @@ source_of_truth:
 
 - **PR #742 (issue #737)**: deterministic failure attribution record from receipts — when a run fails, the engine computes an `attribution/v1` record purely from execution receipts (root = first failed/denied step in execution order, downstream blast radius = BFS over workflow edges, per-node receipts with status/failure_class/delivered output keys/consumed-from, `upstream_healthy`). New `WorkflowExecution.attribution_record`, computed in the terminal finally block for every FAILED run — no model call, no env gate (distinct from the opt-in LLM-based MAST `attribution`, #571); computation failure is logged and never breaks the terminal path. Exposed live + terminal on the web run record as `attribution_record`. Per the issue's non-goal: a structured record, not a topology hint line in error reports; per-position failure priors deferred. Tests `tests/test_issue_737_attribution_record.py` (6 cases).
 - **PR #744**: stop-rule persistence — budget progress survives restarts — serialized termination conditions with run state (agent-harness survey proposal 4, AG2 pattern) — `BudgetTracker.from_dict()` rebuilds a tracker with its accumulated cap + spend from a `to_dict()` snapshot; `run_states` schema v6 adds a `budget` column, `RunRegistry._persist` snapshots the engine tracker into the run row on every persist, and `recover_persisted()` re-attaches the persisted tracker when the engine has none (injected engines win, env-funnel wiring at run-create no longer overwrites it). A run paused at 80% of its budget and resumed after a daemon restart stops at the ORIGINAL budget instead of restarting at zero. Zero behavior change when no tracker is wired or the budget column is empty (pre-v6 rows). Tests `tests/test_stop_rules_persist.py` (5 cases: tracker roundtrip incl. already-over-cap stop, store column on fresh + migrated DB, registry persist + recovery attach).
+
+## v0.5.171 (work items with acceptance write-back + SIM-style root-cause summary)
+
+- **PR #745 (issue #738)**: requirement-level work items spanning multiple cowork runs — `server/work_items.py` JSON store (atomic writes), run attachment validates against this registry (Console run IDs are a different surface), acceptance write-back `POST /api/work-items/{id}/acceptance` accepts only `approved` / `release_gate` / `customer_accepted` (+evidence; evidence-only values like `pr_merged` refused 400, HTTP 200 / workflow completion / file generation never auto-accept), `build_bill` (`work-item-bill/v1`) rows per (run, node_id, attempt) in execution order with all attempts summed, rework included, failed runs retained; totals carry `amounts_are_estimates: true`, `paid` flips only on recorded acceptance. Web 「任务账单」page `#/workitems` (SW-104 prototype layout) + manifest/nav/api client. Tests `tests/test_issue_738_work_items.py` (10 cases).
+- **PR #746**: SIM-style root-cause summary from `ai_prompt_evolution` — node output gains `root_cause_summary` via capability-detected `group_by_root_cause` / `summarize_for(component, grouped=True)` (fusion-harness >= 0.47; older harness omits the key); anchor refusals write an `anchor violations: ...` observed line into memory records so root-cause grouping tags `rollback|anchor-violations`. Tests: 4 node tests (summary present / absent on old harness / refusal-kind line via erosion fixtures).
+- **PR #747**: `tests/test_issue_388_run_summaries.py` schema pin v5 -> v6 (missed by the #744 budget-column bump — left main red on every test-sqlite shard).
 
 ## v0.5.169 (restart-retryable runs + ExpGuard admission + terminal classification)
 
