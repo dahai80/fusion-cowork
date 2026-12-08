@@ -354,7 +354,12 @@ class AIPromptEvolutionNode(BaseNode):
                             "delta {:.3f} band {:.3f} p {:.4f} verdict {}".format(
                                 verdict["delta"], verdict.get("noise_band", 0.0), verdict["p"], verdict["verdict"]
                             )
-                        ],
+                        ]
+                        + (
+                            ["anchor violations: {}".format(", ".join(verdict["anchor_violations"]))]
+                            if "anchor_violations" in verdict
+                            else []
+                        ),
                         verdict="keep" if kept else "rollback",
                         eval_context={
                             "trials": trials,
@@ -375,13 +380,21 @@ class AIPromptEvolutionNode(BaseNode):
             )
 
         counts = memory.counts() if memory is not None else {}
+        data = {
+            "final_prompt": final_prompt,
+            "keeps": keeps,
+            "verdicts": verdicts,
+            "memory_counts": counts,
+        }
+        if memory is not None:
+            # SIM-style root-cause digest for downstream proposer nodes
+            # (fusion-harness >= 0.47 group_by_root_cause); capability-
+            # detected so older harness versions simply omit the key.
+            group_fn = getattr(memory, "group_by_root_cause", None)
+            if callable(group_fn):
+                data["root_cause_summary"] = memory.summarize_for(component, grouped=True)
         return NodeResult(
             status=NodeStatus.SUCCESS,
-            data={
-                "final_prompt": final_prompt,
-                "keeps": keeps,
-                "verdicts": verdicts,
-                "memory_counts": counts,
-            },
+            data=data,
             summary=f"prompt evolution: {keeps} keep(s) over {len(candidates)} candidate(s)",  # i18n: user-facing
         )
