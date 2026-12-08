@@ -43,7 +43,7 @@ class TestSchemaV4:
         assert "space_id" in cols
         # v5 (issue #726) added run_summaries.workflow_def; v6 (stop-rule persistence)
         # added run_states.budget; space_id stays from v4
-        assert SCHEMA_VERSION == 6
+        assert SCHEMA_VERSION == 7
         store.close()
 
     def test_v3_db_migrates_idempotent(self, tmp_path):

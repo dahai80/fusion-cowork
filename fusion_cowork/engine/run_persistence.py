@@ -22,7 +22,10 @@ logger = logging.getLogger("fusion_cowork.run_persistence")
 #   (stage retry / rewind) after a daemon restart via lazy hydration from the summary row
 # v6 (stop-rule persistence): +budget column on run_states — the BudgetTracker snapshot
 #   (cap + spent) rides the run row so a resumed run keeps its original stop-rule progress
-SCHEMA_VERSION = 6
+# v7 (issue #751): +attribution column on run_summaries — the deterministic attribution
+#   record (attribution/v1, issue #737) persists with the terminal summary so the failure
+#   signal survives a daemon restart and stays routable (list digest + work-item intake)
+SCHEMA_VERSION = 7
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS run_states (
@@ -53,7 +56,8 @@ CREATE TABLE IF NOT EXISTS run_summaries (
     created_at REAL NOT NULL DEFAULT 0,
     started_at REAL NOT NULL DEFAULT 0,
     finished_at REAL NOT NULL DEFAULT 0,
-    space_id TEXT NOT NULL DEFAULT ''
+    space_id TEXT NOT NULL DEFAULT '',
+    attribution TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_run_summaries_finished ON run_summaries(finished_at);
 """
@@ -117,6 +121,12 @@ class RunStateStore:
             # stop-rule persistence: v5 DB backfill of run_states budget column — idempotent ALTER
             try:
                 self._conn.execute("ALTER TABLE run_states ADD COLUMN budget TEXT NOT NULL DEFAULT '{}'")
+            except sqlite3.OperationalError:
+                pass
+        if version < 7:
+            # issue #751: v6 DB backfill of run_summaries attribution column — idempotent ALTER
+            try:
+                self._conn.execute("ALTER TABLE run_summaries ADD COLUMN attribution TEXT NOT NULL DEFAULT '{}'")
             except sqlite3.OperationalError:
                 pass
         if version < SCHEMA_VERSION:
@@ -236,8 +246,8 @@ class RunStateStore:
                 """
                 INSERT OR REPLACE INTO run_summaries
                     (run_id, workflow_id, workflow_name, source, labels, status, error,
-                     steps, created_at, started_at, finished_at, space_id, workflow_def)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     steps, created_at, started_at, finished_at, space_id, workflow_def, attribution)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -253,6 +263,7 @@ class RunStateStore:
                     float(record.get("finished_at") or time.time()),
                     str(record.get("space_id") or ""),
                     json.dumps(record.get("workflow_def") or {}, ensure_ascii=False),
+                    json.dumps(record.get("attribution_record") or {}, ensure_ascii=False),
                 ),
             )
             self._conn.commit()
@@ -275,6 +286,10 @@ class RunStateStore:
             d["workflow_def"] = json.loads(d.get("workflow_def") or "{}")
         except (TypeError, ValueError):
             d["workflow_def"] = {}
+        try:
+            d["attribution_record"] = json.loads(d.get("attribution") or "{}")
+        except (TypeError, ValueError):
+            d["attribution_record"] = {}
         return d
 
     def load_summaries(self, limit: int = 100) -> List[Dict[str, Any]]:

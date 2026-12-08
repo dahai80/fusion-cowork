@@ -52,7 +52,13 @@ class WorkItemStore:
         tmp.write_text(json.dumps(self._items, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.path)
 
-    def create(self, title: str, source: str = "", run_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    def create(
+        self,
+        title: str,
+        source: str = "",
+        run_ids: Optional[List[str]] = None,
+        evidence: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         wid = f"WI-{secrets.token_hex(4)}"
         item = {
             "work_item_id": wid,
@@ -60,6 +66,7 @@ class WorkItemStore:
             "source": source or "",
             "status": "open",
             "runs": list(run_ids or []),
+            "evidence": evidence or None,
             "acceptance": None,
             "created_at": _now(),
             "updated_at": _now(),

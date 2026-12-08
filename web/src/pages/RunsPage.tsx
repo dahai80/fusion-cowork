@@ -93,6 +93,18 @@ export function RunsPage() {
         }
     }
 
+    // issue #751: one-step triage — open a pre-filled work item from the run's attribution record
+    async function openWorkItem(row: RunListItem) {
+        try {
+            const item = await api.createWorkItemFromRun(row.run_id);
+            sdk.toast.show({ level: 'success', message: t('已创建任务账单', 'Work item created') }); // i18n: user-facing
+            window.location.hash = `#/workitems?item=${encodeURIComponent(item.work_item_id)}`;
+        } catch (e) {
+            console.error('[cowork-web] work-item intake failed', e);
+            sdk.toast.show({ level: 'error', message: t('创建任务账单失败', 'Work item creation failed') }); // i18n: user-facing
+        }
+    }
+
     if (loading && !data) return <SkeletonLines rows={5} />;
     if (error)
         return (
@@ -148,6 +160,25 @@ export function RunsPage() {
                         render: (r) => <StatusBadge status={statusKind(r.status) as StatusKind} label={r.status} />,
                     },
                     {
+                        key: 'attribution',
+                        header: t('根因', 'Root cause'), // i18n: user-facing
+                        render: (r) =>
+                            r.attribution ? (
+                                <span
+                                    className="text-xs text-text-muted"
+                                    title={r.attribution.error || undefined}
+                                >
+                                    {r.attribution.root_node_name || r.attribution.root_node_id}
+                                    {r.attribution.failure_class ? ` (${r.attribution.failure_class})` : ''}
+                                    {r.attribution.downstream_count > 0
+                                        ? ` +${r.attribution.downstream_count}`
+                                        : ''}
+                                </span>
+                            ) : (
+                                <span className="text-xs text-text-muted">—</span>
+                            ),
+                    },
+                    {
                         key: 'created_at',
                         header: t('开始时间', 'Started'), // i18n: user-facing
                         sortable: true,
@@ -183,6 +214,15 @@ export function RunsPage() {
                                         onClick={() => void cancel(r)}
                                     >
                                         {t('停止', 'Stop') /* i18n: user-facing */}
+                                    </button>
+                                ) : null}
+                                {r.status === 'failed' && r.attribution ? (
+                                    <button
+                                        type="button"
+                                        className="rounded-md border border-border px-2 py-1 text-xs text-text-primary hover:bg-bg-muted"
+                                        onClick={() => void openWorkItem(r)}
+                                    >
+                                        {t('开任务', 'Open work item') /* i18n: user-facing */}
                                     </button>
                                 ) : null}
                                 {isPipelineRun(r.workflow_name) ? (

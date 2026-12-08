@@ -570,6 +570,23 @@ def _spend_usd(total_tokens: int) -> float:
     return round(total_tokens / 1_000_000 * price, 6)
 
 
+def _attribution_digest(record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    # issue #751: compact routable form of the attribution/v1 record for the runs list —
+    # root cause + blast radius in one glance; deterministic projection of record fields
+    # only (no LLM in the routing path). None when the run has no attribution record.
+    rec = record.get("attribution_record")
+    if not isinstance(rec, dict):
+        return None
+    return {
+        "root_node_id": rec.get("root"),
+        "root_node_name": rec.get("root_name"),
+        "failure_class": rec.get("root_failure_class"),
+        "error": (rec.get("root_error") or "")[:200],
+        "downstream_count": len(rec.get("downstream_affected") or []),
+        "upstream_healthy": rec.get("upstream_healthy"),
+    }
+
+
 def _failure_attribution(run_id: str, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     # issue #558 (#132): edge-level (A caused B) handoff candidates for failed
     # runs — kernel FailureAnalyzer deterministic keyword heuristics (pinpointer
@@ -857,6 +874,9 @@ class RunRegistry:
                 "spend_usd": r.get("spend_usd"),
                 # issue #720: terminal class rides with the list (aggregation input, default None for old data)
                 "terminal_class": r.get("terminal_class"),
+                # issue #751: compact attribution digest rides with the list — the failure signal
+                # reaches the review surface without opening each run; None when no record
+                "attribution": _attribution_digest(r),
             }
             for r in items
         ]
@@ -926,7 +946,7 @@ class RunRegistry:
             return None
         if row is None:
             return None
-        return {
+        out: Dict[str, Any] = {
             "run_id": row.get("run_id", run_id),
             "workflow_id": row.get("workflow_id", ""),
             "workflow_name": row.get("workflow_name", ""),
@@ -946,6 +966,12 @@ class RunRegistry:
             "labels": row.get("labels") or {},
             "summary_row": True,
         }
+        # issue #751: the attribution record persists with the summary (schema v7) —
+        # the post-restart detail fallback stays routable; absent on old rows
+        _attr_record = row.get("attribution_record") or None
+        if _attr_record:
+            out["attribution_record"] = _attr_record
+        return out
 
     def start(
         self,
@@ -1534,6 +1560,11 @@ class RunRegistry:
             "failure_tags": [],
             "recovered": True,
         }
+        # issue #751: the attribution record persists with the summary (schema v7) —
+        # a post-restart run detail stays routable; absent on old rows (None)
+        _attr_record = row.get("attribution_record") or None
+        if _attr_record:
+            record["attribution_record"] = _attr_record
         self._runs[run_id] = record
         self._last_event[run_id] = time.time()
         logger.info(f"[{run_id}] hydrated terminal run from summary row (post-restart retry support, issue #726)")
@@ -7331,6 +7362,58 @@ def create_web_app(
             )
         run_ids = [str(r).strip() for r in (body.get("run_ids") or []) if str(r).strip()]
         item = work_item_store.create(title, source=str(body.get("source") or ""), run_ids=run_ids)
+        return item
+
+    @app.post("/api/work-items/from-run", status_code=201)
+    async def work_items_from_run(request: Request):
+        # issue #751: one-step triage intake — a failed run with an attribution record
+        # opens a pre-filled work item on the root node, keeping triage in the existing
+        # work-item flow. Deterministic: routing fields derive from the attribution
+        # record only (no LLM in the routing path); node_id override must be inside
+        # the computed blast radius (root or downstream_affected).
+        body = await request.json()
+        run_id = str(body.get("run_id") or "").strip()
+        if not run_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "run_id 必填"},  # i18n: user-facing
+            )
+        record = _work_item_run_record(run_id)
+        if record is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "run_not_found", "message": f"运行不存在: {run_id}"},
+            )
+        attr = record.get("attribution_record")
+        if not isinstance(attr, dict) or not attr.get("root"):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "no_attribution",
+                    "message": f"运行无归因记录 (attribution/v1): {run_id}",  # i18n: user-facing
+                },
+            )
+        root_node = str(attr.get("root") or "")
+        override = str(body.get("node_id") or "").strip()
+        if override:
+            blast = {root_node} | set(attr.get("downstream_affected") or [])
+            if override not in blast:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "node_not_in_blast_radius", "message": f"节点不在爆炸半径内: {override}"},
+                )
+            root_node = override
+        root_name = str(attr.get("root_name") or root_node)
+        failure_class = str(attr.get("root_failure_class") or "failure")
+        title = f"Fix {root_name} ({failure_class}) — run {run_id}"
+        evidence = {
+            "from_attribution": attr,
+            "terminal_class": record.get("terminal_class"),
+            "error": record.get("error"),
+            "target_node": root_node,
+        }
+        item = work_item_store.create(title, source="attribution", run_ids=[run_id], evidence=evidence)
+        logger.info(f"[work-items] from-run {run_id}: opened {item['work_item_id']} on {root_node}")
         return item
 
     @app.get("/api/work-items/{work_item_id}")
