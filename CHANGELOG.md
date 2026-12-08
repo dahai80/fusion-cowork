@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.171
+version: 0.5.172
 updated: 2026-12-08
 owner: "@dahai"
 source_of_truth:
@@ -21,6 +21,10 @@ source_of_truth:
 
 - **PR #742 (issue #737)**: deterministic failure attribution record from receipts — when a run fails, the engine computes an `attribution/v1` record purely from execution receipts (root = first failed/denied step in execution order, downstream blast radius = BFS over workflow edges, per-node receipts with status/failure_class/delivered output keys/consumed-from, `upstream_healthy`). New `WorkflowExecution.attribution_record`, computed in the terminal finally block for every FAILED run — no model call, no env gate (distinct from the opt-in LLM-based MAST `attribution`, #571); computation failure is logged and never breaks the terminal path. Exposed live + terminal on the web run record as `attribution_record`. Per the issue's non-goal: a structured record, not a topology hint line in error reports; per-position failure priors deferred. Tests `tests/test_issue_737_attribution_record.py` (6 cases).
 - **PR #744**: stop-rule persistence — budget progress survives restarts — serialized termination conditions with run state (agent-harness survey proposal 4, AG2 pattern) — `BudgetTracker.from_dict()` rebuilds a tracker with its accumulated cap + spend from a `to_dict()` snapshot; `run_states` schema v6 adds a `budget` column, `RunRegistry._persist` snapshots the engine tracker into the run row on every persist, and `recover_persisted()` re-attaches the persisted tracker when the engine has none (injected engines win, env-funnel wiring at run-create no longer overwrites it). A run paused at 80% of its budget and resumed after a daemon restart stops at the ORIGINAL budget instead of restarting at zero. Zero behavior change when no tracker is wired or the budget column is empty (pre-v6 rows). Tests `tests/test_stop_rules_persist.py` (5 cases: tracker roundtrip incl. already-over-cap stop, store column on fresh + migrated DB, registry persist + recovery attach).
+
+## v0.5.172 (flywheel trace emission at run terminal)
+
+- **PR #749**: kernel `TraceEmitter` wired into `WorkflowEngine.execute` — one flywheel trace record per terminal run, written to `~/.fusion/flywheel/cowork` (JSONL, write-time taint routing traces/ vs quarantine/; quarantine when denied > 0). Provenance v1 is deny-count only (`NodeStatus.DENIED` steps; cowork has no per-node taint source yet). Env-gated `FUSION_FLYWHEEL_TRACE` (default on, `0/off/false` disables) + `FUSION_FLYWHEEL_DIR` override. Emit is best-effort: `ImportError` (kernel unavailable) logs debug and skips, any other failure logs a warning — never breaks the run terminal path. Traces consumed by `ft flywheel ingest` (fusion-trainer#167). Tests `tests/test_flywheel_trace.py` (4 cases: clean / deny-quarantine / opt-out / error-survival).
 
 ## v0.5.171 (work items with acceptance write-back + SIM-style root-cause summary)
 
