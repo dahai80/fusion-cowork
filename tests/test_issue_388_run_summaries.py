@@ -42,8 +42,9 @@ class TestSchemaV3:
             r["name"] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         assert "run_summaries" in tables
-        # v4 (issue #399) added run_summaries.space_id; v5 (issue #726) added workflow_def
-        assert SCHEMA_VERSION == 5
+        # v4 (issue #399) added run_summaries.space_id; v5 (issue #726) added workflow_def;
+        # v6 (#744) added the run_states.budget column
+        assert SCHEMA_VERSION == 6
         scols = {r["name"] for r in store._conn.execute("PRAGMA table_info(run_summaries)").fetchall()}
         assert {"space_id", "workflow_def"} <= scols
         store.close()
