@@ -22,7 +22,7 @@ class _Slow594(BaseNode):
     default_label = "Slow"
 
     async def execute(self, inputs: dict) -> NodeResult:
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(1.5)
         return NodeResult(status=NodeStatus.SUCCESS, data={"ok": True})
 
 
@@ -132,7 +132,7 @@ class TestAdmissionAPI:
             headers=auth,
         ).json()["id"]
 
-    def _wait_terminal(self, client, auth, run_id, timeout_s=10.0):
+    def _wait_terminal(self, client, auth, run_id, timeout_s=30.0):
         deadline = time.time() + timeout_s
         detail = {}
         while time.time() < deadline:
