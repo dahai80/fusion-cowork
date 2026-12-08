@@ -741,7 +741,11 @@ class RunRegistry:
             status = execution.status.value if hasattr(execution.status, "value") else str(execution.status)
             # issue #191: a paused record is never flipped back to running by run events —
             # engine pause checkpoints / HITL boundaries do not change execution.status; status flips are driven explicitly by resume() only
-            if record.get("status") != "paused":
+            # issue #751: terminal statuses are NOT written live — the engine flips execution.status
+            # before it finishes (attribution_record is built at the end of engine.execute), so a
+            # live terminal write exposes a half-assembled record to pollers. The terminal handler
+            # writes status as its last field mutation once attribution_record is attached.
+            if record.get("status") != "paused" and status not in ("success", "failed", "completed_with_denials"):
                 record["status"] = status
         # issue #579: at-least-once node completion notification — node_end events enter the persistent outbox
         # (event_type is a str-mixin enum; compare directly with the string, no str())
