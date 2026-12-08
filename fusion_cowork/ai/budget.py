@@ -121,6 +121,23 @@ class BudgetTracker:
             "enforce": self._enforce,
         }
 
+    @classmethod
+    def from_dict(cls, data: Dict) -> BudgetTracker:
+        # Stop-rule persistence (run-control contract): rebuild a tracker with
+        # its accumulated progress from a to_dict() snapshot — a resumed run
+        # keeps the original cap and spent amount instead of restarting at 0.
+        tracker = cls(
+            max_budget_usd=float(data.get("max_budget_usd") or 0.0),
+            enforce=bool(data.get("enforce", False)),
+        )
+        r = tracker._record
+        r.prompt_tokens = int(data.get("prompt_tokens") or 0)
+        r.completion_tokens = int(data.get("completion_tokens") or 0)
+        r.total_tokens = int(data.get("total_tokens") or 0)
+        r.cost_usd = float(data.get("cost_usd") or 0.0)
+        r.calls = int(data.get("calls") or 0)
+        return tracker
+
 
 _default_tracker: Optional[BudgetTracker] = None
 
