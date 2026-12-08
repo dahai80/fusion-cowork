@@ -741,7 +741,11 @@ class RunRegistry:
             status = execution.status.value if hasattr(execution.status, "value") else str(execution.status)
             # issue #191: a paused record is never flipped back to running by run events —
             # engine pause checkpoints / HITL boundaries do not change execution.status; status flips are driven explicitly by resume() only
-            if record.get("status") != "paused":
+            # issue #751: terminal statuses are NOT written live — the engine flips execution.status
+            # before it finishes (attribution_record is built at the end of engine.execute), so a
+            # live terminal write exposes a half-assembled record to pollers. The terminal handler
+            # writes status as its last field mutation once attribution_record is attached.
+            if record.get("status") != "paused" and status not in ("success", "failed", "completed_with_denials"):
                 record["status"] = status
         # issue #579: at-least-once node completion notification — node_end events enter the persistent outbox
         # (event_type is a str-mixin enum; compare directly with the string, no str())
@@ -1147,7 +1151,9 @@ class RunRegistry:
             _est = _spend_usd(record["tokens"]["total_tokens"])
             record["spend_usd"] = round(_real + _est, 6) if _real else _est
             status = execution.status.value if hasattr(execution.status, "value") else str(execution.status)
-            record["status"] = status
+            # issue #751: the status write is the LAST field mutation — a poller that sees a
+            # terminal status must also see every terminal field (attribution record included),
+            # otherwise the failure signal is observable-but-unroutable for the polling window
             record["result"] = {
                 "summary": execution.result_summary,
             }
@@ -1182,6 +1188,9 @@ class RunRegistry:
                 record["result"]["attribution_record"] = _attr_record
             if execution.error:
                 record["error"] = execution.error
+            # issue #751: status flips last — terminal readers never observe a
+            # half-assembled record (see the comment at the result assignment above)
+            record["status"] = status
             # issue #157: write back on successful run end (failed/cancelled runs are not stored — only valid output settles)
             if bridge is not None and status == "success":
                 from ..memory_bridge import MemoryBridge

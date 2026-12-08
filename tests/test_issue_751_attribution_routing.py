@@ -69,8 +69,15 @@ WF_OK_DEF = {
 def client(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
+    from fusion_cowork.engine.node import NodeRegistry
     from fusion_cowork.server import web_api
 
+    # order-independence: other test files clear the registry without restore —
+    # re-register the test nodes defensively (same pattern as test_issue_594)
+    if NodeRegistry.get("fail_751") is None:
+        NodeRegistry.register(Fail751Node)
+    if NodeRegistry.get("echo_751") is None:
+        NodeRegistry.register(Echo751Node)
     monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", STATIC_KEY)
     web_api._WEB_DIR = tmp_path / "web"
     app = web_api.create_web_app(
