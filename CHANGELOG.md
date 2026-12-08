@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.172
+version: 0.5.173
 updated: 2026-12-08
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.173 (attribution record routing — persist, digest, one-step work-item intake)
+
+- **PR #752 (issue #751)**: the attribution/v1 record (issue #737) is now consumed, not just recorded — (1) persistence: `run_summaries` schema v7 gains an `attribution` column, the record is saved with the terminal summary (survives daemon restart, idempotent v6 migration) and rehydrated into run detail + the post-restart fallback; (2) the runs list carries a compact routable digest per row (`root_node_id`, `root_node_name`, `failure_class`, 200-char error, `downstream_count`, `upstream_healthy`) — a deterministic projection of record fields, no LLM in the routing path; (3) one-step intake: `POST /api/work-items/from-run` opens a pre-filled work item (source `attribution`, evidence carries the full record + terminal class), `node_id` override must stay inside the blast radius (`node_not_in_blast_radius`), missing run → 404, no attribution → 400; (4) web: RunsPage root-cause column (root node, failure class, +N downstream, error tooltip) + "Open work item" action on failed attributed runs, WorkItemsPage `?item=` deep link. Two defects fixed en route: the live event rollup no longer writes terminal status (the terminal handler flips status as its last field mutation after the attribution record is attached — pollers never observe a terminal status without the record), and #751 test nodes re-register defensively in the fixture (registry-wipe order-independence, #594 pattern). Tests `tests/test_issue_751_attribution_routing.py` (10 cases).
 
 ## v0.5.170 (deterministic failure attribution record)
 
