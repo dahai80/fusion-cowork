@@ -988,6 +988,8 @@ class WorkflowEngine:
         # issue #545: DAG run/node telemetry (flywheel Loop D) — None = off at zero cost;
         # inject OpsTelemetry (create_web_app wires it per FUSION_OPS_DSN)
         self._ops_telemetry = ops_telemetry
+        # flywheel step-1: lazily built kernel TraceEmitter (None = not yet imported)
+        self._trace_emitter = None
         # exp/dynamic-orchestration: LLM-informed one-shot node repair (docs/pr-repair-step.md)
         # None = lazily built FusionMLXClient, only touched when a node sets on_error_repair=True; tests may inject a stub
         self._repair_client = repair_client
@@ -1174,6 +1176,55 @@ class WorkflowEngine:
         decision = _extract_repair_json(content)
         logger.info(f"[{exec_id}] llm_repair: node={node.name} action={decision['action']}")
         return decision
+
+    def _emit_flywheel_trace(self, exec_id: str, workflow: Workflow, execution) -> None:
+        # flywheel step-1 wiring: emit one run trace record per terminal run through
+        # the kernel TraceEmitter (JSONL, write-time taint routing). Env-gated:
+        # FUSION_FLYWHEEL_TRACE=0/off disables; FUSION_FLYWHEEL_DIR overrides the
+        # root (default ~/.fusion/flywheel/cowork). Never raises. v1 provenance is
+        # deny-count only (cowork has no per-node taint source yet) — fail-closed
+        # quarantine happens kernel-side when denied > 0.
+        if os.environ.get("FUSION_FLYWHEEL_TRACE", "1").strip().lower() in ("0", "off", "false"):
+            return
+        try:
+            from fusion_harness import TraceEmitter
+
+            if self._trace_emitter is None:
+                root = os.environ.get("FUSION_FLYWHEEL_DIR", "~/.fusion/flywheel/cowork")
+                self._trace_emitter = TraceEmitter(root_dir=root)
+            denied = sum(1 for s in execution.steps if s.status == NodeStatus.DENIED)
+            node_names = sorted({s.node_name for s in execution.steps})
+            tokens: Dict[str, int] = {}
+            for s in execution.steps:
+                for k, v in (s.tokens or {}).items():
+                    try:
+                        tokens[k] = tokens.get(k, 0) + int(v)
+                    except (TypeError, ValueError):
+                        continue
+            errors = [s.error for s in execution.steps if s.error][:10]
+            self._trace_emitter.emit(
+                {
+                    "run_id": exec_id,
+                    "workflow_id": workflow.id,
+                    "workflow_name": workflow.name,
+                    "status": execution.status.value,
+                    "terminal_class": getattr(execution, "terminal_class", ""),
+                    "duration_ms": int(execution.total_time * 1000),
+                    "step_count": len(execution.steps),
+                    "node_names": node_names,
+                    "token_usage": tokens,
+                    "errors": errors,
+                    "provenance": {
+                        "has_tainted_input": False,
+                        "permission_denied_count": denied,
+                    },
+                }
+            )
+            logger.info(f"[{exec_id}] flywheel trace emitted (denied={denied})")
+        except ImportError:
+            logger.debug("flywheel trace skipped: fusion_harness TraceEmitter unavailable")
+        except Exception as e:
+            logger.warning(f"[{exec_id}] flywheel trace emit failed: {e}")
 
     async def execute(
         self,
@@ -1668,6 +1719,9 @@ class WorkflowEngine:
                     int(execution.total_time * 1000),
                     workflow_hash=_wf_hash,
                 )
+
+            # flywheel step-1: run trace emission (env-gated, never raises)
+            self._emit_flywheel_trace(exec_id, workflow, execution)
 
             # build the summary
             success_count = sum(1 for s in execution.steps if s.status == NodeStatus.SUCCESS)
