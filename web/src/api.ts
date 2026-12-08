@@ -71,6 +71,8 @@ export interface RunListItem {
     labels?: Record<string, string> | null;
     // issue #223: owning workspace ("" = no bound directory)
     space_id?: string;
+    // issue #751: compact attribution digest (failed runs with an attribution/v1 record)
+    attribution?: AttributionDigest | null;
 }
 
 // issue #223: home directory-selection aggregation — Space cards + member/task counts + recent activity
@@ -312,9 +314,20 @@ export interface WorkItem {
     source: string;
     status: string;
     runs: string[];
+    evidence: Record<string, unknown> | null;
     acceptance: WorkItemAcceptance | null;
     created_at: number;
     updated_at: number;
+}
+
+// issue #751: compact routable attribution digest on runs-list rows (None = no record)
+export interface AttributionDigest {
+    root_node_id: string | null;
+    root_node_name: string | null;
+    failure_class: string | null;
+    error: string;
+    downstream_count: number;
+    upstream_healthy: boolean | null;
 }
 
 export interface WorkItemBillRow {
@@ -1024,6 +1037,8 @@ export const api = {
         ),
     createWorkItem: (title: string, source = '', runIds: string[] = []) =>
         post<WorkItem>('/api/work-items', { title, source, run_ids: runIds }),
+    createWorkItemFromRun: (runId: string, nodeId = '') =>
+        post<WorkItem>('/api/work-items/from-run', { run_id: runId, node_id: nodeId }),
     attachWorkItemRun: (id: string, runId: string) =>
         post<WorkItem>(`/api/work-items/${encodeURIComponent(id)}/runs`, { run_id: runId }),
     recordWorkItemAcceptance: (id: string, outcome: string, evidence = '', acceptedBy = '') =>

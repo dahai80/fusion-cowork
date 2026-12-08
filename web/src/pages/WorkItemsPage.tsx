@@ -82,7 +82,9 @@ function BillTable({ bill, t }: { bill: WorkItemBill; t: (zh: string, en: string
 export function WorkItemsPage() {
     const t = useT();
     const list = useAutoRetry(() => api.workItems(), []);
-    const [selected, setSelected] = useState<string>('');
+    // issue #751: deep link from the runs list (?item=WI-...) pre-selects the triage target
+    const initialItem = new URLSearchParams(window.location.hash.split('?')[1] || '').get('item') || '';
+    const [selected, setSelected] = useState<string>(initialItem);
     const detail = useAutoRetry(() => (selected ? api.workItem(selected) : Promise.resolve(null)), [selected]);
     const [newTitle, setNewTitle] = useState('');
     const [newRuns, setNewRuns] = useState('');
