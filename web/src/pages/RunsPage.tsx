@@ -164,15 +164,10 @@ export function RunsPage() {
                         header: t('根因', 'Root cause'), // i18n: user-facing
                         render: (r) =>
                             r.attribution ? (
-                                <span
-                                    className="text-xs text-text-muted"
-                                    title={r.attribution.error || undefined}
-                                >
+                                <span className="text-xs text-text-muted" title={r.attribution.error || undefined}>
                                     {r.attribution.root_node_name || r.attribution.root_node_id}
                                     {r.attribution.failure_class ? ` (${r.attribution.failure_class})` : ''}
-                                    {r.attribution.downstream_count > 0
-                                        ? ` +${r.attribution.downstream_count}`
-                                        : ''}
+                                    {r.attribution.downstream_count > 0 ? ` +${r.attribution.downstream_count}` : ''}
                                 </span>
                             ) : (
                                 <span className="text-xs text-text-muted">—</span>

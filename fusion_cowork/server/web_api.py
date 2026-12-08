@@ -1147,7 +1147,9 @@ class RunRegistry:
             _est = _spend_usd(record["tokens"]["total_tokens"])
             record["spend_usd"] = round(_real + _est, 6) if _real else _est
             status = execution.status.value if hasattr(execution.status, "value") else str(execution.status)
-            record["status"] = status
+            # issue #751: the status write is the LAST field mutation — a poller that sees a
+            # terminal status must also see every terminal field (attribution record included),
+            # otherwise the failure signal is observable-but-unroutable for the polling window
             record["result"] = {
                 "summary": execution.result_summary,
             }
@@ -1182,6 +1184,9 @@ class RunRegistry:
                 record["result"]["attribution_record"] = _attr_record
             if execution.error:
                 record["error"] = execution.error
+            # issue #751: status flips last — terminal readers never observe a
+            # half-assembled record (see the comment at the result assignment above)
+            record["status"] = status
             # issue #157: write back on successful run end (failed/cancelled runs are not stored — only valid output settles)
             if bridge is not None and status == "success":
                 from ..memory_bridge import MemoryBridge
