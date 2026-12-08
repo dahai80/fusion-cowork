@@ -29,7 +29,7 @@ def _stub_execution(status_value="success", denied=0):
             error=None,
         ),
         SimpleNamespace(
-            node_name="fetch_url",
+            node_name="filter_rows",
             status=NodeStatus.DENIED if denied else NodeStatus.SUCCESS,
             tokens=None,
             error="denied by permission" if denied else None,
@@ -56,7 +56,7 @@ def test_emit_clean_trace(tmp_path):
     assert rec["run_id"] == "exec_1"
     assert rec["workflow_name"] == "demo"
     assert rec["status"] == "success"
-    assert rec["node_names"] == ["fetch_url", "shell_exec"]
+    assert rec["node_names"] == ["filter_rows", "shell_exec"]
     assert rec["token_usage"]["prompt_tokens"] == 10
     assert rec["provenance"]["permission_denied_count"] == 0
     assert rec["provenance"]["has_tainted_input"] is False
@@ -85,3 +85,43 @@ def test_emit_survives_emitter_error(tmp_path, monkeypatch):
     (tmp_path / "bad").write_text("not-a-dir-blocker")
     eng._emit_flywheel_trace("exec_4", _stub_workflow(), _stub_execution())
     eng._trace_emitter = None
+
+
+def test_emit_v2_messages_trainable(tmp_path):
+    ex = _stub_execution()
+    ex.result_summary = "Workflow 'demo' execution finished: 2/2 nodes succeeded"
+    eng = WorkflowEngine()
+    eng._emit_flywheel_trace("exec_v2a", _stub_workflow(), ex, {"task": "organize downloads"})
+    records = _read_records(tmp_path, "traces")
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["messages"][0] == {"role": "user", "content": "organize downloads"}
+    assert "2/2 nodes succeeded" in rec["messages"][1]["content"]
+    assert rec["provenance"]["has_tainted_input"] is False
+
+
+def test_emit_v2_taint_node_quarantines(tmp_path):
+    ex = _stub_execution()
+    ex.result_summary = "done"
+    ex.steps.append(
+        SimpleNamespace(
+            node_name="fetch_url",
+            status=NodeStatus.SUCCESS,
+            tokens=None,
+            error=None,
+        )
+    )
+    eng = WorkflowEngine()
+    eng._emit_flywheel_trace("exec_v2b", _stub_workflow(), ex, {"task": "go"})
+    records = _read_records(tmp_path, "quarantine")
+    assert len(records) == 1
+    assert records[0]["provenance"]["has_tainted_input"] is True
+    assert not _read_records(tmp_path, "traces")
+
+
+def test_emit_v2_no_summary_keeps_metadata_only(tmp_path):
+    eng = WorkflowEngine()
+    eng._emit_flywheel_trace("exec_v2c", _stub_workflow(), _stub_execution(), {"task": "x"})
+    records = _read_records(tmp_path, "traces")
+    assert len(records) == 1
+    assert records[0]["messages"] == []

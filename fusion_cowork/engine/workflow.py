@@ -1177,17 +1177,26 @@ class WorkflowEngine:
         logger.info(f"[{exec_id}] llm_repair: node={node.name} action={decision['action']}")
         return decision
 
-    def _emit_flywheel_trace(self, exec_id: str, workflow: Workflow, execution) -> None:
+    def _emit_flywheel_trace(
+        self,
+        exec_id: str,
+        workflow: Workflow,
+        execution,
+        initial_input: Optional[Dict[str, Any]] = None,
+    ) -> None:
         # flywheel step-1 wiring: emit one run trace record per terminal run through
         # the kernel TraceEmitter (JSONL, write-time taint routing). Env-gated:
         # FUSION_FLYWHEEL_TRACE=0/off disables; FUSION_FLYWHEEL_DIR overrides the
-        # root (default ~/.fusion/flywheel/cowork). Never raises. v1 provenance is
-        # deny-count only (cowork has no per-node taint source yet) — fail-closed
-        # quarantine happens kernel-side when denied > 0.
+        # root (default ~/.fusion/flywheel/cowork). Never raises. v2 carries a
+        # minimal messages side (user task -> run result summary) so cowork runs
+        # become SFT-able via flywheel ingest; provenance taint = any egress node
+        # (fetch_url/web_search per kernel EXFIL_CAPABLE) + deny count — fail-closed
+        # quarantine happens kernel-side when either flag trips.
         if os.environ.get("FUSION_FLYWHEEL_TRACE", "1").strip().lower() in ("0", "off", "false"):
             return
         try:
             from fusion_harness import TraceEmitter
+            from fusion_harness.provenance import EXFIL_CAPABLE
 
             if self._trace_emitter is None:
                 root = os.environ.get("FUSION_FLYWHEEL_DIR", "~/.fusion/flywheel/cowork")
@@ -1202,6 +1211,24 @@ class WorkflowEngine:
                     except (TypeError, ValueError):
                         continue
             errors = [s.error for s in execution.steps if s.error][:10]
+            messages: List[Dict[str, str]] = []
+            summary = str(getattr(execution, "result_summary", "") or "").strip()
+            if summary:
+                task_text = ""
+                if isinstance(initial_input, dict):
+                    task_text = str(
+                        initial_input.get("task")
+                        or initial_input.get("prompt")
+                        or initial_input.get("input")
+                        or workflow.description
+                        or workflow.name
+                    ).strip()
+                else:
+                    task_text = str(workflow.description or workflow.name).strip()
+                messages = [
+                    {"role": "user", "content": task_text or workflow.name},
+                    {"role": "assistant", "content": summary},
+                ]
             self._trace_emitter.emit(
                 {
                     "run_id": exec_id,
@@ -1212,15 +1239,16 @@ class WorkflowEngine:
                     "duration_ms": int(execution.total_time * 1000),
                     "step_count": len(execution.steps),
                     "node_names": node_names,
+                    "messages": messages,
                     "token_usage": tokens,
                     "errors": errors,
                     "provenance": {
-                        "has_tainted_input": False,
+                        "has_tainted_input": bool(set(node_names) & set(EXFIL_CAPABLE)),
                         "permission_denied_count": denied,
                     },
                 }
             )
-            logger.info(f"[{exec_id}] flywheel trace emitted (denied={denied})")
+            logger.info(f"[{exec_id}] flywheel trace emitted (denied={denied} messages={len(messages)})")
         except ImportError:
             logger.debug("flywheel trace skipped: fusion_harness TraceEmitter unavailable")
         except Exception as e:
@@ -1720,9 +1748,6 @@ class WorkflowEngine:
                     workflow_hash=_wf_hash,
                 )
 
-            # flywheel step-1: run trace emission (env-gated, never raises)
-            self._emit_flywheel_trace(exec_id, workflow, execution)
-
             # build the summary
             success_count = sum(1 for s in execution.steps if s.status == NodeStatus.SUCCESS)
             total_count = len(execution.steps)
@@ -1733,6 +1758,10 @@ class WorkflowEngine:
                 f"took {execution.total_time:.2f}s, "
                 f"concurrency={execution.concurrency} executors={executor_text or 'simple:0'}"
             )
+
+            # flywheel step-1: run trace emission (env-gated, never raises) —
+            # after the summary build so the v2 messages side carries it
+            self._emit_flywheel_trace(exec_id, workflow, execution, initial_input)
 
             del self._cancel_flags[exec_id]
             self._pause_events.pop(exec_id, None)
