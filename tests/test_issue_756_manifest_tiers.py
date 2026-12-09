@@ -35,12 +35,25 @@ def test_every_page_has_tier():
 def test_primary_pages_have_landmark_settings_do_not():
     primary = [p for p in _pages() if p["tier"] == "primary"]
     settings = [p for p in _pages() if p["tier"] == "settings"]
-    assert len(primary) == 17
-    assert len(settings) == 6
+    # issue #757: /capabilities promoted settings → primary under the Spaces landmark
+    assert len(primary) == 18
+    assert len(settings) == 5
     for p in primary:
         assert p.get("landmark"), p["route"]
     for p in settings:
         assert "landmark" not in p, p["route"]
+
+
+def test_capabilities_is_spaces_tab():
+    # issue #757: naming merge — Capabilities is the canonical name and surfaces as a Spaces landmark tab
+    pages = _pages()
+    caps = next(p for p in pages if p["route"] == "/capabilities")
+    assert caps["tier"] == "primary"
+    assert caps["landmark"] == "Spaces"
+    assert caps["title_en"] == "Capabilities"
+    spaces_pages = [p["route"] for p in pages if p.get("landmark") == "Spaces"]
+    assert spaces_pages[0] == "/spaces"  # default route unchanged
+    assert spaces_pages == ["/spaces", "/team", "/capabilities"]
 
 
 def test_landmark_defaults_follow_manifest_order():
