@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.173
+version: 0.5.174
 updated: 2026-12-08
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.174 (flywheel trace v2 — messages side + egress-node taint)
+
+- **PR #754**: cowork run traces become SFT-able via `ft flywheel ingest` — the flywheel trace record gains a minimal `messages` side (user task from `initial_input` task/prompt/input → workflow description fallback, assistant = run `result_summary`), and the emit call moved after the summary build (live-path bug: summary was empty at emit time); records without a summary stay metadata-only (stats-visible, not trainable). Provenance taint v2: run node names intersected with kernel `EXFIL_CAPABLE` (fetch_url/web_search) — egress-bearing runs quarantine out of the training stream, fail-closed, in addition to the deny-count signal. Env gates unchanged (`FUSION_FLYWHEEL_TRACE` default on, `FUSION_FLYWHEEL_DIR` override); emit still never breaks the run terminal path. Tests `tests/test_flywheel_trace.py` (7 cases, 3 new: trainable messages, taint-node quarantine, no-summary metadata-only).
 
 ## v0.5.173 (attribution record routing — persist, digest, one-step work-item intake)
 
