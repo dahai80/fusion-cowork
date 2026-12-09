@@ -4375,32 +4375,17 @@ def create_web_app(
             }.get(e.code, 500)
             raise HTTPException(status_code=status, detail={"code": e.code, "message": e.message}) from e
 
-    # ── issue #148: chat-first delegate — one sentence straight to a deliverable, no forced canvas entry ──
-    # Deterministic heuristic (Rule: decisions go through code, not the model): a plan with ≤2 nodes and no
-    # high-risk nodes → mode=auto executes directly and returns run_id (frontend streams progress/deliverables);
-    # otherwise mode=plan returns the internal execution plan (still saved as a workflow) for one-click approval;
-    # DAG editing always remains optional (workflow_id can enter the canvas).
-    @app.post("/api/ai/chat-delegate")
-    async def ai_chat_delegate(body: Dict[str, Any]):
-        prompt = str(body.get("prompt") or "").strip()
-        if not prompt:
-            raise HTTPException(
-                status_code=400,
-                detail={"code": "bad_request", "message": "prompt 必填"},  # # i18n: user-facing
-            )  # i18n: user-facing
-        context = body.get("context") if isinstance(body.get("context"), dict) else None
-        model = str(body.get("model") or "").strip()
-        memory = body.get("memory", True)
+    async def _nl_generate_cowork(prompt: str, context: Any, model: str) -> Dict[str, Any]:
+        # issue #757: shared NL → workflow generation for chat-delegate / ask-delegate
         generator = nl_generator
         if model:
             from ..ai.nl_parser import NLWorkflowGenerator
 
             generator = NLWorkflowGenerator(getattr(nl_generator, "mlx", None), model=model)
-        logger.info(f"web API chat-delegate: {prompt[:80]} model={model or '(auto)'}")
         try:
             workflow = await generator.generate(prompt, context)
         except Exception as e:
-            logger.error(f"web API chat-delegate generation failed: {e}")
+            logger.error(f"web API NL generation failed: {e}")
             raise HTTPException(
                 status_code=502,
                 detail={"code": "upstream_error", "message": f"生成失败: {e}"},  # # i18n: user-facing
@@ -4409,8 +4394,11 @@ def create_web_app(
             raise HTTPException(
                 status_code=502,
                 detail={"code": "upstream_error", "message": "生成结果缺少 nodes"},  # # i18n: user-facing
-            )  # i18n: user-facing
+            )
+        return workflow
 
+    async def _cowork_plan_or_run(workflow: Dict[str, Any], prompt: str, memory: bool) -> Dict[str, Any]:
+        # issue #757: shared plan-build + deterministic auto/plan triage (issue #148 heuristic)
         from ..engine.node import NodeRegistry
         from ..engine.permission import HIGH_RISK_NODES
 
@@ -4465,6 +4453,100 @@ def create_web_app(
             f"chat-delegate plan awaiting approval: workflow={workflow_id} ({len(nodes)} nodes, high-risk={any(n in HIGH_RISK_NODES for n in node_names)})"
         )
         return {"mode": "plan", "workflow_id": workflow_id, "plan": plan}
+
+    # ── issue #148: chat-first delegate — one sentence straight to a deliverable, no forced canvas entry ──
+    # Deterministic heuristic (Rule: decisions go through code, not the model): a plan with ≤2 nodes and no
+    # high-risk nodes → mode=auto executes directly and returns run_id (frontend streams progress/deliverables);
+    # otherwise mode=plan returns the internal execution plan (still saved as a workflow) for one-click approval;
+    # DAG editing always remains optional (workflow_id can enter the canvas).
+    @app.post("/api/ai/chat-delegate")
+    async def ai_chat_delegate(body: Dict[str, Any]):
+        prompt = str(body.get("prompt") or "").strip()
+        if not prompt:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "prompt 必填"},  # # i18n: user-facing
+            )  # i18n: user-facing
+        context = body.get("context") if isinstance(body.get("context"), dict) else None
+        model = str(body.get("model") or "").strip()
+        memory = body.get("memory", True)
+        logger.info(f"web API chat-delegate: {prompt[:80]} model={model or '(auto)'}")
+        workflow = await _nl_generate_cowork(prompt, context, model)
+        return await _cowork_plan_or_run(workflow, prompt, memory)
+
+    # ── issue #757: unified Ask/Delegate surface — one entry whose router picks the capable backend ──
+    # Deterministic routing (decisions in code, not the model): route=auto (default) tries the cowork
+    # NL→DAG generation first; unusable generation falls back to the studio agent (studio_run node,
+    # sync graph execute against FUSION_AGENT_STUDIO_DEFAULT_GRAPH). route=cowork keeps the honest 502
+    # on generation failure; route=studio skips generation entirely.
+    @app.post("/api/ai/ask-delegate")
+    async def ai_ask_delegate(body: Dict[str, Any]):
+        prompt = str(body.get("prompt") or "").strip()
+        if not prompt:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "prompt 必填"},  # # i18n: user-facing
+            )  # i18n: user-facing
+        context = body.get("context") if isinstance(body.get("context"), dict) else None
+        model = str(body.get("model") or "").strip()
+        memory = body.get("memory", True)
+        route_hint = str(body.get("route") or "auto").strip().lower()
+        if route_hint not in ("auto", "cowork", "studio"):
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "route 必须是 auto/cowork/studio"},  # i18n: user-facing
+            )
+        logger.info(f"web API ask-delegate: {prompt[:80]} route={route_hint} model={model or '(auto)'}")
+        workflow = None
+        if route_hint != "studio":
+            try:
+                workflow = await _nl_generate_cowork(prompt, context, model)
+            except HTTPException:
+                if route_hint == "cowork":
+                    raise
+                logger.info("ask-delegate: cowork generation unusable, routing to studio agent")
+        if workflow is not None:
+            result = await _cowork_plan_or_run(workflow, prompt, memory)
+            return {"route": "cowork", **result}
+        studio_graph = os.environ.get("FUSION_AGENT_STUDIO_DEFAULT_GRAPH", "").strip()
+        if not studio_graph:
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "studio_not_configured",
+                    "message": "Studio 代理未配置: 设置 FUSION_AGENT_STUDIO_DEFAULT_GRAPH 启用 fallback",  # i18n: user-facing
+                },
+            )
+        from ..engine.node import NodeConfig, NodeRegistry, NodeStatus
+
+        node = NodeRegistry.create("studio_run", config=NodeConfig(params={"graph_id": studio_graph, "mode": "sync"}))
+        if node is None:
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "studio_node_missing", "message": "studio_run 节点未注册"},  # i18n: user-facing
+            )
+        logger.info(f"ask-delegate studio run: graph={studio_graph}")
+        nr = await node.execute({"input": prompt})
+        data = nr.data if isinstance(nr.data, dict) else {}
+        if nr.status is not NodeStatus.SUCCESS:
+            logger.warning(f"ask-delegate studio run failed: {nr.error}")
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "studio_run_failed",
+                    "message": str(nr.error or nr.summary or "studio run failed"),  # i18n: user-facing
+                },
+            )
+        logger.info(f"ask-delegate studio run done: status={data.get('status')} summary={nr.summary}")
+        return {
+            "route": "studio",
+            "studio": {
+                "status": str(data.get("status", "") or ""),
+                "run_id": str(data.get("run_id", "") or ""),
+                "summary": str(nr.summary or ""),
+                "result": data.get("result"),
+            },
+        }
 
     # ── issue #150: citation provenance — read a text file by path (within the sandbox, shown in the citation card) ──
     @app.get("/api/files/read")

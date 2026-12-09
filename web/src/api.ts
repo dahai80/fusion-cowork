@@ -180,6 +180,21 @@ export interface ChatDelegateResult {
     };
 }
 
+// issue #757: unified Ask/Delegate result — cowork DAG plan/auto-run or studio agent run
+export interface AskDelegateResult {
+    route: 'cowork' | 'studio';
+    mode?: 'auto' | 'plan';
+    workflow_id?: string;
+    run_id?: string;
+    plan?: ChatDelegateResult['plan'];
+    studio?: {
+        status: string;
+        run_id: string;
+        summary: string;
+        result?: unknown;
+    };
+}
+
 export interface FileReadResult {
     path: string;
     name: string;
@@ -975,6 +990,9 @@ export const api = {
     // issue #148: chat-first delegation — simple tasks execute directly (auto), complex tasks return a plan pending approval (plan)
     chatDelegate: (body: { prompt: string; model?: string; memory?: boolean }) =>
         post<ChatDelegateResult>('/api/ai/chat-delegate', body),
+    // issue #757: unified Ask/Delegate — router picks cowork DAG vs studio agent
+    askDelegate: (body: { prompt: string; model?: string; memory?: boolean; route?: 'auto' | 'cowork' | 'studio' }) =>
+        post<AskDelegateResult>('/api/ai/ask-delegate', body),
     // issue #150: citation tracing — read referenced file contents (within sandbox scope)
     readFile: (path: string) => get<FileReadResult>(`/api/files/read?path=${encodeURIComponent(path)}`),
     // issue #149: in-place AI revision of artifacts

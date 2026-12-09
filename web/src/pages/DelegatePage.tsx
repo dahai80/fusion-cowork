@@ -1,6 +1,6 @@
 import { EmptyState, ErrorState, SkeletonLines, StatusBadge, useAutoRetry } from '@fusion/web-ui';
 import { useEffect, useRef, useState } from 'react';
-import { type CanvasEdgeDef, type CanvasNodeDef, type ChatDelegateResult, type RunRecord, api } from '../api';
+import { type AskDelegateResult, type CanvasEdgeDef, type CanvasNodeDef, type RunRecord, api } from '../api';
 import { useT } from '../i18n';
 import { onPreferredModelChange, preferredModel, setPreferredModel } from '../modelPref';
 import { isTerminalRunStatus } from '../runstatus';
@@ -39,11 +39,12 @@ function ChatResultCard({
     memory,
     onGoRuns,
 }: {
-    result: ChatDelegateResult;
+    result: AskDelegateResult;
     memory: boolean;
     onGoRuns: () => void;
 }) {
     const t = useT();
+    const plan = result.plan;
     const [run, setRun] = useState<RunRecord | null>(null);
     const [starting, setStarting] = useState(false);
 
@@ -73,7 +74,7 @@ function ChatResultCard({
         if (starting) return;
         setStarting(true);
         try {
-            const started = await api.startRun({ workflow_id: result.workflow_id, memory });
+            const started = await api.startRun({ workflow_id: result.workflow_id ?? '', memory });
             setRun(await api.run(started.run_id));
         } catch (e) {
             console.error('[cowork-web] chat-delegate approve failed', e);
@@ -87,7 +88,7 @@ function ChatResultCard({
     return (
         <div className="rounded-lg border border-border bg-bg-elevated p-3">
             <div className="flex items-center justify-between">
-                <div className="text-sm font-medium text-text-primary">{result.plan.name}</div>
+                <div className="text-sm font-medium text-text-primary">{plan?.name ?? ''}</div>
                 <span className="rounded bg-bg-muted px-1.5 py-0.5 text-[10px] text-text-muted">
                     {
                         result.mode === 'auto'
@@ -97,7 +98,7 @@ function ChatResultCard({
                 </span>
             </div>
             <div className="mt-1 space-y-0.5">
-                {result.plan.steps.map((s, i) => (
+                {(plan?.steps ?? []).map((s, i) => (
                     <div key={i} className="flex items-center gap-1.5 text-xs text-text-secondary">
                         <span className="text-text-muted">{i + 1}.</span>
                         <span>{s.label || s.display || s.node}</span>
@@ -105,9 +106,9 @@ function ChatResultCard({
                     </div>
                 ))}
             </div>
-            {result.plan.warnings && result.plan.warnings.length > 0 ? (
+            {plan?.warnings && plan.warnings.length > 0 ? (
                 <div className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5">
-                    {result.plan.warnings.map((w, i) => (
+                    {plan?.warnings.map((w, i) => (
                         <div key={i} className="text-xs text-amber-600 dark:text-amber-400">
                             {w}
                         </div>
@@ -120,7 +121,7 @@ function ChatResultCard({
                         type="button"
                         className="rounded-md border border-border px-3 py-1 text-sm text-text-primary hover:bg-bg-muted disabled:opacity-50"
                         onClick={() => {
-                            window.location.hash = `#/canvas/${result.workflow_id}`;
+                            window.location.hash = `#/canvas/${result.workflow_id ?? ''}`;
                         }}
                     >
                         {t('在画布查看', 'Open in canvas') /* i18n: user-facing */}
@@ -179,6 +180,30 @@ function ChatResultCard({
     );
 }
 
+// issue #757: studio-agent route — the router sent the intent to fusion-agent-studio; show its inline result
+function StudioResultCard({ result }: { result: AskDelegateResult }) {
+    const t = useT();
+    const studio = result.studio;
+    return (
+        <div className="rounded-lg border border-border bg-bg-elevated p-3">
+            <div className="flex items-center justify-between">
+                <div className="text-sm font-medium text-text-primary">
+                    {t('Studio 代理', 'Studio agent') /* i18n: user-facing */}
+                </div>
+                <span className="rounded bg-bg-muted px-1.5 py-0.5 text-[10px] text-text-muted">
+                    {t('意图路由', 'Intent-routed') /* i18n: user-facing */}
+                </span>
+            </div>
+            {studio?.summary ? <div className="mt-1 text-xs text-text-secondary">{studio.summary}</div> : null}
+            {studio?.result ? (
+                <pre className="mt-2 max-h-48 overflow-auto rounded-md bg-bg-muted p-2 font-mono text-[10px] text-text-secondary">
+                    {JSON.stringify(studio.result, null, 2).slice(0, 4000)}
+                </pre>
+            ) : null}
+        </div>
+    );
+}
+
 export function DelegatePage() {
     const t = useT();
     const [prompt, setPrompt] = useState('');
@@ -189,7 +214,7 @@ export function DelegatePage() {
     const [model, setModel] = useState(preferredModel);
     // #148: chat-first default; advanced keeps the #144 DAG preview-edit path
     const [mode, setMode] = useState<'chat' | 'advanced'>('chat');
-    const [chatResult, setChatResult] = useState<ChatDelegateResult | null>(null);
+    const [chatResult, setChatResult] = useState<AskDelegateResult | null>(null);
     const models = useAutoRetry(() => api.models(), []);
     // #144: debounced instant preview — sequence guard discards stale responses; editor toggles and params draft
     const genSeq = useRef(0);
@@ -239,7 +264,7 @@ export function DelegatePage() {
         setBusy(true);
         setError('');
         try {
-            const res = await api.chatDelegate({ prompt: text, model: model || undefined, memory: memoryEnabled });
+            const res = await api.askDelegate({ prompt: text, model: model || undefined, memory: memoryEnabled });
             if (seq !== genSeq.current) return;
             setChatResult(res);
         } catch (e) {
@@ -468,13 +493,17 @@ export function DelegatePage() {
                     ) : null}
                     {busy ? <SkeletonLines rows={4} /> : null}
                     {chatResult ? (
-                        <ChatResultCard
-                            result={chatResult}
-                            memory={memoryEnabled}
-                            onGoRuns={() => {
-                                window.location.hash = '#/runs';
-                            }}
-                        />
+                        chatResult.route === 'studio' ? (
+                            <StudioResultCard result={chatResult} />
+                        ) : (
+                            <ChatResultCard
+                                result={chatResult}
+                                memory={memoryEnabled}
+                                onGoRuns={() => {
+                                    window.location.hash = '#/runs';
+                                }}
+                            />
+                        )
                     ) : null}
                 </>
             ) : (
