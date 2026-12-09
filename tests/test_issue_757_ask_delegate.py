@@ -131,7 +131,9 @@ class TestAskDelegateStudioFallback:
         )
         gen.fail = True  # would raise if consulted
         resp = tc.post(
-            "/api/ai/ask-delegate", headers=_auth(), json={"prompt": "x", "route": "studio"}  # i18n: user-facing
+            "/api/ai/ask-delegate",
+            headers=_auth(),
+            json={"prompt": "x", "route": "studio"},  # i18n: user-facing
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["route"] == "studio"
@@ -141,7 +143,9 @@ class TestAskDelegateStudioFallback:
         monkeypatch.setenv("FUSION_AGENT_STUDIO_DEFAULT_GRAPH", "graph-757")
         gen.fail = True
         resp = tc.post(
-            "/api/ai/ask-delegate", headers=_auth(), json={"prompt": "x", "route": "cowork"}  # i18n: user-facing
+            "/api/ai/ask-delegate",
+            headers=_auth(),
+            json={"prompt": "x", "route": "cowork"},  # i18n: user-facing
         )
         assert resp.status_code == 502
         assert resp.json()["detail"]["code"] == "upstream_error"
