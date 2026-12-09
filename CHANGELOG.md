@@ -20,6 +20,7 @@ source_of_truth:
 ## v0.5.175 (shell three-tier entries in the web manifest)
 
 - **PR #759 (issue #756)**: `web/manifest.json` adopts the shell three-tier entry model (fusion-web-shell#213), data-only — every page declares `tier: "primary" | "settings"` and primary pages declare a `landmark` group label; manifest array order yields the intended defaults (Home /home, Build /workflows, Run · Delegate /delegate, Results /runs, Spaces /spaces, Govern /admin). 17 primary pages collapse the sidebar from 23 flat rows to 6 landmark rows; the 6 settings-tier pages (/m, /skills, /extensions, /capabilities, /wizard, /system) leave the sidebar but stay palette-indexed by the shell with a Settings hint (hidden != gone). No routes, titles, or ordering changed — additive optional fields, modules without them untouched. Tests `tests/test_issue_756_manifest_tiers.py` (4 cases).
+- **PR #758**: new `prompt_evolution_loop` node (`fusion_cowork/nodes/ai/prompt_evolution_loop.py`) — multi-round prompt-evolution loop that consumes root-cause memory (attribution records) to refine a prompt across rounds, exported via `nodes/__init__.py` + `nodes/ai/__init__.py`. Tests `tests/test_prompt_evolution_loop_node.py`.
 
 ## v0.5.174 (flywheel trace v2 — messages side + egress-node taint)
 
