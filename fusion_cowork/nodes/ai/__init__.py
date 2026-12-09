@@ -2,5 +2,6 @@
 
 from .classify import AIClassifyNode, AIGenerateNameNode, AISummarizeNode
 from .prompt_evolution import AIPromptEvolutionNode
+from .prompt_evolution_loop import AIPromptEvolutionLoopNode
 
 __all__ = ["AIClassifyNode", "AIGenerateNameNode", "AISummarizeNode", "AIPromptEvolutionNode"]
