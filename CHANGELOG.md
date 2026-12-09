@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.175
-updated: 2026-12-08
+version: 0.5.176
+updated: 2026-12-09
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.176 (unified Ask/Delegate surface + Capabilities naming merge)
+
+- **PR #761 (issue #757)**: cowork side of the shell entry-consolidation naming merges. (1) One Ask/Delegate surface: new `POST /api/ai/ask-delegate` with a deterministic router (code, not the model) — `route=auto` (default) tries the cowork NL→DAG generation first and, when the generation is unusable (error / no nodes), falls back to the studio agent (`studio_run` sync graph execute against the new optional `FUSION_AGENT_STUDIO_DEFAULT_GRAPH` env); `route=cowork` keeps the honest 502 on generation failure; `route=studio` skips generation entirely; studio unconfigured/unreachable fails visibly (`studio_not_configured` / `studio_run_failed`), never a silent fallback chain. `chat-delegate` is refactored onto shared `_nl_generate_cowork` / `_cowork_plan_or_run` helpers with behavior unchanged. Web: DelegatePage chat mode calls ask-delegate and renders an intent-routed Studio result card. (2) Marketplace vs Capabilities: `/capabilities` promoted from a settings-tier page to a primary page under the Spaces landmark (tab order Spaces → Team → Capabilities); Capabilities stays canonical — the studio-side Marketplace page-title rename is tracked upstream (fusion-agent-studio#881). Tests `tests/test_issue_757_ask_delegate.py` (11 cases) + `tests/test_issue_756_manifest_tiers.py` pins updated to 18 primary / 5 settings.
 
 ## v0.5.175 (shell three-tier entries in the web manifest)
 
