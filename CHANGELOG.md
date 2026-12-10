@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.176
-updated: 2026-12-09
+version: 0.5.177
+updated: 2026-12-10
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,21 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.177 (demand funnel execution leg for direct leads)
+
+- issue #763: direct-source leads (fusion-site office GUI rail) no longer park
+  forever — deterministic (no-LLM) execution leg: office_slides/office_document
+  produce the deliverable, office_artifact registers it, run bound to the lead
+  (source="demand").
+- POST /api/demand/leads auto-executes direct leads after classification
+  (default on; FUSION_COWORK_DEMAND_AUTO_EXECUTE=0 parks again). Executor
+  failure leaves the lead approved with a visible execute_error.
+- New POST /api/demand/leads/{id}/execute manual leg: 409 invalid_source /
+  invalid_status / already_running, 502 execute_failed.
+- Loud model auth: CloudGLMClient raises ModelAuthError on 401/403,
+  classify_lead propagates (no silent rule fallback), intake blocks the lead
+  with discard_reason=model_auth_error and answers 502 model_auth_error.
 
 ## v0.5.176 (unified Ask/Delegate surface + Capabilities naming merge)
 
