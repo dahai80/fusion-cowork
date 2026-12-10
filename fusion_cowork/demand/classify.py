@@ -117,9 +117,11 @@ async def classify_lead(
 ) -> Dict[str, Any]:
     """Classify one lead with the LLM. Returns the verdict dict stored on the
     lead (matched_capabilities/match_score/match_reason keep their field names
-    so the storefront flow page renders unchanged). Never raises: LLM failure
-    lands in fallback_verdict (lead stays normalized, re-classifiable)."""
-    from .draft import CloudGLMClient  # local import: reuse the gateway-routed client
+    so the storefront flow page renders unchanged). LLM failure lands in
+    fallback_verdict (lead stays normalized, re-classifiable) — except
+    ModelAuthError (issue #763): credential rejection is a config error and
+    propagates so intake can hard-fail loudly instead of silently degrading."""
+    from .draft import CloudGLMClient, ModelAuthError  # local import: reuse the gateway-routed client
 
     own_client = client is None
     if client is None:
@@ -147,6 +149,9 @@ async def classify_lead(
             f"category={verdict['matched_capabilities']} price={verdict['price_cny']}"
         )
         return verdict
+    except ModelAuthError:
+        # issue #763: auth rejection propagates — loud config failure, no silent rule fallback
+        raise
     except Exception as e:  # classifier must never break ingest
         return fallback_verdict(f"{type(e).__name__}: {e}")
     finally:

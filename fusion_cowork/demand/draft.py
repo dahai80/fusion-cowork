@@ -68,6 +68,13 @@ def build_brief(lead: Dict[str, Any], price_cny: int, portfolio: List[str]) -> s
     )
 
 
+class ModelAuthError(RuntimeError):
+    # issue #763: model host rejected the credential (401/403) — a config error,
+    # not a transient LLM failure. Callers hard-fail loudly instead of silently
+    # degrading to rule fallbacks.
+    pass
+
+
 class CloudGLMClient:
     """Minimal OpenAI-compatible chat client for the cloud model (GLM-5).
     All LLM traffic — local and cloud — routes through fusion-gateway (ruling
@@ -93,6 +100,9 @@ class CloudGLMClient:
             headers={"Authorization": f"Bearer {self.api_key}"},
             json={"model": self.model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens},
         )
+        if resp.status_code in (401, 403):
+            # issue #763: auth rejection is a config error — fail loudly (no key material in the message)
+            raise ModelAuthError(f"model host auth failed: HTTP {resp.status_code} from {self.base_url}")
         resp.raise_for_status()
         data = resp.json()
 

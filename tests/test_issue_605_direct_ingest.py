@@ -34,6 +34,9 @@ class TestDirectIngest:
         from fastapi.testclient import TestClient
 
         monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "k605")
+        # issue #763: intake tests pin the old park contract (no auto-execute); the
+        # auto-execute leg is covered by tests/test_issue_763_direct_execute.py
+        monkeypatch.setenv("FUSION_COWORK_DEMAND_AUTO_EXECUTE", "0")
         from fusion_cowork.engine import PermissionManager, WorkflowEngine
 
         db_path = str(tmp_path / "demand.db")
