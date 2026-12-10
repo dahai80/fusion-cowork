@@ -22,6 +22,9 @@ def api(tmp_path, monkeypatch):
 
     monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "k668")
     monkeypatch.setenv("FUSION_COWORK_HITL_PAUSE", "0")
+    # issue #763: pin the pre-auto-execute contract; the auto-execute leg is
+    # covered by tests/test_issue_763_direct_execute.py
+    monkeypatch.setenv("FUSION_COWORK_DEMAND_AUTO_EXECUTE", "0")
     from fusion_cowork.engine import PermissionLevel, PermissionManager, WorkflowEngine
 
     pm = PermissionManager(level=PermissionLevel.BYPASS)

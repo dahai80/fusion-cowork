@@ -63,6 +63,9 @@ def _make_token(rsa_key, role="service", sub="fsa-site-bff", expired=False, kid=
 def jwks_env(monkeypatch, rsa_keys):
     _, jwks = rsa_keys
     monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", _STATIC_KEY)
+    # issue #763: pin the pre-auto-execute contract; the auto-execute leg is
+    # covered by tests/test_issue_763_direct_execute.py
+    monkeypatch.setenv("FUSION_COWORK_DEMAND_AUTO_EXECUTE", "0")
     monkeypatch.setenv("FUSION_JWKS_URL", "https://jwks.test/keys")
     monkeypatch.setenv("FUSION_JWT_ISSUER", "https://identity.test")
     monkeypatch.setenv("FUSION_JWT_AUDIENCE", "fusion-cowork")

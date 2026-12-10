@@ -97,6 +97,9 @@ class TestPerLeadDraft:
         from fastapi.testclient import TestClient
 
         monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "k645")
+        # issue #763: pin the pre-auto-execute contract; the auto-execute leg is
+        # covered by tests/test_issue_763_direct_execute.py
+        monkeypatch.setenv("FUSION_COWORK_DEMAND_AUTO_EXECUTE", "0")
         from fusion_cowork.engine import PermissionManager, WorkflowEngine
 
         db_path = str(tmp_path / "demand.db")
