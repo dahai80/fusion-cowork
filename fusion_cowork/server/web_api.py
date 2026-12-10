@@ -7167,9 +7167,20 @@ def create_web_app(
                 # gate — every lead gets classified; parked now means the
                 # classifier judged spam/infeasible, never "not in catalog".
                 from ..demand.classify import classify_lead, verdict_fields
+                from ..demand.draft import ModelAuthError
 
                 lead = await store.get_lead(lead_id)
-                verdict = await classify_lead(lead)
+                try:
+                    verdict = await classify_lead(lead)
+                except ModelAuthError as e:
+                    # issue #763: credential rejection is a config error — block
+                    # the lead with an explicit reason instead of degrading silently
+                    await store.update_lead(lead_id, {"status": "blocked", "discard_reason": f"model_auth_error: {e}"})
+                    logger.error(f"[demand] direct ingest blocked on model auth: lead #{lead_id}: {e}")
+                    raise HTTPException(
+                        status_code=502,
+                        detail={"code": "model_auth_error", "message": str(e)},  # i18n: user-facing
+                    ) from e
                 fields = verdict_fields(verdict)
                 if fields.get("status"):
                     lead_status = fields.pop("status")
@@ -7184,8 +7195,74 @@ def create_web_app(
                         "match_score": fields.get("match_score", 0),
                     }
                 )
+                # issue #763: direct leads auto-approve + execute — the site caller
+                # is single-user and rate-limited; nothing downstream would ever
+                # approve demand-store leads. Executor errors leave the lead
+                # approved with an execute_error (visible), never a silent park.
+                from ..demand.execute import auto_execute_enabled, execute_lead
+
+                if auto_execute_enabled() and response["status"] not in ("spam", "blocked"):
+                    try:
+                        fresh = await store.get_lead(lead_id)
+                        run_id = await execute_lead(fresh, runs, store)
+                        response.update({"run_id": run_id, "status": "running", "auto_executed": True})
+                    except Exception as e:
+                        logger.error(f"[demand] auto-execute failed for lead #{lead_id}: {e}")
+                        response.update({"auto_executed": False, "execute_error": str(e)[:200]})
         logger.info(f"[demand] direct ingested: lead #{lead_id} external_id={external_id} status={response['status']}")
         return response
+
+    # ── issue #763: manual execution leg — run a direct lead's deliverable now ──
+    # For leads parked before the auto-execute path existed (or when
+    # FUSION_COWORK_DEMAND_AUTO_EXECUTE=0): deterministic office workflow,
+    # run started, run_id bound, lead status → running.
+    @app.post("/api/demand/leads/{lead_id}/execute")
+    async def demand_lead_execute(lead_id: int):
+        from ..demand.execute import execute_lead
+
+        async with _demand_store() as store:
+            lead = await store.get_lead(lead_id)
+            if lead is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail={"code": "not_found", "message": f"lead 不存在: {lead_id}"},  # i18n: user-facing
+                )
+            if lead.get("source") != "direct":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "invalid_source",
+                        "message": f"仅 direct 线索可执行, 当前 source: {lead.get('source')}",  # i18n: user-facing
+                    },
+                )
+            if lead.get("status") in ("spam", "discarded", "blocked"):
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "invalid_status",
+                        "message": f"状态不可执行: {lead.get('status')}",  # i18n: user-facing
+                    },
+                )
+            existing_run = str(lead.get("run_id") or "")
+            if existing_run and runs.get(existing_run) is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "already_running",
+                        "message": f"lead 已绑定运行: {existing_run}",  # i18n: user-facing
+                    },
+                )
+            try:
+                run_id = await execute_lead(lead, runs, store)
+            except Exception as e:
+                logger.error(f"[demand] lead execute failed: #{lead_id}: {e}")
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "execute_failed", "message": str(e)[:200]},  # i18n: user-facing
+                ) from e
+            updated = await store.get_lead(lead_id)
+        logger.info(f"[demand] lead {lead_id} executed on demand: run={run_id}")
+        return updated
 
     @app.get("/api/demand/leads/{lead_id}")
     async def demand_lead_detail(lead_id: int):

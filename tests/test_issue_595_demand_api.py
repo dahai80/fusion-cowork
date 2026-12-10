@@ -64,6 +64,9 @@ class TestDemandAPI:
 
         monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "k595")
         monkeypatch.setenv("FUSION_COWORK_DEMAND_IMAP_ENV", str(tmp_path / "imap.env"))
+        # issue #763: pin the pre-auto-execute contract; the auto-execute leg is
+        # covered by tests/test_issue_763_direct_execute.py
+        monkeypatch.setenv("FUSION_COWORK_DEMAND_AUTO_EXECUTE", "0")
         monkeypatch.delenv("FUSION_QQ_IMAP_USER", raising=False)
         monkeypatch.delenv("FUSION_QQ_IMAP_PASSWORD", raising=False)
         from fusion_cowork.engine import PermissionManager, WorkflowEngine
