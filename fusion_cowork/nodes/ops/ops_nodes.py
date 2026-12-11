@@ -1155,7 +1155,12 @@ class ClaudeDispatchNode(BaseNode):
         # issue #358: the previous 1800s default hard-killed real delivery sessions (implement+self-test+PR cycles
         # routinely exceed 1800s) — starts at 3600s, globally tunable via FUSION_COWORK_CLAUDE_DISPATCH_TIMEOUT
         timeout = float(params.get("timeout") or os.environ.get("FUSION_COWORK_CLAUDE_DISPATCH_TIMEOUT") or 3600)
-        max_tokens = int(params.get("max_tokens") or 200000)
+        # issue #769: token budget override mirrors the timeout env (issue #358) —
+        # real delivery sessions exceed the 200k default (observed 529,555 tokens);
+        # params.max_tokens wins, env next, 200000 last.
+        max_tokens = int(
+            params.get("max_tokens") or os.environ.get("FUSION_COWORK_CLAUDE_DISPATCH_MAX_TOKENS") or 200000
+        )
         # issue #353: under headless -p, tools needing approval are auto-denied — autonomous dispatch defaults to
         # bypassPermissions; compensating controls: allowed_repos allowlist + fixed cwd + PR-only delivery contract
         # + label state machine fallback
