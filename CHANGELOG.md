@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.177
-updated: 2026-12-10
+version: 0.5.178
+updated: 2026-12-11
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,19 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.178 (demand funnel hardening — score ratio, relaunch, credentials)
+
+- issue #766: match_score persisted as a 0-1 ratio (was 0-10 on the LLM
+  classifier path); confidence stays the internal 0-10 contract. Fixes 900%
+  renders and threshold misclassification.
+- issue #767: new POST /api/demand/leads/{id}/relaunch — failed pipeline runs
+  no longer strand the approved lead; reuses the bound run's workflow_def and
+  rebinds run_id (only from approved/running with a terminal-failed run).
+- issue #768: ~/.fusion-cowork/demand.env (override FUSION_COWORK_DEMAND_ENV)
+  durable credential env — GLM / studio / GitHub keys survive restarts;
+  process env keeps priority. Loaded at CloudGLMClient init, studio node
+  reads, GitHub/claude_dispatch node entries.
 
 ## v0.5.177 (demand funnel execution leg for direct leads)
 
