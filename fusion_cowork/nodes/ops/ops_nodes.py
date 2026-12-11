@@ -249,6 +249,9 @@ class GitHubNode(BaseNode):
         )
 
     async def execute(self, inputs: Dict[str, Any]) -> NodeResult:
+        from ...demand.settings import load_credential_env
+
+        load_credential_env()  # issue #768: durable GITHUB_TOKEN source
         params = coerce_params(self.config.params, self.get_params_schema())
         op = str(inputs.get("op") or params.get("op") or "")
         repo = str(inputs.get("repo") or params.get("repo") or "")
@@ -1138,6 +1141,9 @@ class ClaudeDispatchNode(BaseNode):
         await self._back_to_ready(repo, issue_number, ready_label, dispatched_label)
 
     async def execute(self, inputs: Dict[str, Any]) -> NodeResult:
+        from ...demand.settings import load_credential_env
+
+        load_credential_env()  # issue #768: durable GITHUB_TOKEN source
         params = coerce_params(self.config.params, self.get_params_schema())
         repo = str(params.get("repo") or "")
         allowed = [str(x) for x in (params.get("allowed_repos") or [])]
