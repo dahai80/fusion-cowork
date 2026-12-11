@@ -32,6 +32,49 @@ def env_file_path() -> Path:
     )
 
 
+# issue #768: durable credential env for the demand pipeline — the IMAP env
+# file above whitelists FUSION_QQ_IMAP_* only, so GLM / studio / GitHub keys
+# added there were silently ignored and lost on every bare-metal restart.
+# File: ~/.fusion-cowork/demand.env (override: FUSION_COWORK_DEMAND_ENV).
+# Process env keeps priority (setdefault), same as the IMAP file; values are
+# never logged.
+_CRED_KEYS = (
+    "FUSION_GLM_API_KEY",
+    "FUSION_GLM_BASE_URL",
+    "FUSION_GLM_MODEL",
+    "FUSION_AGENT_STUDIO_API_KEY",
+    "FUSION_AGENT_STUDIO_URL",
+    "GITHUB_TOKEN",
+)
+
+
+def credential_env_path() -> Path:
+    return Path(os.environ.get("FUSION_COWORK_DEMAND_ENV", str(Path.home() / ".fusion-cowork" / "demand.env")))
+
+
+def load_credential_env() -> Dict[str, str]:
+    # load demand pipeline credentials into os.environ (process env wins);
+    # returns the parsed file values for reporting. Cheap (small file) — safe
+    # to call at client/node entry points.
+    path = credential_env_path()
+    parsed: Dict[str, str] = {}
+    if not path.exists():
+        return parsed
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            if key in _CRED_KEYS:
+                parsed[key] = value.strip()
+                os.environ.setdefault(key, parsed[key])
+    except Exception as e:
+        logger.warning(f"demand credential env file unreadable: {e}")
+    return parsed
+
+
 def last_test_path() -> Path:
     return env_file_path().with_suffix(".test.json")
 

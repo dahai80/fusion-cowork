@@ -72,7 +72,10 @@ def _verdict_from(parsed: Dict[str, Any]) -> Dict[str, Any]:
         "spam": spam,
         "matched_capabilities": [category] if matched and category else [],
         "tags": tags,
-        "match_score": conf if matched else 0,
+        # issue #766: persisted match_score is a 0-1 ratio (confidence is the
+        # internal 0-10 LLM contract) — a raw 0-10 value renders as 900% and
+        # breaks any threshold consumer ("> 0.8 = high")
+        "match_score": (conf / 10) if matched else 0,
         "match_reason": reason or ("classified by LLM" if matched else "classifier judged not feasible"),
         "price_cny": price,
         "classifier_version": CLASSIFIER_VERSION,

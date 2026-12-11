@@ -83,6 +83,10 @@ class CloudGLMClient:
     env only; never logged, never serialized into payloads."""
 
     def __init__(self, base_url: str = "", api_key: str = "", model: str = ""):
+        # issue #768: pick up durable credentials from ~/.fusion-cowork/demand.env
+        from .settings import load_credential_env
+
+        load_credential_env()
         self.base_url = (base_url or os.environ.get("FUSION_GLM_BASE_URL", "http://127.0.0.1:11432/v1")).rstrip("/")
         self.api_key = api_key or os.environ.get("FUSION_GLM_API_KEY", "") or os.environ.get("FUSION_CLIENT_KEY", "")
         self.model = model or os.environ.get("FUSION_GLM_MODEL", "glm-5")

@@ -55,7 +55,8 @@ class TestVerdict:
         assert v["matched"] is True
         assert v["parked"] is False
         assert v["matched_capabilities"] == ["personal-assistant"]
-        assert v["match_score"] == 8
+        # issue #766: match_score persisted as a 0-1 ratio (confidence stays 0-10 internal)
+        assert v["match_score"] == 0.8
         assert v["price_cny"] == 5000
         assert v["classifier_version"] == CLASSIFIER_VERSION
 
@@ -71,8 +72,8 @@ class TestVerdict:
         assert v["match_reason"] == "违法用途"
 
     def test_confidence_clamped(self):
-        assert _verdict_from({"feasible": True, "confidence": 99})["match_score"] == 10
-        assert _verdict_from({"feasible": True, "confidence": "bad"})["match_score"] == 5
+        assert _verdict_from({"feasible": True, "confidence": 99})["match_score"] == 1.0
+        assert _verdict_from({"feasible": True, "confidence": "bad"})["match_score"] == 0.5
 
     def test_price_bad_type(self):
         assert _verdict_from({"feasible": True, "est_price_cny": "cheap"})["price_cny"] == 0

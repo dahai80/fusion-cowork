@@ -7302,6 +7302,66 @@ def create_web_app(
         logger.info(f"[demand] lead {lead_id} bound to run {run_id} (bind_run)")
         return updated
 
+    @app.post("/api/demand/leads/{lead_id}/relaunch")
+    async def demand_lead_relaunch(lead_id: int):
+        # issue #767: failed pipeline run left the approved lead stuck — every
+        # route (approve/draft) was closed and no retry path existed, forcing a
+        # duplicate lead. Relaunch reuses the bound run's workflow definition
+        # and starts a fresh run, rebinding run_id. Allowed from approved or
+        # running (auto-executed leads) only when the bound run is terminal
+        # failed — a live run must not be double-started.
+        async with _demand_store() as store:
+            lead = await store.get_lead(lead_id)
+            if lead is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail={"code": "not_found", "message": f"lead 不存在: {lead_id}"},  # i18n: user-facing
+                )
+            if lead.get("status") not in ("approved", "running"):
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "invalid_status",
+                        "message": f"仅 approved/running 状态可重跑, 当前: {lead.get('status')}",  # i18n: user-facing
+                    },
+                )
+            old_run_id = str(lead.get("run_id") or "")
+            if not old_run_id:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "no_run_bound", "message": "lead 未绑定运行, 无法重跑"},  # i18n: user-facing
+                )
+            old = runs.get(old_run_id)
+            if old is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail={"code": "run_not_found", "message": f"绑定的运行不存在: {old_run_id}"},  # i18n: user-facing
+                )
+            if old.get("status") != "failed":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "run_not_failed",
+                        "message": f"仅失败的运行可重跑, 当前状态: {old.get('status')}",  # i18n: user-facing
+                    },
+                )
+            old_def = old.get("workflow_def") or {}
+            started = runs.start(
+                old_def,
+                workflow_name=str(old.get("workflow_name") or ""),
+                source=str(old.get("source") or "demand"),
+                labels=dict(old.get("labels") or {}),
+                memory=bool(old.get("memory", True)),
+            )
+            new_run_id = str(started.get("run_id", ""))
+            try:
+                await store.update_lead(lead_id, {"run_id": new_run_id})
+            except Exception as bind_err:
+                logger.warning(f"[demand] lead {lead_id} relaunch binding failed (run still started): {bind_err}")
+            updated = await store.get_lead(lead_id)
+        logger.info(f"[demand] lead {lead_id} relaunched: {old_run_id} -> {new_run_id}")
+        return {"lead": updated, "run_id": new_run_id, "previous_run_id": old_run_id}
+
     @app.get("/api/demand/leads/{lead_id}/run")
     async def demand_lead_run(lead_id: int):
         async with _demand_store() as store:

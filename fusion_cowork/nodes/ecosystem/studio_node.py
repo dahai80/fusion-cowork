@@ -46,11 +46,18 @@ _POLL_INTERVAL_MAX = 30.0
 
 
 def _get_base_url() -> str:
+    # issue #768: durable credential env (~/.fusion-cowork/demand.env) before reads
+    from ...demand.settings import load_credential_env
+
+    load_credential_env()
     return os.environ.get("FUSION_AGENT_STUDIO_URL", _DEFAULT_BASE_URL).rstrip("/")
 
 
 def _build_headers() -> Dict[str, str]:
     # Upstream auth optional: trusted local passthrough when no key configured, x-api-key header when set
+    from ...demand.settings import load_credential_env
+
+    load_credential_env()
     key = os.environ.get("FUSION_AGENT_STUDIO_API_KEY", "").strip()
     headers = {"Content-Type": "application/json"}
     if key:
