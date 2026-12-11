@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.178
+version: 0.5.179
 updated: 2026-12-11
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,12 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.179 (claude_dispatch token budget env override)
+
+- issue #769: FUSION_COWORK_CLAUDE_DISPATCH_MAX_TOKENS mirrors the timeout
+  override from #358 — params.max_tokens wins, env next, 200000 default last.
+  Real delivery sessions routinely exceed the 200k default (529k observed).
 
 ## v0.5.178 (demand funnel hardening — score ratio, relaunch, credentials)
 
