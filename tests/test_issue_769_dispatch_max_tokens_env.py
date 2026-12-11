@@ -7,8 +7,6 @@ FUSION_COWORK_CLAUDE_DISPATCH_MAX_TOKENS now mirrors FUSION_COWORK_CLAUDE_DISPAT
 params.max_tokens wins, env var next, 200000 last.
 """
 
-import os
-
 import pytest
 
 from tests.test_issue_308_claude_dispatch import _OK_RESULT, _fake_claude, _node
