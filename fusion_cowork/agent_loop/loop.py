@@ -74,6 +74,7 @@ DEFAULT_SYSTEM_PROMPT = (
     '{"type":"USE_BROWSER","params":{"action":"navigate|click|fill|fill_form|snapshot|screenshot",...},"message":"说明"} '  # i18n: user-facing
     "执行一步浏览器操作 (变更动作后自动附带页面快照); 或\n"  # i18n: user-facing
     '{"type":"DONE","message":"任务完成总结"} 结束。\n'  # i18n: user-facing
+    "重要: 任务完成时的最终总结必须用 DONE 输出, 不要用 REPLY (issue #784 — REPLY 结尾会让循环空转)。\n"  # i18n: user-facing
     "可用节点由系统注入。只输出 JSON, 不要多余文字。"  # i18n: user-facing
 )
 
@@ -138,6 +139,10 @@ class AgentLoop:
         self._plan: List[Dict[str, Any]] = []
         self._plan_nudges = 0
         self._resolved_model = ""
+        # issue #784: last decision-failure hint (JSONDecodeError → likely
+        # gateway allowlist/auth text body) + repeated-REPLY spin guard state
+        self._decision_error = ""
+        self._last_reply: str = ""
         self._on_turn = on_turn
         self._messages: List[Dict[str, str]] = [{"role": "system", "content": self._system_prompt}]
         self._interrupted = False
@@ -175,6 +180,9 @@ class AgentLoop:
         self._plan_state = "pending" if self._plan_enabled else "none"
         self._plan = []
         self._plan_nudges = 0
+        # issue #784: per-run spin guard + decision-error hint reset
+        self._last_reply = ""
+        self._decision_error = ""
         self._messages.append({"role": "user", "content": user_input})
         result.turns.append(AgentTurn(role="user", content=user_input))
 
@@ -244,7 +252,7 @@ class AgentLoop:
             action = await self._decide(self._resolved_model)
             if action is None:
                 result.degraded = True
-                result.error = "LLM 决策失败 (降级)"  # i18n: user-facing
+                result.error = f"LLM 决策失败 (降级): {self._decision_error}".rstrip(": ")  # i18n: user-facing
                 result.turns.append(
                     AgentTurn(role="assistant", content="决策失败, LLM 不可用, 进入降级模式。")  # i18n: user-facing
                 )
@@ -311,6 +319,16 @@ class AgentLoop:
                     self._on_turn(turn)
                 if action.type == "ASK":
                     break
+                # issue #784: models often end with REPLY instead of DONE —
+                # an identical consecutive REPLY is a spin signal, close the
+                # run as completed instead of burning the remaining steps
+                if action.message and action.message == self._last_reply:
+                    result.completed = True
+                    if self._memory_enabled:
+                        await self._commit_memory(result)
+                    logger.info(f"repeated identical REPLY treated as DONE (step {step})")
+                    break
+                self._last_reply = action.message
                 continue
 
             if action.type == "RUN_NODE":
@@ -375,6 +393,16 @@ class AgentLoop:
             resp = await self._client.chat(model, prompt_messages, temperature=0.3, max_tokens=1024)
             return _parse_action(resp.content.strip())
         except Exception as e:
+            # issue #784: gateways may answer 2xx with a plain-text error body
+            # (model allowlist / auth text) — surface the likely cause instead
+            # of a bare JSONDecodeError
+            if isinstance(e, json.JSONDecodeError):
+                self._decision_error = (
+                    "上游返回了非 JSON 响应 (常见原因: 模型不在网关 allowlist 或鉴权文本错误, "
+                    "检查模型名与 FUSION_CLIENT_KEY)"  # i18n: user-facing
+                )
+            else:
+                self._decision_error = str(e)
             logger.warning(f"LLM decision call failed: {e}")
             return None
 
