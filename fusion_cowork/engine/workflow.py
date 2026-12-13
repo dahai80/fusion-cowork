@@ -60,6 +60,8 @@ from .retry_advisory import is_model_executing, retry_amplification_warnings
 # run identity; set/reset around the executor.execute call sites below
 from .rollback import run_ids_var as _rollback_run_ids
 from .step_failure_class import classify_step_failure
+from .workspace import ensure_workspace
+from .workspace import run_workspace_var as _run_ws_var
 
 try:  # issue #527: the HITL approval queue follows the shared kernel HumanGate contract (fusion-harness #66)
     from fusion_harness import AWAITING_HUMAN_MARKER, HumanGate
@@ -1017,6 +1019,8 @@ class WorkflowEngine:
         # issue #228: exec_id -> workspace id — capability gates judge by the workspace capability pool
         # (unset = empty, zero behavior change)
         self._run_workspace: Dict[str, str] = {}
+        # issue #776: exec_id -> per-run workspace directory (opt-out FUSION_COWORK_RUN_WORKSPACE=0)
+        self._run_ws_dirs: Dict[str, str] = {}
         # issue #465: in-wave executing node set — directives only take effect at wave boundaries;
         # mid-wave targets get a structured rejection
         self._wave_running: Dict[str, Set[str]] = {}
@@ -1278,6 +1282,17 @@ class WorkflowEngine:
         # issue #464: OTel spine — one trace_id for the whole run (the exec_id), shared by LLM outbound headers/wave spans/
         # and trajectory records; execute isolates per task context, no cross-run leakage
         set_trace_id(exec_id)
+        # issue #776: per-run workspace dir — nodes opt in via current_workspace()
+        # (file_output defaults there when no explicit path); default ON,
+        # FUSION_COWORK_RUN_WORKSPACE=0 opts out
+        if os.environ.get("FUSION_COWORK_RUN_WORKSPACE", "1") != "0":
+            try:
+                ws = ensure_workspace(exec_id)
+                if ws is not None:
+                    self._run_ws_dirs[exec_id] = str(ws)
+                    logger.debug(f"[{exec_id}] run workspace: {ws}")
+            except Exception as we:
+                logger.warning(f"[{exec_id}] run workspace create failed (continuing without): {we}")
         # issue #653: multi-repo admission — when the feature flag is on, workflows
         # carrying params.repo blocks are validated up front (shape, credential-literal
         # rejection, waits_on_artifact edge verification); violation fails admission
@@ -1771,6 +1786,7 @@ class WorkflowEngine:
             self._pause_events.pop(exec_id, None)
             self._directives.pop(exec_id, None)
             self._run_workspace.pop(exec_id, None)
+            self._run_ws_dirs.pop(exec_id, None)
             # issue #465: in-wave state/structural validation refs/rejected queue cleaned on run terminal
             self._wave_running.pop(exec_id, None)
             self._run_workflows.pop(exec_id, None)
@@ -2318,6 +2334,7 @@ class WorkflowEngine:
                             else None
                         )
                         rollback_token = _rollback_run_ids.set((exec_id, node_id))
+                        ws_token = _run_ws_var.set(self._run_ws_dirs.get(exec_id))
                         try:
                             if timeout > 0:
                                 result = await asyncio.wait_for(
@@ -2326,6 +2343,7 @@ class WorkflowEngine:
                             else:
                                 result = await executor.execute(node, node_input, ctx)
                         finally:
+                            _run_ws_var.reset(ws_token)
                             _rollback_run_ids.reset(rollback_token)
                             _current_effect_receipts.reset(receipts_token)
                             _current_engine.reset(engine_token)
@@ -2429,6 +2447,7 @@ class WorkflowEngine:
                             else None
                         )
                         rollback_token2 = _rollback_run_ids.set((exec_id, node_id))
+                        ws_token2 = _run_ws_var.set(self._run_ws_dirs.get(exec_id))
                         try:
                             if timeout > 0:
                                 result = await asyncio.wait_for(
@@ -2437,6 +2456,7 @@ class WorkflowEngine:
                             else:
                                 result = await executor.execute(node, node_input, ctx2)
                         finally:
+                            _run_ws_var.reset(ws_token2)
                             _rollback_run_ids.reset(rollback_token2)
                             _current_effect_receipts.reset(receipts_token2)
                             _current_engine.reset(engine_token2)

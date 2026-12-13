@@ -3518,6 +3518,46 @@ def create_web_app(
         report = rollback_execution(run_id, journal)
         return report.to_dict()
 
+    # ── issue #776: run workspace file browser (anti-traversal via safe_resolve) ──
+    @app.get("/api/runs/{run_id}/files")
+    async def runs_files(run_id: str, path: str = ""):
+        from ..engine.workspace import list_workspace_files
+
+        try:
+            return list_workspace_files(run_id, path)
+        except FileNotFoundError as e:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "no_workspace", "message": f"该运行没有工作区: {run_id}"},  # i18n: user-facing
+            ) from e
+        except ValueError as e:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_path", "message": str(e)},  # i18n: user-facing
+            ) from e
+
+    @app.get("/api/runs/{run_id}/files/content")
+    async def runs_file_content(run_id: str, path: str = ""):
+        from ..engine.workspace import read_workspace_file
+
+        if not path:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_path", "message": "path 必填"},  # i18n: user-facing
+            )  # i18n: user-facing
+        try:
+            return read_workspace_file(run_id, path)
+        except FileNotFoundError as e:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "no_file", "message": f"工作区中没有该文件: {path}"},  # i18n: user-facing
+            ) from e
+        except ValueError as e:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_path", "message": str(e)},  # i18n: user-facing
+            ) from e
+
     # ── W9 delivery review: successful runs pending_review → approved/rejected (node-level guard approvals belong to W19 separately) ──
     @app.post("/api/runs/{run_id}/review")
     async def runs_review(run_id: str, body: Dict[str, Any]):

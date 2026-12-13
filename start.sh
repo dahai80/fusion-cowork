@@ -501,6 +501,18 @@ do_clean() {
     find "${PROJ_DIR}/fusion_cowork" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
     log_info "Cleared __pycache__"
 
+    # issue #776: expire per-run workspaces (default 7 days)
+    local ws_dir="${FUSION_COWORK_WORKSPACE_DIR:-${HOME}/.fusion-cowork/workspaces}"
+    if [[ -d "${ws_dir}" ]]; then
+        local ws_ret="${FUSION_COWORK_WORKSPACE_RETENTION_DAYS:-7}"
+        local ws_count
+        ws_count=$(find "${ws_dir}" -mindepth 1 -maxdepth 1 -type d -mtime "+${ws_ret}" 2>/dev/null | wc -l | tr -d ' ')
+        if [[ "${ws_count}" -gt 0 ]]; then
+            find "${ws_dir}" -mindepth 1 -maxdepth 1 -type d -mtime "+${ws_ret}" -exec rm -rf {} + 2>/dev/null || true
+        fi
+        log_info "Expired ${ws_count} run workspaces (${ws_ret}+ days)"
+    fi
+
     # Remove stale PID and socket
     if [[ -f "${PID_FILE}" ]] && ! is_running; then
         rm -f "${PID_FILE}"

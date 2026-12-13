@@ -194,7 +194,16 @@ class FileOutputNode(BaseNode):
         data = inputs.get("data", {})
         params = self.config.params
 
-        output_path = inputs.get("output_path", params.get("output_path", "~/Desktop/Output"))
+        explicit_path = inputs.get("output_path") or params.get("output_path")
+        if explicit_path:
+            output_path = explicit_path
+        else:
+            # issue #776: engine runs default the output dir to the per-run
+            # workspace; outside an engine run keep the legacy Desktop default
+            from ...engine.workspace import current_workspace
+
+            ws = current_workspace()
+            output_path = str(ws) if ws else "~/Desktop/Output"
         file_name = params.get("file_name", "report_{date}")
         fmt = params.get("format", "json")
         overwrite = params.get("overwrite", False)
