@@ -106,6 +106,12 @@ class AgentLoop:
             plan_mode if plan_mode is not None else os.environ.get("FUSION_COWORK_AGENT_PLAN", "") == "1"
         )
         self._auto_plan = os.environ.get("FUSION_COWORK_AGENT_AUTOPLAN", "") == "1"
+        # issue #778: cross-run memory — opt-in FUSION_COWORK_AGENT_MEMORY=1;
+        # the bridge itself additionally requires FUSION_MEMORY_API_KEY
+        # (from_env -> None = integration off). Retrieval injects a system
+        # message at run start, the interaction commits at DONE. All memory
+        # paths degrade silently (warn + continue) — never break the loop.
+        self._memory_enabled = os.environ.get("FUSION_COWORK_AGENT_MEMORY", "") == "1"
         if self._plan_enabled:
             self._system_prompt = self._system_prompt + "\n" + PLAN_PROMPT_SUFFIX
         # plan state machine: none (gate off) -> pending -> approved
@@ -152,6 +158,10 @@ class AgentLoop:
         self._plan_nudges = 0
         self._messages.append({"role": "user", "content": user_input})
         result.turns.append(AgentTurn(role="user", content=user_input))
+
+        # issue #778: recall relevant long-term memories into the run context
+        if self._memory_enabled:
+            await self._inject_memory(user_input)
 
         self._resolved_model = await self._resolve_model()
         logger.info(f"AgentLoop start, model={self._resolved_model}, max_steps={self._max_steps}")
@@ -272,6 +282,9 @@ class AgentLoop:
 
             if action.type == "DONE":
                 result.completed = True
+                # issue #778: write the interaction back to fusion-memory
+                if self._memory_enabled:
+                    await self._commit_memory(result)
                 logger.info(f"AgentLoop completed (step {step}): {action.message[:80]}")
                 break
             if action.type in ("REPLY", "ASK"):
@@ -370,6 +383,58 @@ class AgentLoop:
             logger.error(f"node execution failed {action.node}: {e}", exc_info=True)
             # i18n: user-facing
             return f"节点执行异常: {e}"  # i18n: user-facing
+
+    async def _inject_memory(self, user_input: str) -> None:
+        # issue #778: run-start recall — top-k memory blocks as a system
+        # message; bridge None (no API key) or any failure degrades silently
+        try:
+            from ..memory_bridge import MemoryBridge
+
+            bridge = MemoryBridge.from_env()
+            if bridge is None:
+                return
+            context = await bridge.retrieve_context(user_input, top_k=3, token_budget=1024)
+            if context:
+                self._messages.append({"role": "system", "content": f"[记忆参考] {context}"})  # i18n: user-facing
+                logger.info("agent-loop memory context injected")
+        except Exception as e:
+            logger.warning(f"agent-loop memory injection failed (degrading): {e}")
+
+    async def _commit_memory(self, result: AgentLoopResult) -> None:
+        # issue #778: run-end write-back — turns map onto the fm-core
+        # Interaction contract via build_interaction (execution-style shims)
+        try:
+            from types import SimpleNamespace
+
+            from ..memory_bridge import MemoryBridge
+
+            bridge = MemoryBridge.from_env()
+            if bridge is None:
+                return
+            steps = []
+            for t in result.turns:
+                if t.action and t.action.type in ("RUN_NODE", "SPAWN"):
+                    label = t.action.node or f"spawn({len(t.action.tasks)} tasks)"
+                    steps.append(
+                        SimpleNamespace(
+                            node_display_name="",
+                            node_name=label,
+                            status="success",
+                            summary=(t.observation or "")[:200],
+                        )
+                    )
+            interaction = MemoryBridge.build_interaction(
+                session_id=f"agent_loop_{id(self)}",
+                workflow_id="agent_loop",
+                workflow_name="Agent Loop",
+                description=next((t.content for t in result.turns if t.role == "user"), "")[:500],
+                steps=steps,
+                result_summary=result.turns[-1].content[:500] if result.turns else "",
+            )
+            await bridge.write_back(interaction)
+            logger.info("agent-loop memory interaction committed")
+        except Exception as e:
+            logger.warning(f"agent-loop memory commit failed (degrading): {e}")
 
     def _spawn_concurrency_cap(self) -> int:
         # issue #777: hard cap on parallel node tasks (default 4); SPAWN count
