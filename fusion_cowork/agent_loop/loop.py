@@ -1,10 +1,15 @@
 """Agent Loop core implementation - conversational autonomous decision loop.
 
 Flow:
-  user input -> LLM decides one step action (RUN_NODE/REPLY/ASK/DONE)
+  user input -> LLM decides one step action (RUN_NODE/REPLY/ASK/DONE, or PLAN
+  when the plan-first gate is on)
   -> on RUN_NODE, execute the NodeRegistry node and feed the observed result back into history
   -> keep deciding until DONE or user interruption
   -> a supplement message can be injected mid-run into the next decision round
+  -> issue #774: plan-first gate (FUSION_COWORK_AGENT_PLAN=1) — RUN_NODE does
+  not execute until the LLM produced a PLAN and the user approved it via
+  continue_after_plan(); FUSION_COWORK_AGENT_AUTOPLAN=1 records the plan but
+  does not pause. Absent env = old behavior (repo env-gate convention).
 
 Degraded: LLM unavailable -> return a degraded-explanation turn, degraded=True, no node executed.
 """
@@ -14,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
@@ -29,6 +35,7 @@ class AgentAction:
     node: str = ""
     params: Dict[str, Any] = field(default_factory=dict)
     message: str = ""
+    steps: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -46,6 +53,9 @@ class AgentLoopResult:
     interrupted: bool = False
     degraded: bool = False
     error: str = ""
+    # issue #774: plan-first — set when the loop paused on an unapproved plan
+    plan_pending: bool = False
+    plan: List[Dict[str, Any]] = field(default_factory=list)
 
 
 # ── AgentLoop ──
@@ -62,6 +72,13 @@ DEFAULT_SYSTEM_PROMPT = (
     "可用节点由系统注入。只输出 JSON, 不要多余文字。"  # i18n: user-facing
 )
 
+# issue #774: appended to the system prompt only when the plan-first gate is on
+PLAN_PROMPT_SUFFIX = (
+    "或者\n"  # i18n: user-facing
+    '{"type":"PLAN","steps":[{"node":"节点名","params":{...},"why":"理由"}],"message":"计划说明"} '  # i18n: user-facing
+    "输出覆盖任务全部步骤的完整执行计划。计划未经用户确认前不会执行任何节点。"  # i18n: user-facing
+)
+
 
 class AgentLoop:
     def __init__(
@@ -71,6 +88,7 @@ class AgentLoop:
         max_steps: int = 20,
         system_prompt: str = "",
         on_turn: Optional[Callable[[AgentTurn], None]] = None,
+        plan_mode: Optional[bool] = None,
     ):
         self._client = mlx_client
         if self._client is None:
@@ -80,6 +98,18 @@ class AgentLoop:
         self._model = model
         self._max_steps = max_steps
         self._system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
+        # issue #774: plan-first gate — constructor override > env; env absent = old behavior
+        self._plan_enabled = (
+            plan_mode if plan_mode is not None else os.environ.get("FUSION_COWORK_AGENT_PLAN", "") == "1"
+        )
+        self._auto_plan = os.environ.get("FUSION_COWORK_AGENT_AUTOPLAN", "") == "1"
+        if self._plan_enabled:
+            self._system_prompt = self._system_prompt + "\n" + PLAN_PROMPT_SUFFIX
+        # plan state machine: none (gate off) -> pending -> approved
+        self._plan_state = "none"
+        self._plan: List[Dict[str, Any]] = []
+        self._plan_nudges = 0
+        self._resolved_model = ""
         self._on_turn = on_turn
         self._messages: List[Dict[str, str]] = [{"role": "system", "content": self._system_prompt}]
         self._interrupted = False
@@ -113,12 +143,58 @@ class AgentLoop:
         self._messages = [{"role": "system", "content": self._system_prompt}]
         self._interrupted = False
         self._exec_handle = None
+        # issue #774: fresh plan state per run; gate on = waiting for the first PLAN
+        self._plan_state = "pending" if self._plan_enabled else "none"
+        self._plan = []
+        self._plan_nudges = 0
         self._messages.append({"role": "user", "content": user_input})
         result.turns.append(AgentTurn(role="user", content=user_input))
 
-        resolved_model = await self._resolve_model()
-        logger.info(f"AgentLoop start, model={resolved_model}, max_steps={self._max_steps}")
+        self._resolved_model = await self._resolve_model()
+        logger.info(f"AgentLoop start, model={self._resolved_model}, max_steps={self._max_steps}")
+        await self._run_loop(result)
+        return result
 
+    async def continue_after_plan(
+        self, approved: bool = True, steps: Optional[List[Dict[str, Any]]] = None
+    ) -> AgentLoopResult:
+        # issue #774: resume after the plan card — approved starts execution
+        # (optionally with user-modified steps), rejected sends the loop back
+        # to planning. Caller accumulates turns from both results.
+        result = AgentLoopResult()
+        if not approved:
+            self._plan_state = "pending"
+            self._plan = []
+            self._plan_nudges = 0
+            self._messages.append(
+                {
+                    "role": "user",
+                    "content": "[计划否决] 用户否决了计划, 请重新规划或用 ASK 向用户确认需求。",
+                }  # i18n: user-facing
+            )
+            result.turns.append(AgentTurn(role="user", content="[计划否决]"))  # i18n: user-facing
+            logger.info("plan rejected — loop returned to planning")
+        else:
+            self._plan_state = "approved"
+            if steps:
+                self._plan = steps
+                self._messages.append(
+                    {
+                        "role": "user",
+                        "content": f"[计划确认] 按用户修改后的计划执行: {json.dumps(steps, ensure_ascii=False)}",  # i18n: user-facing
+                    }
+                )
+                logger.info(f"plan approved with modifications: {len(steps)} steps")
+            else:
+                self._messages.append(
+                    {"role": "user", "content": "[计划确认] 计划已确认, 开始执行。"}
+                )  # i18n: user-facing
+                logger.info(f"plan approved: {len(self._plan)} steps")
+            result.turns.append(AgentTurn(role="user", content="[计划确认]"))  # i18n: user-facing
+        await self._run_loop(result)
+        return result
+
+    async def _run_loop(self, result: AgentLoopResult) -> None:
         for step in range(self._max_steps):
             if self._interrupted:
                 result.interrupted = True
@@ -133,7 +209,7 @@ class AgentLoop:
                 result.turns.append(AgentTurn(role="user", content=f"[补充] {supplement}"))  # i18n: user-facing
                 logger.info(f"user supplement injected: {supplement[:60]}")
 
-            action = await self._decide(resolved_model)
+            action = await self._decide(self._resolved_model)
             if action is None:
                 result.degraded = True
                 result.error = "LLM 决策失败 (降级)"  # i18n: user-facing
@@ -141,6 +217,49 @@ class AgentLoop:
                     AgentTurn(role="assistant", content="决策失败, LLM 不可用, 进入降级模式。")  # i18n: user-facing
                 )
                 break
+
+            # issue #774: PLAN — record the plan; pause for approval unless
+            # auto-plan. An empty/invalid plan degrades to REPLY.
+            if action.type == "PLAN":
+                if not action.steps:
+                    logger.warning("PLAN with empty steps — degrading to REPLY")
+                    continue
+                self._plan = action.steps
+                result.plan = action.steps
+                turn = AgentTurn(role="assistant", content=action.message, action=action)
+                result.turns.append(turn)
+                self._messages.append(
+                    {"role": "assistant", "content": json.dumps(_action_to_dict(action), ensure_ascii=False)}
+                )
+                if self._plan_state == "approved":
+                    # replan after approval — updated plan, keep executing
+                    logger.info(f"plan updated post-approval: {len(self._plan)} steps")
+                    continue
+                if self._auto_plan:
+                    self._plan_state = "approved"
+                    logger.info("auto-plan enabled — plan recorded, continuing without pause")
+                    continue
+                self._plan_state = "pending"
+                result.plan_pending = True
+                logger.info(f"plan pending approval: {len(self._plan)} steps")
+                break
+
+            # issue #774: gate — no node execution before an approved plan;
+            # nudge the LLM toward producing one, degrade-open after 2
+            # refusals so a stubborn model cannot deadlock the loop
+            if action.type == "RUN_NODE" and self._plan_state not in ("none", "approved"):
+                self._plan_nudges += 1
+                if self._plan_nudges <= 2:
+                    logger.info("RUN_NODE before approved plan — nudging for PLAN")
+                    self._messages.append(
+                        {
+                            "role": "system",
+                            "content": "[计划模式] 请先输出完整执行计划 (type=PLAN), 用户确认后才会执行。",
+                        }  # i18n: user-facing
+                    )
+                    continue
+                logger.warning("no PLAN produced after 2 nudges — degrading to direct execution")
+                self._plan_state = "approved"
 
             turn = AgentTurn(role="assistant", content=action.message, action=action)
             result.turns.append(turn)
@@ -174,8 +293,6 @@ class AgentLoop:
             result.turns.append(
                 AgentTurn(role="assistant", content=f"达到最大步数 {self._max_steps}, 循环停止。")  # i18n: user-facing
             )
-
-        return result
 
     async def _resolve_model(self) -> str:
         if self._model:
@@ -277,6 +394,7 @@ def _action_to_dict(action: AgentAction) -> Dict[str, Any]:
         "node": action.node,
         "params": action.params,
         "message": action.message,
+        "steps": action.steps,
     }
 
 
@@ -300,14 +418,19 @@ def _parse_action(raw: str) -> Optional[AgentAction]:
     if not isinstance(data, dict):
         return AgentAction(type="REPLY", message=str(raw)[:500])
     atype = str(data.get("type", "REPLY")).upper()
-    if atype not in ("RUN_NODE", "REPLY", "ASK", "DONE"):
+    if atype not in ("RUN_NODE", "REPLY", "ASK", "DONE", "PLAN"):
         atype = "REPLY"
     params = data.get("params", {})
     if not isinstance(params, dict):
         params = {}
+    steps = data.get("steps", [])
+    if not isinstance(steps, list):
+        steps = []
+    steps = [s for s in steps if isinstance(s, dict)]
     return AgentAction(
         type=atype,
         node=str(data.get("node", "")),
         params=params,
         message=str(data.get("message", "")),
+        steps=steps,
     )

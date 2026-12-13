@@ -232,6 +232,11 @@ class FileOutputNode(BaseNode):
                 summary="授权文件夹外路径被拦截",  # i18n: user-facing
             )
 
+        # issue #775: journal pre-write state so the run's file effects can be rolled back
+        from ...engine.rollback import mark_created, snapshot_before
+
+        snapshot_before(out_path, op="write")
+
         try:
             if fmt == "json":
                 import json as j
@@ -245,6 +250,9 @@ class FileOutputNode(BaseNode):
                 out_path.write_text(content, encoding="utf-8")
             else:
                 out_path.write_text(str(data), encoding="utf-8")
+
+            # issue #775: attach the created-file hash for create-case rollback
+            mark_created(out_path)
 
             return NodeResult(
                 status=NodeStatus.SUCCESS,

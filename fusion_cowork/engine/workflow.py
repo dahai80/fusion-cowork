@@ -55,6 +55,10 @@ from .permission_manager import (
     set_approval_evidence,
 )
 from .retry_advisory import is_model_executing, retry_amplification_warnings
+
+# issue #775: file-effect rollback — nodes journal pre-write state via this
+# run identity; set/reset around the executor.execute call sites below
+from .rollback import run_ids_var as _rollback_run_ids
 from .step_failure_class import classify_step_failure
 
 try:  # issue #527: the HITL approval queue follows the shared kernel HumanGate contract (fusion-harness #66)
@@ -2313,6 +2317,7 @@ class WorkflowEngine:
                             if self._effect_journal is not None
                             else None
                         )
+                        rollback_token = _rollback_run_ids.set((exec_id, node_id))
                         try:
                             if timeout > 0:
                                 result = await asyncio.wait_for(
@@ -2321,6 +2326,7 @@ class WorkflowEngine:
                             else:
                                 result = await executor.execute(node, node_input, ctx)
                         finally:
+                            _rollback_run_ids.reset(rollback_token)
                             _current_effect_receipts.reset(receipts_token)
                             _current_engine.reset(engine_token)
                         if result.status == NodeStatus.FAILED:
@@ -2422,6 +2428,7 @@ class WorkflowEngine:
                             if self._effect_journal is not None
                             else None
                         )
+                        rollback_token2 = _rollback_run_ids.set((exec_id, node_id))
                         try:
                             if timeout > 0:
                                 result = await asyncio.wait_for(
@@ -2430,6 +2437,7 @@ class WorkflowEngine:
                             else:
                                 result = await executor.execute(node, node_input, ctx2)
                         finally:
+                            _rollback_run_ids.reset(rollback_token2)
                             _current_effect_receipts.reset(receipts_token2)
                             _current_engine.reset(engine_token2)
                         if result.status == NodeStatus.FAILED:

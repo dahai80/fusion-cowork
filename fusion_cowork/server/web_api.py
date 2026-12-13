@@ -3504,6 +3504,20 @@ def create_web_app(
             )  # i18n: user-facing
         return {"status": "running", "run_id": run_id}
 
+    # ── issue #775: file-effect rollback for the default local backend ──
+    @app.post("/api/runs/{run_id}/rollback")
+    async def runs_rollback(run_id: str):
+        from ..engine.rollback import get_file_effect_journal, rollback_execution
+
+        journal = get_file_effect_journal()
+        if not journal.effects(run_id):
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "no_effects", "message": f"该运行没有可回滚的文件副作用: {run_id}"},  # i18n: user-facing
+            )  # i18n: user-facing
+        report = rollback_execution(run_id, journal)
+        return report.to_dict()
+
     # ── W9 delivery review: successful runs pending_review → approved/rejected (node-level guard approvals belong to W19 separately) ──
     @app.post("/api/runs/{run_id}/review")
     async def runs_review(run_id: str, body: Dict[str, Any]):
