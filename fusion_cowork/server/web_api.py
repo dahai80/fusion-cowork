@@ -3522,7 +3522,10 @@ def create_web_app(
         if not journal.effects(run_id):
             raise HTTPException(
                 status_code=404,
-                detail={"code": "no_effects", "message": f"该运行没有可回滚的文件副作用: {run_id}"},  # i18n: user-facing
+                detail={
+                    "code": "no_effects",
+                    "message": f"该运行没有可回滚的文件副作用: {run_id}",
+                },  # i18n: user-facing
             )  # i18n: user-facing
         report = rollback_execution(run_id, journal)
         return report.to_dict()
