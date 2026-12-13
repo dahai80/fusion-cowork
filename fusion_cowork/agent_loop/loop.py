@@ -71,6 +71,8 @@ DEFAULT_SYSTEM_PROMPT = (
     '{"type":"ASK","message":"向用户提问"} 需要用户补充信息; 或\n'  # i18n: user-facing
     '{"type":"SPAWN","tasks":[{"node":"节点名","params":{...},"label":"任务名"}],"message":"说明"} '  # i18n: user-facing
     "并行执行多个互不依赖的节点 (受并发上限约束); 或\n"  # i18n: user-facing
+    '{"type":"USE_BROWSER","params":{"action":"navigate|click|fill|fill_form|snapshot|screenshot",...},"message":"说明"} '  # i18n: user-facing
+    "执行一步浏览器操作 (变更动作后自动附带页面快照); 或\n"  # i18n: user-facing
     '{"type":"DONE","message":"任务完成总结"} 结束。\n'  # i18n: user-facing
     "可用节点由系统注入。只输出 JSON, 不要多余文字。"  # i18n: user-facing
 )
@@ -81,6 +83,23 @@ PLAN_PROMPT_SUFFIX = (
     '{"type":"PLAN","steps":[{"node":"节点名","params":{...},"why":"理由"}],"message":"计划说明"} '  # i18n: user-facing
     "输出覆盖任务全部步骤的完整执行计划。计划未经用户确认前不会执行任何节点。"  # i18n: user-facing
 )
+
+# issue #780: browser verb -> NodeRegistry node. The CDP nodes are the single
+# browser implementation (fusion-browser via FUSION_BROWSER_CDP or external
+# Chrome :9222); USE_BROWSER is convenience + auto-snapshot on top, not a new
+# capability — RUN_NODE could already drive these nodes. cdp_* are
+# HIGH_RISK_NODES; with the #774 plan gate on, browser steps are user-approved
+# upfront via the plan card.
+BROWSER_STEP_NODES: Dict[str, str] = {
+    "navigate": "cdp_navigate",
+    "snapshot": "cdp_snapshot",
+    "click": "cdp_click",
+    "fill": "cdp_fill",
+    "fill_form": "cdp_fill_form",
+    "screenshot": "cdp_screenshot",
+}
+# mutating steps get a fresh page snapshot appended to the observation
+BROWSER_MUTATING_STEPS = frozenset({"navigate", "click", "fill", "fill_form"})
 
 
 class AgentLoop:
@@ -260,7 +279,7 @@ class AgentLoop:
             # issue #774/#777: gate — no execution (node or spawn) before an
             # approved plan; nudge the LLM toward producing one, degrade-open
             # after 2 refusals so a stubborn model cannot deadlock the loop
-            if action.type in ("RUN_NODE", "SPAWN") and self._plan_state not in ("none", "approved"):
+            if action.type in ("RUN_NODE", "SPAWN", "USE_BROWSER") and self._plan_state not in ("none", "approved"):
                 self._plan_nudges += 1
                 if self._plan_nudges <= 2:
                     logger.info(f"{action.type} before approved plan — nudging for PLAN")
@@ -311,6 +330,17 @@ class AgentLoop:
                 turn.observation = observation
                 # i18n: user-facing
                 self._messages.append({"role": "system", "content": f"[并行观察] {observation}"})  # i18n: user-facing
+                if self._on_turn:
+                    self._on_turn(turn)
+            elif action.type == "USE_BROWSER":
+                # issue #780: one browser step via the CDP nodes; mutating
+                # steps auto-attach a fresh page snapshot so the model sees
+                # the post-action state (snapshot→act loop). Gated by the
+                # plan-first gate like every other execution action.
+                observation = await self._execute_browser_step(action)
+                turn.observation = observation
+                # i18n: user-facing
+                self._messages.append({"role": "system", "content": f"[浏览器观察] {observation}"})  # i18n: user-facing
                 if self._on_turn:
                     self._on_turn(turn)
             else:
@@ -413,8 +443,13 @@ class AgentLoop:
                 return
             steps = []
             for t in result.turns:
-                if t.action and t.action.type in ("RUN_NODE", "SPAWN"):
-                    label = t.action.node or f"spawn({len(t.action.tasks)} tasks)"
+                if t.action and t.action.type in ("RUN_NODE", "SPAWN", "USE_BROWSER"):
+                    if t.action.type == "SPAWN":
+                        label = f"spawn({len(t.action.tasks)} tasks)"
+                    elif t.action.type == "USE_BROWSER":
+                        label = f"browser:{t.action.params.get('action', '')}"
+                    else:
+                        label = t.action.node
                     steps.append(
                         SimpleNamespace(
                             node_display_name="",
@@ -475,6 +510,45 @@ class AgentLoop:
             else:
                 out.append(r)
         return json.dumps({"tasks": out, "cap": cap}, ensure_ascii=False)
+
+    async def _execute_browser_step(self, action: AgentAction) -> str:
+        # issue #780: execute one browser verb against the mapped CDP node;
+        # mutating steps append the fresh a11y-tree snapshot as "page_state"
+        # so the model can decide the next step from post-action reality
+        params = action.params or {}
+        verb = str(params.get("action", "")).lower()
+        node_name = BROWSER_STEP_NODES.get(verb)
+        if not node_name:
+            available = ", ".join(sorted(BROWSER_STEP_NODES))
+            logger.warning(f"unknown browser action: {verb}")
+            return json.dumps({"error": f"未知浏览器动作: {verb} (可用: {available})"}, ensure_ascii=False)
+        try:
+            from ..engine.node import NodeRegistry
+
+            if NodeRegistry.get(NodeRegistry.resolve_alias(node_name)) is None:
+                raise LookupError(node_name)
+        except Exception:
+            return json.dumps({"error": f"浏览器节点未注册: {node_name} (CDP 环境不可用?)"}, ensure_ascii=False)
+        sub = AgentAction(type="RUN_NODE", node=node_name, params={k: v for k, v in params.items() if k != "action"})
+        observation = await self._execute_node(sub)
+        if verb not in BROWSER_MUTATING_STEPS:
+            return observation
+        try:
+            obs_data = json.loads(observation)
+        except json.JSONDecodeError:
+            return observation
+        if obs_data.get("status") != "success":
+            return observation
+        try:
+            snap = await self._execute_node(
+                AgentAction(type="RUN_NODE", node=BROWSER_STEP_NODES["snapshot"], params={})
+            )
+            snap_data = json.loads(snap)
+        except Exception as e:
+            logger.debug(f"auto-snapshot after browser step failed: {e}")
+            return observation
+        obs_data["page_state"] = snap_data
+        return json.dumps(obs_data, ensure_ascii=False)
 
     async def _drain_supplement(self) -> str:
         try:
@@ -539,7 +613,7 @@ def _parse_action(raw: str) -> Optional[AgentAction]:
     if not isinstance(data, dict):
         return AgentAction(type="REPLY", message=str(raw)[:500])
     atype = str(data.get("type", "REPLY")).upper()
-    if atype not in ("RUN_NODE", "REPLY", "ASK", "DONE", "PLAN", "SPAWN"):
+    if atype not in ("RUN_NODE", "REPLY", "ASK", "DONE", "PLAN", "SPAWN", "USE_BROWSER"):
         atype = "REPLY"
     params = data.get("params", {})
     if not isinstance(params, dict):
