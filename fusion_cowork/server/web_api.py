@@ -3270,6 +3270,15 @@ def create_web_app(
     # read-only, no new accounting: the funnel (engine BudgetTracker) is the source of
     # truth for limits/hard-stop; per-run token usage comes from the existing rollup.
     # No funnel wired = limits null (badge stays unrendered rather than faked).
+    # ── issue #779: pre-run spend estimate for the Ask/Delegate confirm card ──
+    @app.post("/api/ai/estimate-spend")
+    async def ai_estimate_spend(body: Dict[str, Any]):
+        from ..engine.spend_estimate import estimate_workflow_spend
+
+        payload = body if isinstance(body, dict) else {}
+        engine = getattr(runs, "_engine", None)
+        return estimate_workflow_spend(engine, str(payload.get("workflow_id") or ""))
+
     @app.get("/api/runs/{run_id}/budget")
     async def runs_budget(run_id: str):
         record = runs.get(run_id)
