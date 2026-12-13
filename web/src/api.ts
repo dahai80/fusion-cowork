@@ -217,6 +217,45 @@ export interface RunArtifact {
     citations?: CitationRef[];
 }
 
+// issue #776/#782: run workspace file browser (backend safe_resolve does the
+// anti-traversal enforcement; the UI only renders what the server returned)
+export interface RunFileEntry {
+    name: string;
+    path: string;
+    is_dir: boolean;
+    size: number;
+    modified: number;
+}
+
+export interface RunFileListing {
+    execution_id: string;
+    path: string;
+    entries: RunFileEntry[];
+    truncated: boolean;
+    root: string;
+}
+
+export interface RunFileContent {
+    execution_id: string;
+    path: string;
+    content: string;
+    truncated: boolean;
+    size: number;
+}
+
+// issue #779/#782: pre-run spend estimate — estimable=false carries an honest
+// reason (no_workflow_id / engine_unavailable / no_token_history /
+// price_not_configured), never a fabricated number
+export interface SpendEstimate {
+    estimable: boolean;
+    reason?: string;
+    samples: number;
+    workflow_id?: string;
+    tokens?: { mean: number; min: number; max: number };
+    spend_usd?: number;
+    spend_estimable?: boolean;
+}
+
 export interface TemplateInfo {
     id: string;
     name: string;
@@ -816,6 +855,15 @@ export const api = {
     cancelRun: (id: string) => post<{ status: string }>(`/api/runs/${encodeURIComponent(id)}/cancel`),
     pauseRun: (id: string) => post<{ status: string }>(`/api/runs/${encodeURIComponent(id)}/pause`),
     resumeRun: (id: string) => post<{ status: string }>(`/api/runs/${encodeURIComponent(id)}/resume`),
+    // issue #776/#782: run workspace files — 404 no_workspace / 400 bad_path come back as errors
+    runFiles: (id: string, path = '') =>
+        get<RunFileListing>(
+            `/api/runs/${encodeURIComponent(id)}/files${path ? `?path=${encodeURIComponent(path)}` : ''}`
+        ),
+    runFileContent: (id: string, path: string) =>
+        get<RunFileContent>(`/api/runs/${encodeURIComponent(id)}/files/content?path=${encodeURIComponent(path)}`),
+    // issue #779/#782: pre-run spend estimate for the run confirm card
+    estimateSpend: (workflowId: string) => post<SpendEstimate>('/api/ai/estimate-spend', { workflow_id: workflowId }),
     // issue #226: rerun terminal runs from a given step — the new run links back to the original run
     resumeRunFrom: (id: string, nodeId: string) =>
         post<{ run_id: string; resumed_from: string; resume_of: string; snapshot_steps: number }>(

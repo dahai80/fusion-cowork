@@ -13,6 +13,11 @@ os.environ.setdefault("FUSION_COWORK_HITL_PAUSE", "0")
 # suite at a temp dir instead of reading/writing the real ~/.fusion-cowork/hitl_gate
 os.environ.setdefault("FUSION_COWORK_HITL_GATE_DIR", tempfile.mkdtemp(prefix="fc_hitl_gate_"))
 
+# issue #776: per-run workspaces default ON — pin the suite to OFF so engine tests
+# don't litter ~/.fusion-cowork/workspaces; workspace tests delenv to exercise
+# default-ON (same pattern as the #187 HITL pin)
+os.environ.setdefault("FUSION_COWORK_RUN_WORKSPACE", "0")
+
 # issue #429: CI runs shards via pytest-split — a shard no longer guarantees collecting the test
 # files that call import_all_nodes(), so node-registry assertions (72 nodes etc.) need suite-level full registration
 from fusion_cowork.nodes import import_all_nodes

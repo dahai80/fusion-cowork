@@ -159,6 +159,8 @@ class DeskRPCServer:
             "desk.workflow.status": self._handle_workflow_status,
             "desk.workflow.cancel": self._handle_workflow_cancel,
             "desk.workflow.compile": self._handle_workflow_compile,
+            # Run file-effect rollback (issue #775)
+            "desk.run.rollback": self._handle_run_rollback,
             # Templates
             "desk.template.list": self._handle_template_list,
             "desk.template.get": self._handle_template_get,
@@ -1469,6 +1471,21 @@ class DeskRPCServer:
         tenant_id = params.get("tenant_id", "default")
         ok = await self._permission_manager.confirm_guard(action_id, approved, approved_by, tenant_id)
         return {"action_id": action_id, "confirmed": ok}
+
+    async def _handle_run_rollback(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        # issue #775: reverse-restore the file effects journaled during a run
+        execution_id = params.get("execution_id", "")
+        if not execution_id:
+            # i18n: user-facing
+            return {"error": "execution_id 必填"}
+        from ..engine.rollback import get_file_effect_journal, rollback_execution
+
+        journal = get_file_effect_journal()
+        if not journal.effects(execution_id):
+            # i18n: user-facing
+            return {"error": f"该运行没有可回滚的文件副作用: {execution_id}", "code": "no_effects"}
+        report = rollback_execution(execution_id, journal)
+        return report.to_dict()
 
     # ── Collaboration space ──
 

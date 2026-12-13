@@ -1311,6 +1311,11 @@ class ApplyEditNode(BaseNode):
                 backup_path = path.with_suffix(f"{path.suffix}.bak")
                 _atomic_write_text(backup_path, content)
 
+            # issue #775: journal pre-edit state so the run's file effects can be rolled back
+            from ...engine.rollback import snapshot_before
+
+            snapshot_before(path, op="edit")
+
             # Write the modification (E-4: atomic write)
             _atomic_write_text(path, new_content)
 

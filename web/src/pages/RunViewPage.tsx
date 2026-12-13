@@ -13,6 +13,9 @@ import { useEffect, useState } from 'react';
 import {
     type ArtifactCardData,
     type GuardApproval,
+    type RunFileContent,
+    type RunFileEntry,
+    type RunFileListing,
     type RunRecord,
     type RunStep,
     type SpaceArtifact,
@@ -29,6 +32,7 @@ import {
 } from '../composer';
 import { useT } from '../i18n';
 import { isPipelineRun } from '../pipeline';
+import { breadcrumbEntries, formatEntrySize, parentPath, previewSupported } from '../runfiles';
 import { runHistoryActions } from '../runstatus';
 import {
     applyMatchOverrides,
@@ -701,6 +705,8 @@ export function RunViewPage({ runId }: { runId: string }) {
                         active={record.status === 'running' || record.status === 'pending'}
                         reviewStatus={record.review?.status ?? null}
                     />
+                    {/* issue #776/#782: per-run workspace Files panel (hidden honestly for runs without one) */}
+                    <RunWorkspaceFiles runId={runId} />
                 </div>
 
                 {/* workspace drawer (M6) — Space artifacts of the directory the run belongs to */}
@@ -1303,6 +1309,160 @@ function MatchVerdictCard({
                     )}
                 </div>
             ) : null}
+        </div>
+    );
+}
+
+// issue #776/#782: run workspace Files panel — browse the per-run workspace
+// directory (engine/workspace.py) with breadcrumb navigation and text preview.
+// The server owns anti-traversal enforcement; the UI renders responses as-is.
+// A 404 (no workspace: feature off or legacy run) hides the panel honestly.
+function RunWorkspaceFiles({ runId }: { runId: string }) {
+    const t = useT();
+    const [path, setPath] = useState('');
+    const [listing, setListing] = useState<RunFileListing | null>(null);
+    const [preview, setPreview] = useState<RunFileContent | null>(null);
+    const [error, setError] = useState('');
+    const [hidden, setHidden] = useState(false);
+    const [loading, setLoading] = useState(true);
+
+    useEffect(() => {
+        let cancelled = false;
+        setLoading(true);
+        setError('');
+        api.runFiles(runId, path)
+            .then((res) => {
+                if (cancelled) return;
+                setListing(res);
+                setPreview(null);
+            })
+            .catch((e) => {
+                if (cancelled) return;
+                if ((e as { status?: number })?.status === 404) {
+                    setHidden(true);
+                    return;
+                }
+                setError(e instanceof Error ? e.message : String(e));
+                setListing(null);
+            })
+            .finally(() => {
+                if (!cancelled) setLoading(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [runId, path]);
+
+    if (hidden) return null;
+
+    function openEntry(entry: RunFileEntry) {
+        if (entry.is_dir) {
+            setPreview(null);
+            setPath(entry.path);
+            return;
+        }
+        if (!previewSupported(entry.name)) {
+            setError(t('该文件类型不支持预览', 'Preview not supported for this file type')); // i18n: user-facing
+            return;
+        }
+        setError('');
+        api.runFileContent(runId, entry.path)
+            .then((res) => setPreview(res))
+            .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    }
+
+    const crumbs = breadcrumbEntries(path);
+    return (
+        <div className="rounded-lg border border-border bg-bg-elevated p-3">
+            <div className="flex items-center justify-between pb-2">
+                <div className="text-xs font-medium text-text-primary">
+                    {t('运行工作区', 'Run workspace') /*// i18n: user-facing*/}
+                </div>
+                {listing?.truncated ? (
+                    <span className="text-[10px] text-text-muted">
+                        {t('条目过多已截断', 'Entry list truncated') /*// i18n: user-facing*/}
+                    </span>
+                ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-1 pb-2 text-[11px]">
+                <button
+                    type="button"
+                    className="rounded px-1 text-accent hover:underline"
+                    onClick={() => {
+                        setPreview(null);
+                        setPath('');
+                    }}
+                >
+                    {t('根目录', 'Root') /*// i18n: user-facing*/}
+                </button>
+                {crumbs.map((c) => (
+                    <span key={c.path} className="flex items-center gap-1">
+                        <span className="text-text-muted">/</span>
+                        <button
+                            type="button"
+                            className="rounded px-1 text-accent hover:underline"
+                            onClick={() => {
+                                setPreview(null);
+                                setPath(c.path);
+                            }}
+                        >
+                            {c.name}
+                        </button>
+                    </span>
+                ))}
+            </div>
+            {loading ? (
+                <SkeletonLines rows={3} />
+            ) : error ? (
+                <div className="text-xs text-error">{error}</div>
+            ) : (
+                <div className="space-y-1">
+                    {path ? (
+                        <button
+                            type="button"
+                            className="block w-full rounded border border-border px-2 py-1 text-left text-xs text-text-secondary hover:bg-bg-muted"
+                            onClick={() => {
+                                setPreview(null);
+                                setPath(parentPath(path));
+                            }}
+                        >
+                            ../
+                        </button>
+                    ) : null}
+                    {(listing?.entries ?? []).map((e) => (
+                        <button
+                            key={e.path}
+                            type="button"
+                            className="flex w-full items-center justify-between rounded border border-border px-2 py-1 text-left text-xs text-text-primary hover:bg-bg-muted"
+                            onClick={() => openEntry(e)}
+                        >
+                            <span className="truncate">
+                                {e.is_dir ? '📁' : '📄'} {e.name}
+                            </span>
+                            <span className="pl-2 text-[10px] text-text-muted">
+                                {formatEntrySize(e.size, e.is_dir)}
+                            </span>
+                        </button>
+                    ))}
+                    {preview ? (
+                        <div className="mt-2 rounded border border-border bg-bg p-2">
+                            <div className="flex items-center justify-between pb-1">
+                                <span className="font-mono text-[10px] text-text-muted">{preview.path}</span>
+                                <button
+                                    type="button"
+                                    className="text-[10px] text-accent hover:underline"
+                                    onClick={() => setPreview(null)}
+                                >
+                                    {t('关闭预览', 'Close preview') /*// i18n: user-facing*/}
+                                </button>
+                            </div>
+                            <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-[11px] text-text-secondary">
+                                {preview.truncated ? `${preview.content}\n…` : preview.content}
+                            </pre>
+                        </div>
+                    ) : null}
+                </div>
+            )}
         </div>
     );
 }

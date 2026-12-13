@@ -1,9 +1,10 @@
 import { ConfirmDialog, DataTable, EmptyState, ErrorState, SkeletonLines } from '@fusion/web-ui';
 import { useAutoRetry } from '@fusion/web-ui';
 import { useState } from 'react';
-import { type WorkflowListItem, api } from '../api';
+import { type SpendEstimate, type WorkflowListItem, api } from '../api';
 import { useT } from '../i18n';
 import { sdk } from '../sdk';
+import { spendEstimateLine } from '../spend';
 
 function fmtTime(ts: number, lang: 'zh' | 'en'): string {
     if (!ts) return '—';
@@ -15,16 +16,38 @@ export function WorkflowsPage({ onEdit }: { onEdit: (id: string) => void }) {
     const lang = sdk.i18n.lang();
     const [reloadKey, setReloadKey] = useState(0);
     const [pendingDelete, setPendingDelete] = useState<WorkflowListItem | null>(null);
+    // issue #779/#782: run confirm card carries the pre-run spend estimate —
+    // fetched on click; estimable=false shows the honest degradation reason
+    const [pendingRun, setPendingRun] = useState<WorkflowListItem | null>(null);
+    const [estimate, setEstimate] = useState<SpendEstimate | null>(null);
+    const [running, setRunning] = useState(false);
     const { data, error, loading, attempt, manualRetry } = useAutoRetry(() => api.workflows(), [reloadKey]);
 
     async function runFlow(row: WorkflowListItem) {
+        setPendingRun(row);
+        setEstimate(null);
         try {
-            const res = await api.startRun({ workflow_id: row.id, name: row.name });
+            const est = await api.estimateSpend(row.id);
+            setEstimate(est);
+        } catch {
+            // estimate is advisory — never block the run on it
+            setEstimate(null);
+        }
+    }
+
+    async function confirmRun() {
+        if (!pendingRun || running) return;
+        setRunning(true);
+        try {
+            const res = await api.startRun({ workflow_id: pendingRun.id, name: pendingRun.name });
             console.info(`[cowork-web] run started: ${res.run_id}`);
+            setPendingRun(null);
             window.location.hash = '#/runs';
         } catch (e) {
             console.error('[cowork-web] run failed', e);
             sdk.toast.show({ level: 'error', message: t('运行提交失败', 'Failed to submit run') }); // i18n: user-facing
+        } finally {
+            setRunning(false);
         }
     }
 
@@ -155,6 +178,20 @@ export function WorkflowsPage({ onEdit }: { onEdit: (id: string) => void }) {
                 cancelLabel={t('取消', 'Cancel')} // i18n: user-facing
                 onConfirm={() => void confirmDelete()}
                 onCancel={() => setPendingDelete(null)}
+            />
+            {/* issue #779/#782: run confirm card with the pre-run spend estimate line */}
+            <ConfirmDialog
+                open={pendingRun !== null}
+                title={t('运行工作流', 'Run workflow')} // i18n: user-facing
+                description={
+                    estimate
+                        ? `${pendingRun?.name ?? ''}\n${spendEstimateLine(estimate, t)}`
+                        : t(`运行「${pendingRun?.name ?? ''}」?`, `Run "${pendingRun?.name ?? ''}"?`)
+                }
+                confirmLabel={t('确认运行', 'Run') /*// i18n: user-facing*/}
+                cancelLabel={t('取消', 'Cancel') /*// i18n: user-facing*/}
+                onConfirm={() => void confirmRun()}
+                onCancel={() => setPendingRun(null)}
             />
         </div>
     );
