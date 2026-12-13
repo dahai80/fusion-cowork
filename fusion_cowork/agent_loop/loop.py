@@ -36,6 +36,7 @@ class AgentAction:
     params: Dict[str, Any] = field(default_factory=dict)
     message: str = ""
     steps: List[Dict[str, Any]] = field(default_factory=list)
+    tasks: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -68,6 +69,8 @@ DEFAULT_SYSTEM_PROMPT = (
     "执行一个节点; 或\n"  # i18n: user-facing
     '{"type":"REPLY","message":"回复用户"} 直接回复; 或\n'  # i18n: user-facing
     '{"type":"ASK","message":"向用户提问"} 需要用户补充信息; 或\n'  # i18n: user-facing
+    '{"type":"SPAWN","tasks":[{"node":"节点名","params":{...},"label":"任务名"}],"message":"说明"} '  # i18n: user-facing
+    "并行执行多个互不依赖的节点 (受并发上限约束); 或\n"  # i18n: user-facing
     '{"type":"DONE","message":"任务完成总结"} 结束。\n'  # i18n: user-facing
     "可用节点由系统注入。只输出 JSON, 不要多余文字。"  # i18n: user-facing
 )
@@ -244,13 +247,13 @@ class AgentLoop:
                 logger.info(f"plan pending approval: {len(self._plan)} steps")
                 break
 
-            # issue #774: gate — no node execution before an approved plan;
-            # nudge the LLM toward producing one, degrade-open after 2
-            # refusals so a stubborn model cannot deadlock the loop
-            if action.type == "RUN_NODE" and self._plan_state not in ("none", "approved"):
+            # issue #774/#777: gate — no execution (node or spawn) before an
+            # approved plan; nudge the LLM toward producing one, degrade-open
+            # after 2 refusals so a stubborn model cannot deadlock the loop
+            if action.type in ("RUN_NODE", "SPAWN") and self._plan_state not in ("none", "approved"):
                 self._plan_nudges += 1
                 if self._plan_nudges <= 2:
-                    logger.info("RUN_NODE before approved plan — nudging for PLAN")
+                    logger.info(f"{action.type} before approved plan — nudging for PLAN")
                     self._messages.append(
                         {
                             "role": "system",
@@ -283,6 +286,18 @@ class AgentLoop:
                 turn.observation = observation
                 # i18n: user-facing
                 self._messages.append({"role": "system", "content": f"[节点观察] {observation}"})  # i18n: user-facing
+                if self._on_turn:
+                    self._on_turn(turn)
+            elif action.type == "SPAWN":
+                # issue #777: parallel independent node tasks — each result is
+                # fed back as a labeled observation; empty tasks degrade to REPLY
+                if not action.tasks:
+                    logger.warning("SPAWN with empty tasks — degrading to REPLY")
+                    continue
+                observation = await self._spawn_tasks(action)
+                turn.observation = observation
+                # i18n: user-facing
+                self._messages.append({"role": "system", "content": f"[并行观察] {observation}"})  # i18n: user-facing
                 if self._on_turn:
                     self._on_turn(turn)
             else:
@@ -356,6 +371,46 @@ class AgentLoop:
             # i18n: user-facing
             return f"节点执行异常: {e}"  # i18n: user-facing
 
+    def _spawn_concurrency_cap(self) -> int:
+        # issue #777: hard cap on parallel node tasks (default 4); SPAWN count
+        # above the cap runs in waves through the semaphore
+        try:
+            cap = int(os.environ.get("FUSION_COWORK_AGENT_SPAWN_CAP", "4"))
+        except ValueError:
+            cap = 4
+        return max(1, cap)
+
+    async def _spawn_tasks(self, action: AgentAction) -> str:
+        # issue #777: run the SPAWN tasks concurrently (semaphore-capped);
+        # one task's failure must not sink the others (gather isolation),
+        # mirroring the per-task observation contract of RUN_NODE
+        cap = self._spawn_concurrency_cap()
+        semaphore = asyncio.Semaphore(cap)
+        logger.info(f"SPAWN {len(action.tasks)} tasks, cap={cap}")
+
+        async def run_one(index: int, task: Dict[str, Any]) -> Dict[str, Any]:
+            node = str(task.get("node", ""))
+            label = str(task.get("label") or node)
+            params = task.get("params")
+            if not isinstance(params, dict):
+                params = {}
+            async with semaphore:
+                sub = AgentAction(type="RUN_NODE", node=node, params=params)
+                observation = await self._execute_node(sub)
+            return {"index": index, "label": label, "node": node, "observation": observation}
+
+        results = await asyncio.gather(
+            *(run_one(i, t) for i, t in enumerate(action.tasks) if isinstance(t, dict)),
+            return_exceptions=True,
+        )
+        out: List[Dict[str, Any]] = []
+        for i, r in enumerate(results):
+            if isinstance(r, Exception):
+                out.append({"index": i, "error": str(r)})
+            else:
+                out.append(r)
+        return json.dumps({"tasks": out, "cap": cap}, ensure_ascii=False)
+
     async def _drain_supplement(self) -> str:
         try:
             return await asyncio.wait_for(self._supplement_queue.get(), timeout=0.01)
@@ -395,6 +450,7 @@ def _action_to_dict(action: AgentAction) -> Dict[str, Any]:
         "params": action.params,
         "message": action.message,
         "steps": action.steps,
+        "tasks": action.tasks,
     }
 
 
@@ -418,7 +474,7 @@ def _parse_action(raw: str) -> Optional[AgentAction]:
     if not isinstance(data, dict):
         return AgentAction(type="REPLY", message=str(raw)[:500])
     atype = str(data.get("type", "REPLY")).upper()
-    if atype not in ("RUN_NODE", "REPLY", "ASK", "DONE", "PLAN"):
+    if atype not in ("RUN_NODE", "REPLY", "ASK", "DONE", "PLAN", "SPAWN"):
         atype = "REPLY"
     params = data.get("params", {})
     if not isinstance(params, dict):
@@ -427,10 +483,15 @@ def _parse_action(raw: str) -> Optional[AgentAction]:
     if not isinstance(steps, list):
         steps = []
     steps = [s for s in steps if isinstance(s, dict)]
+    tasks = data.get("tasks", [])
+    if not isinstance(tasks, list):
+        tasks = []
+    tasks = [t for t in tasks if isinstance(t, dict)]
     return AgentAction(
         type=atype,
         node=str(data.get("node", "")),
         params=params,
         message=str(data.get("message", "")),
         steps=steps,
+        tasks=tasks,
     )
