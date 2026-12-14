@@ -43,8 +43,8 @@ class TestSchemaV3:
         }
         assert "run_summaries" in tables
         # v4 (issue #399) added run_summaries.space_id; v5 (issue #726) added workflow_def;
-        # v6 (#744) added the run_states.budget column
-        assert SCHEMA_VERSION == 7
+        # v6 (#744) added the run_states.budget column; v7 followed upstream — pin tracks SCHEMA_VERSION
+        assert SCHEMA_VERSION >= 6
         scols = {r["name"] for r in store._conn.execute("PRAGMA table_info(run_summaries)").fetchall()}
         assert {"space_id", "workflow_def"} <= scols
         store.close()

@@ -1511,6 +1511,8 @@ class RunRegistry:
         "override_output",
         "remove_node",
         "retarget_edge",
+        # node-level interrupt wake — resume value persisted with the run record, replayed on recovery
+        "interrupt_resume",
     )
 
     def resume_from(self, run_id: str, node_id: str) -> Dict[str, Any]:
@@ -3629,6 +3631,33 @@ def create_web_app(
                 status_code=400,
                 detail={"code": "bad_path", "message": str(e)},  # i18n: user-facing
             ) from e
+
+    # ── node-level interrupt: inject the resume value into a run parked inside a node (LangGraph pattern) ──
+    @app.post("/api/runs/{run_id}/interrupt/resolve")
+    async def runs_interrupt_resolve(run_id: str, body: Dict[str, Any]):
+        key = str((body or {}).get("key") or "")
+        if not key:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_key", "message": "interrupt resolve 需要 key"},  # i18n: user-facing
+            )
+        err = runs.directive(run_id, {"action": "interrupt_resume", "key": key, "value": (body or {}).get("value")})
+        if err == "bad_action":
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_action", "message": "interrupt_resume directive rejected"},
+            )
+        if err == "not_running":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "not_running", "message": f"运行不在运行/暂停态: {run_id}"},  # i18n: user-facing
+            )
+        if err:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": err, "message": f"interrupt 恢复被拒绝: {run_id}"},  # i18n: user-facing
+            )
+        return {"status": "resolved", "run_id": run_id, "key": key}
 
     # ── W9 delivery review: successful runs pending_review → approved/rejected (node-level guard approvals belong to W19 separately) ──
     @app.post("/api/runs/{run_id}/review")

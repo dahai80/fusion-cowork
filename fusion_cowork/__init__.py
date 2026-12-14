@@ -10,7 +10,7 @@ The architecture adopts the Squish Lazy Import pattern (__getattr__ deferred imp
 
 from __future__ import annotations
 
-__version__ = "0.5.182"
+__version__ = "0.5.183"
 __app_name__ = "Fusion-Cowork"
 
 # ── Node tool name mapping table (adopted from Squish tool_name_map.py) ──
@@ -188,6 +188,8 @@ _LAZY_IMPORTS: dict[str, str] = {
     "NodeCategory": "fusion_cowork.engine.node",
     "NodeRegistry": "fusion_cowork.engine.node",
     "register_node": "fusion_cowork.engine.node",
+    "interrupt": "fusion_cowork.engine.interrupt",
+    "InterruptError": "fusion_cowork.engine.interrupt",
     "coerce_param": "fusion_cowork.engine.node",
     "coerce_params": "fusion_cowork.engine.node",
     "TaskScheduler": "fusion_cowork.engine.scheduler",

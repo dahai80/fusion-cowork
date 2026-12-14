@@ -36,6 +36,8 @@ from .evidence import canonical_output_bytes as _evidence_bytes
 from .executors import NodeExecutionContext, executor_for_node, executor_names
 from .failure_taxonomy import failure_tags_for_run
 from .hooks import HookEvent
+from .interrupt import InterruptError, InterruptState
+from .interrupt import _current_state as _interrupt_state
 from .kernel_gates import (
     attribute_node_failure,
     build_approval_gate,
@@ -911,6 +913,11 @@ class WorkflowEngine:
         self._hitl_pause = bool(hitl_pause)
         # issue #260: per-run HITL gate override — unattended runs can fail fast per run without touching the global env
         self._hitl_pause_overrides: Dict[str, bool] = {}
+        # node-level interrupt (LangGraph pattern): exec_id -> {key -> resume value};
+        # values land here via resolve_interrupt / the interrupt_resume directive (persisted + replayed on recovery)
+        self._interrupt_resumes: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        # exec_id -> {node_id, key, payload} while a run is parked on an unanswered interrupt()
+        self._interrupt_parks: Dict[str, Dict[str, Any]] = {}
         # recovery-bench Arm A: per-side-effect receipt journal — nodes guard external
         # effects with effect_pending/effect_committed; on resume the journal skips
         # effects the crashed attempt already committed. None = off (legacy behavior)
@@ -1588,7 +1595,9 @@ class WorkflowEngine:
                     # issue #579: interrupted-voided nodes are not marked done — they rerun in the next wave after directive application
                     if interrupted and nid in voided:
                         continue
-                    done.add(nid)
+                    if node_control != "interrupt":
+                        # parked node reruns after resolve — its BLOCKED step still records, but not done
+                        done.add(nid)
                     for step in steps:
                         collected.append((position.get(step.node_id, len(order)), step))
                     if node_control == "cancel":
@@ -1596,6 +1605,11 @@ class WorkflowEngine:
                         control_error = node_error or control_error
                     elif node_control == "fail" and control != "cancel":
                         control = "fail"
+                        control_error = node_error or control_error
+                    elif node_control == "interrupt" and control == "continue":
+                        # node-level interrupt: the node is NOT marked done — it re-executes
+                        # from the top after the resume value lands (resolve_interrupt)
+                        control = "interrupt"
                         control_error = node_error or control_error
                 for _, step in sorted(collected, key=lambda item: item[0]):
                     # issue #460: step-level session attribution — non-marker steps carry the session id with the snapshot
@@ -1606,6 +1620,18 @@ class WorkflowEngine:
                 if control == "cancel":
                     execution.status = WorkflowStatus.CANCELLED
                     break
+                if control == "interrupt":
+                    # park at the existing pause checkpoint: cursor stays on the parked node
+                    # (not in done), resume happens via resolve_interrupt / the persisted
+                    # interrupt_resume directive; cancel still wakes the parked run
+                    pause_evt = self._pause_events.get(exec_id)
+                    if pause_evt is not None:
+                        pause_evt.clear()
+                    logger.info(
+                        f"[{exec_id}] run parked on node interrupt: node={control_error} "
+                        f"park={self._interrupt_parks.get(exec_id)}"
+                    )
+                    continue
                 if control == "fail":
                     # issue #328: revision loop — denial is not terminal; go back to the producing node and rerun with the review comments
                     rev = self._pending_revisions.pop(exec_id, None)
@@ -2310,6 +2336,9 @@ class WorkflowEngine:
                     logger.warning(
                         f"[{exec_id}] node '{node.name}' workspace snapshot failed (continue without rollback): {se}"
                     )
+            # node-level interrupt: expose the engine resume-value store to interrupt() for the node body
+            _istate = InterruptState(exec_id, node_id, self._interrupt_resumes)
+            _itoken = _interrupt_state.set(_istate)
             try:
                 for attempt in range(max_retries + 1):
                     final_attempt = attempt + 1
@@ -2390,6 +2419,9 @@ class WorkflowEngine:
                             break
                     except asyncio.CancelledError:
                         raise
+                    except InterruptError:
+                        # never retry an interrupt — it propagates to the park handler above
+                        raise
                     except Exception as ne:
                         _err_class = type(ne).__name__
                         last_err = str(ne)
@@ -2409,7 +2441,41 @@ class WorkflowEngine:
                         _sleep = self._retry_sleep_seconds(node)
                         if _sleep > 0:
                             await asyncio.sleep(_sleep)
+            except InterruptError as ie:
+                # node-level interrupt (LangGraph pattern): park the run, do NOT retry or fail;
+                # the node re-executes from the top after the resume value lands (resolve_interrupt)
+                istep = WorkflowStep(
+                    node_id=node_id,
+                    node_name=node.name,
+                    node_display_name=node.config.label or node.display_name,
+                    status=NodeStatus.BLOCKED,
+                    started_at=time.time(),
+                    input_data=node_input,
+                    executor=executor.name,
+                )
+                istep.completed_at = time.time()
+                istep.execution_time = istep.completed_at - istep.started_at
+                istep.summary = f"interrupt: awaiting resume value (key={ie.key})"
+                self._interrupt_parks[exec_id] = {"node_id": node_id, "key": ie.key, "payload": ie.payload}
+                # clear the pause event atomically with the park record — the run settles
+                # at the next loop-top checkpoint; resolve_interrupt re-sets it to wake
+                _pevt = self._pause_events.get(exec_id)
+                if _pevt is not None:
+                    _pevt.clear()
+                if self._event_emitter:
+                    from .events import EventType
+
+                    self._event_emitter.create_event(
+                        EventType.NODE_INTERRUPT,
+                        execution_id=exec_id,
+                        node_id=node_id,
+                        node_name=node.name,
+                        data={"key": ie.key, "payload": ie.payload},
+                    )
+                logger.info(f"[{exec_id}] node '{node.name}' parked on interrupt (key={ie.key})")
+                return [istep], "interrupt", ie.key
             finally:
+                _interrupt_state.reset(_itoken)
                 outbox_ctx.reset(_ob_token)
             if result is None:
                 # retries exhausted with no successful result → build a failed NodeResult
@@ -2475,6 +2541,9 @@ class WorkflowEngine:
                             }
                             logger.info(f"[{exec_id}] llm_repair: node={node.name} repair retry succeeded")
                     except asyncio.CancelledError:
+                        raise
+                    except InterruptError:
+                        # repair retry re-executed the body and it asked for a (new) interrupt — park, not fail
                         raise
                     except Exception as rp_err:
                         result = NodeResult(status=NodeStatus.FAILED, error=str(rp_err))
@@ -2801,6 +2870,24 @@ class WorkflowEngine:
     def is_paused(self, execution_id: str) -> bool:
         evt = self._pause_events.get(execution_id)
         return evt is not None and not evt.is_set()
+
+    def interrupt_pending(self, execution_id: str) -> Optional[Dict[str, Any]]:
+        # node-level interrupt park info ({node_id, key, payload}); None when not parked
+        return self._interrupt_parks.get(execution_id)
+
+    def resolve_interrupt(self, execution_id: str, key: str, value: Any) -> bool:
+        # node-level interrupt wake — store the resume value (keyed), then wake the parked run.
+        # Storing happens even without a live park: a replayed/recovered run consumes the
+        # value when the parked node re-executes (directive replay lands here too).
+        self._interrupt_resumes.setdefault(execution_id, {})[str(key)] = value
+        self._interrupt_parks.pop(execution_id, None)
+        evt = self._pause_events.get(execution_id)
+        if evt is not None and not evt.is_set():
+            evt.set()
+            logger.info(f"interrupt resolved, waking run: exec={execution_id} key={key}")
+        else:
+            logger.info(f"interrupt value stored (no live park): exec={execution_id} key={key}")
+        return True
 
     async def _node_heartbeat(self, exec_id: str, node_id: str, node_name: str) -> None:
         # issue #257: long-node heartbeat — periodic PROGRESS events, distinguishing "running" from "hung"
@@ -3396,6 +3483,7 @@ class WorkflowEngine:
             "override_output",
             "remove_node",
             "retarget_edge",
+            "interrupt_resume",
         ):
             logger.warning(f"Unknown redirection directive: action={action} exec={execution_id}")
             return False
@@ -3421,6 +3509,20 @@ class WorkflowEngine:
         if execution_id not in self._pause_events:
             logger.warning(f"Redirection directive target missing: exec={execution_id}")
             return False
+        if action == "interrupt_resume":
+            # node-level interrupt wake — applied immediately (not queued at the boundary):
+            # the resume value must be in the store before the parked node re-executes.
+            # The payload still reaches record["directives"] via the API layer, so recovery
+            # replays it (durable across restarts).
+            key = str(directive.get("key") or "")
+            if not key:
+                logger.warning(f"interrupt_resume directive missing key: exec={execution_id}")
+                return False
+            if "value" not in directive:
+                logger.warning(f"interrupt_resume directive missing value: exec={execution_id}")
+                return False
+            self.resolve_interrupt(execution_id, key, directive.get("value"))
+            return True
         payload = dict(directive)
         self._directives.setdefault(execution_id, []).append(payload)
         logger.info(f"Redirection directive queued: exec={execution_id} action={action} mode={mode}")
