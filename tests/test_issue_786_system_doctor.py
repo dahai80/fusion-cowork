@@ -77,7 +77,14 @@ async def test_unreachable_url_fails(clean_env):
 
 
 async def test_missing_key_fails_before_probe(clean_env):
-    clean_env.setattr("fusion_core.config.client_key", lambda: "", raising=False)
+    # CI installs without fusion-core: resolve_client_key falls back to the env
+    # path (key deleted in fixture) and returns "" — same missing-key branch.
+    try:
+        import fusion_core.config
+
+        clean_env.setattr(fusion_core.config, "client_key", lambda: "")
+    except ImportError:
+        pass
     checks = await doctor.run_gateway_checks(transport=httpx.MockTransport(_handler(200)))
     names = [c.name for c in checks]
     assert "gateway_probe" not in names
