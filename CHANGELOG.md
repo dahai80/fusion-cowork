@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.181
+version: 0.5.182
 updated: 2026-12-14
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,25 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.182 (factory line runner)
+
+- issue #794: factory line package — `fusion_cowork/factory/`:
+  `factory_line.yaml` strict loader (schema 1.0.0: trigger/lease/execution/
+  verification/governance), `FactoryLineRunner` driving the 6 standard
+  stations (accept → lease → build → verify → deliver → flywheel) with
+  verify-then-advance, retry-bounded build, station-level pause and total
+  timeout; lease binding on delivery orders (`lease_id`/`line_state`/
+  `paused_by_lease` + audit entries) with a fusion-supervisor UDS lease
+  client and a local in-process fallback backend; TraceRecord v1 emission
+  conforming to the frozen fusion-core contract schema (JSONL under
+  `~/.fusion/traces/`, quarantine on failed desensitize); deterministic
+  quoting engine (P80 token anchor, complexity coefficients, KV-cache
+  discount, bounded by demand est_price_cny). CLI: `factory validate|run`.
+
+Behavior changes this release: delivery orders gain lease/line-state
+columns (idempotent migration on connect); `fusion-cowork factory` command
+group is new and opt-in — no existing workflow behavior changes.
 
 ## v0.5.181 (demand run settle leg)
 
