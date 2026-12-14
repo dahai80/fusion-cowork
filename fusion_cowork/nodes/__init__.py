@@ -42,6 +42,7 @@ _NODE_MODULES = (
     "fusion_cowork.nodes.ops.deploy_node",
     "fusion_cowork.nodes.demand.demand_nodes",
     "fusion_cowork.nodes.office.office_nodes",
+    "fusion_cowork.nodes.office.deck_nodes",
     "fusion_cowork.delivery.nodes",
 )
 
