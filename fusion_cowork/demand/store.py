@@ -110,6 +110,20 @@ class LeadStore:
         except Exception as e:
             if "duplicate column name" not in str(e):
                 raise
+        # run settle: terminal outcome of the bound run — deliverable pointer +
+        # failure text + completion time (site mirrors done/failed + downloads bytes)
+        for column, ddl in (
+            ("deliverable_path", "TEXT NOT NULL DEFAULT ''"),
+            ("deliverable_sha256", "TEXT NOT NULL DEFAULT ''"),
+            ("error", "TEXT NOT NULL DEFAULT ''"),
+            ("completed_at", "REAL"),
+        ):
+            try:
+                await self.db.execute(f"ALTER TABLE leads ADD COLUMN {column} {ddl}")
+                logger.info(f"demand store migrated: leads.{column} added")
+            except Exception as e:
+                if "duplicate column name" not in str(e):
+                    raise
 
     async def close(self) -> None:
         if self._db is not None:
@@ -277,6 +291,10 @@ class LeadStore:
             "draft_final",
             "discard_reason",
             "run_id",
+            "deliverable_path",
+            "deliverable_sha256",
+            "error",
+            "completed_at",
         }
         sets, args = [], []
         for k, v in fields.items():
@@ -307,9 +325,19 @@ class LeadStore:
 
     # ── match input (issue #586: spam-marked excluded) ──
 
+    async def get_lead_by_run_id(self, run_id: str) -> Optional[Dict[str, Any]]:
+        if not run_id:
+            return None
+        async with self.db.execute("SELECT * FROM leads WHERE run_id = ?", (run_id,)) as cur:
+            row = await cur.fetchone()
+        return self._lead_dict(row) if row else None
+
     async def list_for_match(self, limit: int = 500) -> List[Dict[str, Any]]:
+        # classification feeds only fresh funnel entries; executing/settled leads
+        # (running/approved/done/failed) must never be re-classified — the match
+        # node would clobber their terminal status back to matched/parked
         async with self.db.execute(
-            "SELECT * FROM leads WHERE status NOT IN ('spam', 'duplicate') ORDER BY id LIMIT ?",
+            "SELECT * FROM leads WHERE status NOT IN ('spam', 'duplicate', 'running', 'approved', 'done', 'failed') ORDER BY id LIMIT ?",
             (limit,),
         ) as cur:
             rows = await cur.fetchall()

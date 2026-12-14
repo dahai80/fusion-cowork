@@ -291,7 +291,8 @@ class TestExecuteLeadUnit:
         started = runs.started[0]
         assert started["source"] == "demand"
         assert started["memory"] is False
-        assert started["workflow_def"]["nodes"][0]["name"] == "office_document"
+        assert started["workflow_def"]["nodes"][0]["name"] == "demand_compose"
+        assert started["workflow_def"]["nodes"][1]["name"] == "office_document"
         assert store.updates[1] == (5, {"run_id": "run_unit763", "status": "running"})
 
     def test_draft_final_reused_over_regenerated_markdown(self, monkeypatch):
@@ -307,9 +308,44 @@ class TestExecuteLeadUnit:
                 return {"run_id": "r"}
 
         runs = _FakeRuns()
-        lead = {"id": 6, "title": "t", "description": "", "skills": [], "draft_final": "# Final draft body"}
+        lead = {
+            "id": 6,
+            "title": "t",
+            "description": "",
+            "skills": [],
+            "status": "drafted",
+            "draft_final": "# Final draft body",
+        }
         asyncio.run(execute_lead(lead, runs, _FakeStore()))
-        assert "# Final draft body" in runs.wf["nodes"][0]["config"]["params"]["markdown"]
+        # draft_final rides the compose node as a preset ONLY for human-gated
+        # drafts (lead parked at drafted by the review gate) — no LLM call
+        assert "# Final draft body" in runs.wf["nodes"][0]["config"]["params"]["preset_markdown"]
+
+    def test_auto_draft_final_does_not_preset_compose(self):
+        # the auto draft leg also writes draft_final — honoring it skipped
+        # composition entirely (lead 18, 2026-12-14: deck echoed the request)
+        from fusion_cowork.demand.execute import execute_lead
+
+        class _FakeStore:
+            async def update_lead(self, lead_id, fields):
+                pass
+
+        class _FakeRuns:
+            def start(self, workflow_def, **kwargs):
+                self.wf = workflow_def
+                return {"run_id": "r"}
+
+        runs = _FakeRuns()
+        lead = {
+            "id": 9,
+            "title": "t",
+            "description": "real request",
+            "skills": [],
+            "status": "matched",
+            "draft_final": "# auto draft echo",
+        }
+        asyncio.run(execute_lead(lead, runs, _FakeStore()))
+        assert "preset_markdown" not in runs.wf["nodes"][0]["config"]["params"]
 
 
 class TestWorkflowSynthesis:
@@ -319,13 +355,22 @@ class TestWorkflowSynthesis:
         assert detect_kind({"title": "做PPT", "description": "", "skills": []}) == "slides"
         assert detect_kind({"title": "写文档", "description": "", "skills": ["docx"]}) == "document"
         wf = build_lead_workflow({"id": 7, "title": "产品介绍", "description": "三个章节", "skills": ["slides"]})
-        assert wf["nodes"][0]["name"] == "office_slides"
-        assert wf["nodes"][1]["name"] == "office_artifact"
-        assert wf["edges"] == [{"source_id": "gen", "target_id": "archive"}]
-        assert "产品介绍" in wf["nodes"][0]["config"]["params"]["slides"]
+        # compose runs in-workflow (never inside the ingest request — the site
+        # POST times out at 10s): demand_compose -> office_slides -> office_artifact
+        assert wf["nodes"][0]["name"] == "demand_compose"
+        assert wf["nodes"][1]["name"] == "office_slides"
+        assert wf["nodes"][2]["name"] == "office_artifact"
+        assert wf["edges"] == [
+            {"source_id": "compose", "target_id": "gen"},
+            {"source_id": "gen", "target_id": "archive"},
+            {"source_id": "compose", "target_id": "archive"},
+        ]
+        assert "产品介绍" in wf["nodes"][0]["config"]["params"]["title"]
+        assert "三个章节" in wf["nodes"][0]["config"]["params"]["description"]
+        assert "产品介绍" in wf["nodes"][0]["config"]["params"]["fallback_markdown"]
         doc = build_lead_workflow({"id": 8, "title": "周报", "description": "整理", "skills": []})
-        assert doc["nodes"][0]["name"] == "office_document"
-        assert "周报" in doc["nodes"][0]["config"]["params"]["markdown"]
+        assert doc["nodes"][1]["name"] == "office_document"
+        assert "周报" in doc["nodes"][0]["config"]["params"]["fallback_markdown"]
 
     def test_markdown_deterministic(self):
         from fusion_cowork.demand.execute import build_lead_markdown
