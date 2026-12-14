@@ -34,6 +34,56 @@ def _open_store(db_path: str = ""):
 
 
 @register_node
+class DemandComposeNode(BaseNode):
+    # direct-lead deliverable composer: LLM-composed document body via the
+    # local gateway plane, deterministic fallback — runs IN-workflow so the
+    # site ingest POST (10s timeout) never blocks on a model call. Preset
+    # markdown (human-approved draft) short-circuits the LLM.
+    name = "demand_compose"
+    display_name = "需求内容创作"  # i18n: user-facing
+    category = NodeCategory.AI_PROCESSING
+    description = "lead fields -> composed markdown deliverable body (LLM, deterministic fallback)"
+    icon = "compose"
+    default_label = "内容创作"  # i18n: user-facing
+
+    def get_params_schema(self) -> Dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "deliverable title"},
+                "description": {"type": "string", "description": "user request text"},
+                "fallback_markdown": {"type": "string", "description": "deterministic body used when the model plane is unavailable"},
+                "preset_markdown": {"type": "string", "description": "pre-approved body — skips the LLM entirely"},
+            },
+            "required": ["fallback_markdown"],
+        }
+
+    async def execute(self, inputs: Dict[str, Any]) -> NodeResult:
+        from fusion_cowork.demand import execute as demand_execute
+
+        params = {**(self.config.params or {}), **inputs}
+        preset = str(params.get("preset_markdown") or "").strip()
+        fallback = str(params.get("fallback_markdown") or "").strip()
+        if preset:
+            logger.info("[demand_compose] preset markdown supplied, skipping LLM compose")
+            body = preset
+            summary = "composed body: preset draft (LLM skipped)"
+        elif not str(params.get("description") or "").strip():
+            # nothing to compose from — deterministic body
+            body = fallback
+            summary = "composed body: deterministic (empty request)"
+        else:
+            lead = {
+                "title": str(params.get("title") or ""),
+                "description": str(params.get("description") or ""),
+            }
+            body = await demand_execute.compose_deliverable_markdown(lead, timeout_s=120.0)
+            summary = f"composed body: {len(body)} chars"
+        data = {"slides": body, "markdown": body, "content": body}
+        return NodeResult(status=NodeStatus.SUCCESS, data=data, summary=summary)
+
+
+@register_node
 class PollQqImapNode(BaseNode):
     # issue #585: QQ mail IMAP poll — read-only, UID cursor for restart-safe
     # resume, Message-ID dedupe. One cycle per invocation (cron-driven).

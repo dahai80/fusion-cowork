@@ -145,15 +145,31 @@ async def compose_deliverable_markdown(
 def build_lead_workflow(lead: Dict[str, Any]) -> Dict[str, Any]:
     kind = detect_kind(lead)
     lead_id = lead.get("id", "x")
-    markdown = str(lead.get("draft_final") or "") or build_lead_markdown(lead)
+    markdown = build_lead_markdown(lead)
+    preset = str(lead.get("draft_final") or "").strip()
     out_dir = _OUTPUT_DIR / f"lead-{lead_id}"
+    # compose runs in-workflow, never inside the ingest POST — the site
+    # dispatch times out at 10s and the LLM compose can take a minute
+    compose_node = {
+        "id": "compose",
+        "name": "demand_compose",
+        "config": {
+            "label": "compose",
+            "params": {
+                "title": str(lead.get("title") or ""),
+                "description": str(lead.get("description") or ""),
+                "fallback_markdown": markdown,
+                **({"preset_markdown": preset} if preset else {}),
+            },
+        },
+    }
     if kind == "slides":
         gen_node = {
             "id": "gen",
             "name": "office_slides",
             "config": {
                 "label": "slides",
-                "params": {"op": "write", "slides": markdown, "output_path": str(out_dir / "deck.pptx")},
+                "params": {"op": "write", "output_path": str(out_dir / "deck.pptx")},
             },
         }
     else:
@@ -162,7 +178,7 @@ def build_lead_workflow(lead: Dict[str, Any]) -> Dict[str, Any]:
             "name": "office_document",
             "config": {
                 "label": "document",
-                "params": {"op": "write", "markdown": markdown, "output_path": str(out_dir / "document.docx")},
+                "params": {"op": "write", "output_path": str(out_dir / "document.docx")},
             },
         }
     artifact_node = {
@@ -173,7 +189,6 @@ def build_lead_workflow(lead: Dict[str, Any]) -> Dict[str, Any]:
             "params": {
                 "session_id": f"lead-{lead_id}",
                 "name": re.sub(r"\s+", " ", str(lead.get("title", "lead deliverable")))[:60] or "lead deliverable",
-                "content": markdown,
                 "artifact_type": "markdown",
                 "kind": "document",
                 "change_log": f"auto-executed from direct lead #{lead_id}",
@@ -183,8 +198,12 @@ def build_lead_workflow(lead: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "name": f"demand-lead-{lead_id}",
         "description": f"auto-executed deliverable for direct lead #{lead_id} ({kind})",
-        "nodes": [gen_node, artifact_node],
-        "edges": [{"source_id": "gen", "target_id": "archive"}],
+        "nodes": [compose_node, gen_node, artifact_node],
+        "edges": [
+            {"source_id": "compose", "target_id": "gen"},
+            {"source_id": "gen", "target_id": "archive"},
+            {"source_id": "compose", "target_id": "archive"},
+        ],
     }
 
 
@@ -192,10 +211,10 @@ async def execute_lead(lead: Dict[str, Any], runs: Any, store: Any) -> str:
     # auto-approve (single pick, deterministic draft_final) + run + bind run_id.
     # Returns the run_id; raises on runs.start rejection (caller decides policy).
     lead_id = lead["id"]
-    # honor a draft_final already produced by the draft gate (manual /execute
-    # on a parked drafted lead); fresh leads get an LLM-composed body
-    # (deterministic markdown fallback if the model plane is unavailable)
-    markdown = str(lead.get("draft_final") or "").strip() or await compose_deliverable_markdown(lead)
+    # content composition lives in the demand_compose workflow node (in-run,
+    # off the ingest request path); execute_lead stays a fast deterministic
+    # workflow synthesis + run binding
+    markdown = str(lead.get("draft_final") or "").strip() or build_lead_markdown(lead)
     await store.update_lead(
         lead_id,
         {

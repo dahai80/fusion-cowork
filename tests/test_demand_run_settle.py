@@ -249,5 +249,43 @@ def test_compose_deliverable_markdown_llm_and_fallback():
     assert fallback == build_lead_markdown(lead)
 
 
+def test_demand_compose_node_llm_and_preset():
+    from fusion_cowork.engine import NodeConfig, NodeStatus
+    from fusion_cowork.nodes.demand.demand_nodes import DemandComposeNode
+
+    node = DemandComposeNode("compose", NodeConfig(params={"title": "T", "description": "D", "fallback_markdown": "# F"}))
+
+    async def fake_compose(lead, **kwargs):
+        return "# Composed body\n"
+
+    from fusion_cowork.demand import execute as demand_execute
+
+    original = demand_execute.compose_deliverable_markdown
+    demand_execute.compose_deliverable_markdown = fake_compose
+    try:
+        res = asyncio.run(node.execute({}))
+    finally:
+        demand_execute.compose_deliverable_markdown = original
+    assert res.status == NodeStatus.SUCCESS
+    assert res.data["slides"] == "# Composed body\n"
+    assert res.data["markdown"] == "# Composed body\n"
+    assert res.data["content"] == "# Composed body\n"
+
+    # preset short-circuits the LLM entirely (human-approved draft path)
+    preset_node = DemandComposeNode(
+        "compose", NodeConfig(params={"title": "T", "description": "D", "preset_markdown": "# Approved draft"})
+    )
+    res2 = asyncio.run(preset_node.execute({}))
+    assert res2.status == NodeStatus.SUCCESS
+    assert res2.data["slides"] == "# Approved draft"
+    assert res2.summary and "preset" in res2.summary
+
+    # empty description -> deterministic fallback body, still success
+    empty_node = DemandComposeNode("compose", NodeConfig(params={"title": "T", "description": "", "fallback_markdown": "# F"}))
+    res3 = asyncio.run(empty_node.execute({}))
+    assert res3.status == NodeStatus.SUCCESS
+    assert res3.data["slides"] == "# F"
+
+
 def _auth():
     return {"Authorization": f"Bearer {STATIC_KEY}"}
