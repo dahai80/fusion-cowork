@@ -45,7 +45,10 @@ CREATE TABLE IF NOT EXISTS orders (
     draft_tad TEXT NOT NULL DEFAULT '',
     test_report TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL DEFAULT 0,
-    updated_at REAL NOT NULL DEFAULT 0
+    updated_at REAL NOT NULL DEFAULT 0,
+    lease_id TEXT NOT NULL DEFAULT '',
+    line_state TEXT NOT NULL DEFAULT '',
+    paused_by_lease INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_orders_stage ON orders(stage);
 CREATE TABLE IF NOT EXISTS invite_tokens (
@@ -91,6 +94,17 @@ class OrderStore:
         self._db = await aiosqlite.connect(self._path)
         self._db.row_factory = aiosqlite.Row
         await self._db.executescript(_SCHEMA)
+        # issue #794: pre-existing DBs lack the factory lease columns — ALTER
+        # is idempotent-by-exception (SQLite has no ADD COLUMN IF NOT EXISTS).
+        for col in (
+            "lease_id TEXT NOT NULL DEFAULT ''",
+            "line_state TEXT NOT NULL DEFAULT ''",
+            "paused_by_lease INTEGER NOT NULL DEFAULT 0",
+        ):
+            try:
+                await self._db.execute(f"ALTER TABLE orders ADD COLUMN {col}")
+            except Exception:
+                pass
         await self._db.commit()
 
     async def close(self) -> None:
@@ -225,6 +239,45 @@ class OrderStore:
         await self.db().commit()
         await self.audit(order_no, "stage_advanced", {"from": order["stage"], "to": nxt, "artifact": artifact_field})
         return await self.get_order(order_no)  # type: ignore[return-value]
+
+    # ── factory lease binding (issue #794) ──
+
+    async def bind_lease(self, order_no: str, lease_id: str, line_state: str) -> None:
+        order = await self.get_order(order_no)
+        if order is None:
+            raise ValueError(f"order not found: {order_no}")
+        await self.db().execute(
+            "UPDATE orders SET lease_id=?, line_state=?, paused_by_lease=0, updated_at=? WHERE order_no=?",
+            (lease_id, line_state, time.time(), order_no),
+        )
+        await self.db().commit()
+        await self.audit(order_no, "lease_bound", {"lease_id": lease_id, "line_state": line_state})
+
+    async def mark_paused_by_lease(self, order_no: str, station: str) -> None:
+        await self.db().execute(
+            "UPDATE orders SET line_state='PAUSED_BY_LEASE', paused_by_lease=1, updated_at=? WHERE order_no=?",
+            (time.time(), order_no),
+        )
+        await self.db().commit()
+        await self.audit(order_no, "line_paused_by_lease", {"station": station})
+
+    async def resume_from_lease(self, order_no: str, line_state: str = "running") -> None:
+        await self.db().execute(
+            "UPDATE orders SET line_state=?, paused_by_lease=0, updated_at=? WHERE order_no=?",
+            (line_state, time.time(), order_no),
+        )
+        await self.db().commit()
+        await self.audit(order_no, "line_resumed", {"line_state": line_state})
+
+    async def settle_line(self, order_no: str, line_state: str) -> None:
+        if line_state not in ("done", "failed"):
+            raise ValueError(f"invalid terminal line_state: {line_state!r}")
+        await self.db().execute(
+            "UPDATE orders SET line_state=?, paused_by_lease=0, updated_at=? WHERE order_no=?",
+            (line_state, time.time(), order_no),
+        )
+        await self.db().commit()
+        await self.audit(order_no, "line_settled", {"line_state": line_state})
 
     def _order_dict(self, row: aiosqlite.Row) -> Dict[str, Any]:
         d = dict(row)
