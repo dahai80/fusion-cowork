@@ -146,10 +146,14 @@ def build_lead_workflow(lead: Dict[str, Any]) -> Dict[str, Any]:
     kind = detect_kind(lead)
     lead_id = lead.get("id", "x")
     markdown = build_lead_markdown(lead)
-    preset = str(lead.get("draft_final") or "").strip()
+    preset = str(lead.get("draft_final") or "").strip() if lead.get("status") == "drafted" else ""
     out_dir = _OUTPUT_DIR / f"lead-{lead_id}"
     # compose runs in-workflow, never inside the ingest POST — the site
-    # dispatch times out at 10s and the LLM compose can take a minute
+    # dispatch times out at 10s and the LLM compose can take a minute.
+    # preset_markdown only for human-gated drafts (lead parked at drafted by
+    # the dual-draft review gate) — the auto draft leg also writes
+    # draft_final, and honoring it would skip composition entirely
+    # (lead 18, 2026-12-14: deck echoed the request back)
     compose_node = {
         "id": "compose",
         "name": "demand_compose",
@@ -213,17 +217,22 @@ async def execute_lead(lead: Dict[str, Any], runs: Any, store: Any) -> str:
     lead_id = lead["id"]
     # content composition lives in the demand_compose workflow node (in-run,
     # off the ingest request path); execute_lead stays a fast deterministic
-    # workflow synthesis + run binding
-    markdown = str(lead.get("draft_final") or "").strip() or build_lead_markdown(lead)
-    await store.update_lead(
-        lead_id,
-        {
-            "status": "approved",
-            "draft_pick": "a",
-            "draft_final": markdown,
-        },
-    )
-    workflow = build_lead_workflow({**lead, "draft_final": markdown})
+    # workflow synthesis + run binding. Fresh leads get the deterministic
+    # draft_final written; a pre-existing draft_final (human-gated parked
+    # lead) is preserved untouched.
+    preset = str(lead.get("draft_final") or "").strip()
+    if preset:
+        await store.update_lead(lead_id, {"status": "approved", "draft_pick": "a"})
+    else:
+        await store.update_lead(
+            lead_id,
+            {
+                "status": "approved",
+                "draft_pick": "a",
+                "draft_final": build_lead_markdown(lead),
+            },
+        )
+    workflow = build_lead_workflow(dict(lead))
     run = runs.start(
         {"name": workflow["name"], "nodes": workflow["nodes"], "edges": workflow["edges"]},
         workflow_name=workflow["name"],
