@@ -119,4 +119,10 @@ def quote_order(
         f"quote workflow={workflow_id} complexity={complexity} coeff={coeff} p80={p80_tokens} "
         f"kv_discount={kv_discount} price_cny={quote['price_cny']}"
     )
+    try:
+        from .dashboard import emit_quote_calibration
+
+        emit_quote_calibration(quote)
+    except Exception as e:
+        logger.warning(f"quote calibration emission skipped: {e}")
     return quote
