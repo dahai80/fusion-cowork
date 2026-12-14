@@ -53,6 +53,15 @@ source_of_truth:
 
 **`studio_run` / `mcp_client` 节点失败** — 对端服务不可达时节点显式失败（不静默跳过）。核对 `FUSION_AGENT_STUDIO_URL`（默认 :11442）与 MCP 服务器地址。
 
+**网关凭据失效（请求时 401，服务启动正常）** — `FUSION_CLIENT_KEY` 过期或与网关 `auth.api_keys` 不匹配、`FUSION_MLX_URL` 指向已下线的旧网关地址时，服务照常启动，只在首次调用时裸 401。部署后、首次放流量前执行凭据活性检查（issue #786）：
+
+```bash
+fusion-cowork system doctor          # probe resolved gateway URL + client key via GET /v1/models
+fusion-cowork system doctor -t 5    # shorter probe timeout
+```
+
+退出码 0 = 凭据与 URL 均有效；退出码 1 = 有致命问题（key 被拒 / 网关不可达 / key 未设置），输出会给出修复方向。`FUSION_MLX_URL`/`FUSION_CLIENT_KEY` 变更后重跑一次；从旧 env 文件复制出新服务的 env 时必须先跑 doctor 验证凭据仍有效。key 在输出中只显示掩码（`sk-l***XY`），不会泄露。
+
 ## 云模式 / Cloud mode
 
 **数据库迁移报 `no such column: tenant_id`** — 旧库升级路径由 MigrationRunner 处理租户索引；确认用的是 `serve --container` 启动且 `DATABASE_URL` 指向 Postgres。本地默认是 SQLite，不需要 DSN。
@@ -64,5 +73,6 @@ source_of_truth:
 ./start.sh log 200         # last 200 log lines
 ./start.sh log -f          # follow
 fusion-cowork system info  # runtime, nodes, budget
+fusion-cowork system doctor  # gateway credential/URL liveness (issue #786)
 curl -s http://127.0.0.1:11438/health
 ```

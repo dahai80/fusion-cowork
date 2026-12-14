@@ -851,6 +851,37 @@ def system_scope(folders, enforce):
     console.print_info(f"生效: enforce={mgr.enforce} scopes={[str(s) for s in mgr.scopes]}")  # i18n: user-facing
 
 
+@system.command("doctor")
+@click.option("--timeout", "-t", default=10.0, show_default=True, help="Probe timeout in seconds")
+def system_doctor(timeout: float):
+    """Probe gateway credential/URL liveness (issue #786).
+
+    Verifies the resolved FUSION_MLX_URL / FUSION_CLIENT_KEY against
+    GET /v1/models so stale credentials fail loudly at deploy time,
+    not at first chat request.
+    """
+    from .doctor import run_gateway_checks
+
+    console.print_header("🩺 Gateway credential doctor")  # i18n: user-facing
+    checks = asyncio.run(run_gateway_checks(timeout))
+    fatal_failed = False
+    for check in checks:
+        if check.ok:
+            mark = "OK  "
+        elif check.fatal:
+            mark = "FAIL"
+            fatal_failed = True
+        else:
+            mark = "WARN"
+        click.echo(f"  [{mark}] {check.name}: {check.detail}")
+        if not check.ok:
+            logger.warning(f"doctor check failed: {check.name}: {check.detail}")
+    if fatal_failed:
+        click.echo("  ❌ credential/URL problems detected — fix env before serving")  # i18n: user-facing
+        sys.exit(1)
+    console.print_success("✅ all checks passed")  # i18n: user-facing
+
+
 @system.command("clean")
 @click.option("--dry-run", "-n", is_flag=True, default=True, help="预览模式")  # i18n: user-facing
 @click.option("--force", "-f", is_flag=True, help="强制清理")  # i18n: user-facing
