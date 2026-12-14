@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.180
+version: 0.5.181
 updated: 2026-12-14
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,23 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.181 (demand run settle leg)
+
+- issue #791: demand execution leg contract — `RunRegistry` `demand_settler`
+  hook settles the bound lead on terminal state of `source="demand"` runs
+  (success → `done` + deliverable_path/sha256/completed_at; failure →
+  `failed` + error); `list_for_match()` excludes running/approved/done/failed
+  so mail-rail classify no longer clobbers executing leads; new
+  `GET /api/demand/leads/{id}/deliverable` streams the settled file (404 /
+  409 / 410); LLM composition moved into the `demand_compose` workflow node
+  (deterministic fallback) and `preset_markdown` now applies only to leads
+  parked at `drafted` by the human review gate.
+
+Behavior changes this release: demand leads now settle terminally when their
+run ends (previously stuck at `running`); classify no longer rewrites
+executing leads back to `matched`; the deliverable download endpoint is new;
+auto-drafted leads get real LLM composition instead of an echo of the prompt.
 
 ## v0.5.180 (gateway credential doctor)
 
