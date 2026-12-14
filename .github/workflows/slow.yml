@@ -20,11 +20,12 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip
       # test_deploy.py spawns `serve` which needs the web extras
-      # (fastapi/uvicorn/websockets). Note: pyproject has NO `dev` extra
+      # (fastapi/uvicorn/websockets) and identity-jwt tests need the cloud extra
+      # (pyjwt). Note: pyproject has NO `dev` extra
       # (CLAUDE.md documents one, but optional-dependencies only defines
-      # web/core/test) — use the real combination test+web.
+      # web/core/test) — use the real combination test+web+cloud.
       - run: pip install fusion-harness
-      - run: pip install -e ".[test,web]"
+      - run: pip install -e ".[test,web,cloud]"
       - name: Run @slow suite
         run: pytest tests/ -m slow -v
       - name: Run @chaos suite
