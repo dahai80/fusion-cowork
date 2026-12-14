@@ -308,7 +308,14 @@ class TestExecuteLeadUnit:
                 return {"run_id": "r"}
 
         runs = _FakeRuns()
-        lead = {"id": 6, "title": "t", "description": "", "skills": [], "status": "drafted", "draft_final": "# Final draft body"}
+        lead = {
+            "id": 6,
+            "title": "t",
+            "description": "",
+            "skills": [],
+            "status": "drafted",
+            "draft_final": "# Final draft body",
+        }
         asyncio.run(execute_lead(lead, runs, _FakeStore()))
         # draft_final rides the compose node as a preset ONLY for human-gated
         # drafts (lead parked at drafted by the review gate) — no LLM call
@@ -329,7 +336,14 @@ class TestExecuteLeadUnit:
                 return {"run_id": "r"}
 
         runs = _FakeRuns()
-        lead = {"id": 9, "title": "t", "description": "real request", "skills": [], "status": "matched", "draft_final": "# auto draft echo"}
+        lead = {
+            "id": 9,
+            "title": "t",
+            "description": "real request",
+            "skills": [],
+            "status": "matched",
+            "draft_final": "# auto draft echo",
+        }
         asyncio.run(execute_lead(lead, runs, _FakeStore()))
         assert "preset_markdown" not in runs.wf["nodes"][0]["config"]["params"]
 

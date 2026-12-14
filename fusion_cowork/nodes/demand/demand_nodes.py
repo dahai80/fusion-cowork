@@ -52,7 +52,10 @@ class DemandComposeNode(BaseNode):
             "properties": {
                 "title": {"type": "string", "description": "deliverable title"},
                 "description": {"type": "string", "description": "user request text"},
-                "fallback_markdown": {"type": "string", "description": "deterministic body used when the model plane is unavailable"},
+                "fallback_markdown": {
+                    "type": "string",
+                    "description": "deterministic body used when the model plane is unavailable",
+                },
                 "preset_markdown": {"type": "string", "description": "pre-approved body — skips the LLM entirely"},
             },
             "required": ["fallback_markdown"],

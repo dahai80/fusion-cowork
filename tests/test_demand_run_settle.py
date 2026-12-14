@@ -38,9 +38,7 @@ def _run(store):
 def test_get_lead_by_run_id(store):
     async def go():
         s = await store
-        lead_id = await s.insert_lead(
-            {"title": "t", "description": "d", "source": "direct", "status": "running"}
-        )
+        lead_id = await s.insert_lead({"title": "t", "description": "d", "source": "direct", "status": "running"})
         await s.update_lead(lead_id, {"run_id": "run_abc123"})
         found = await s.get_lead_by_run_id("run_abc123")
         assert found is not None and found["id"] == lead_id
@@ -107,7 +105,7 @@ def _make_record(run_id: str, status: str, output_path: str = "", error: str = "
         )
     return {
         "run_id": run_id,
-        "workflow_name": f"demand-lead-1",
+        "workflow_name": "demand-lead-1",
         "status": status,
         "source": "demand",
         "steps": steps,
@@ -253,7 +251,9 @@ def test_demand_compose_node_llm_and_preset():
     from fusion_cowork.engine import NodeConfig, NodeStatus
     from fusion_cowork.nodes.demand.demand_nodes import DemandComposeNode
 
-    node = DemandComposeNode("compose", NodeConfig(params={"title": "T", "description": "D", "fallback_markdown": "# F"}))
+    node = DemandComposeNode(
+        "compose", NodeConfig(params={"title": "T", "description": "D", "fallback_markdown": "# F"})
+    )
 
     async def fake_compose(lead, **kwargs):
         return "# Composed body\n"
@@ -281,7 +281,9 @@ def test_demand_compose_node_llm_and_preset():
     assert res2.summary and "preset" in res2.summary
 
     # empty description -> deterministic fallback body, still success
-    empty_node = DemandComposeNode("compose", NodeConfig(params={"title": "T", "description": "", "fallback_markdown": "# F"}))
+    empty_node = DemandComposeNode(
+        "compose", NodeConfig(params={"title": "T", "description": "", "fallback_markdown": "# F"})
+    )
     res3 = asyncio.run(empty_node.execute({}))
     assert res3.status == NodeStatus.SUCCESS
     assert res3.data["slides"] == "# F"
