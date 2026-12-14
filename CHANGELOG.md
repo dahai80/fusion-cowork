@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.179
-updated: 2026-12-11
+version: 0.5.180
+updated: 2026-12-14
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,21 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.180 (gateway credential doctor)
+
+- issue #786: new `fusion-cowork system doctor` subcommand — resolves the
+  gateway base_url (FUSION_MLX_URL > FUSION_MLX_HOST/PORT > default, live
+  env) and client key (fusion-core config > FUSION_CLIENT_KEY), probes
+  GET /v1/models and fails loudly (exit 1) on stale credentials (401/403),
+  unreachable URLs or missing keys at deploy time instead of a bare 401 at
+  first chat request. Keys masked in all output/logs. Docs: credential
+  liveness section in docs/troubleshooting.md.
+- issue #786 (ops): stale FUSION_MLX_URL on the cn VPS env file corrected
+  (backup kept at env.bak-786); intl VPS env needs operator access.
+
+Behavior changes this release: `fusion-cowork system doctor` is new
+(opt-in command, no automatic behavior change); failing checks exit 1.
 
 ## v0.5.179 (claude_dispatch token budget env override)
 
