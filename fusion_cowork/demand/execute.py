@@ -64,6 +64,84 @@ def build_lead_markdown(lead: Dict[str, Any]) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+_COMPOSE_SYSTEM = (
+    "You are a senior analyst producing the body of a deliverable document. "
+    "Write substantive, well-structured content that fully addresses the user's "
+    "request: real analysis, concrete points, named examples where the request "
+    "asks for them (papers, best practices, vendors, methods). "
+    "Respond with markdown only, no preamble."
+)
+
+_COMPOSE_TEMPLATE = (
+    "Compose the full content for this deliverable request.\n\n"
+    "Title: {title}\n\nRequest:\n{description}\n\n"
+    "Requirements:\n"
+    "- Start with a level-1 markdown heading carrying the title.\n"
+    "- Use level-2 headings for major sections; each section carries real "
+    "substance (bullet points, short paragraphs, tables where useful).\n"
+    "- If the request names research papers or industry best practices, include "
+    "concrete named examples with one-line takeaways rather than placeholders.\n"
+    "- End with a references/further-reading section when the request is "
+    "research-shaped.\n"
+    "- Length: 600-1500 words. Language: match the request's language."
+)
+
+
+async def compose_deliverable_markdown(
+    lead: Dict[str, Any], client_factory: Any = None, timeout_s: float = 90.0
+) -> str:
+    # LLM-composed deliverable body with a deterministic fallback: the raw lead
+    # markdown produced decks that echoed the request back (user report
+    # 2026-12-14: RSI deck had no real content). The compose call rides the
+    # local gateway plane (fusion-mlx client) exactly like the AI nodes; any
+    # failure degrades to build_lead_markdown so the funnel never stalls.
+    description = str(lead.get("description") or "").strip()
+    if not description:
+        return build_lead_markdown(lead)
+    prompt = _COMPOSE_TEMPLATE.format(
+        title=str(lead.get("title") or "Deliverable"),
+        description=description[:6000],
+    )
+    try:
+        if client_factory is None:
+
+            async def client_factory():
+                from fusion_cowork.ai.mlx_client import FusionMLXClient
+
+                return FusionMLXClient()
+
+        client = await client_factory()
+        try:
+            model = ""
+            try:
+                models = await client.list_models()
+                from fusion_cowork.ai.nl_parser import _pick_chat_model
+
+                model = _pick_chat_model(models) or ""
+            except Exception as e:
+                logger.warning(f"[demand compose] model pick failed, using default: {e}")
+            messages = [
+                {"role": "system", "content": _COMPOSE_SYSTEM},
+                {"role": "user", "content": prompt},
+            ]
+            resp = await client.chat(model, messages, temperature=0.4, max_tokens=4096)
+            content = str(getattr(resp, "content", "") or "").strip()
+            if len(content) < 120:
+                raise ValueError(f"composed content too short ({len(content)} chars)")
+            logger.info(f"[demand compose] composed {len(content)} chars for lead {lead.get('id', '?')}")
+            return content + "\n"
+        finally:
+            close = getattr(client, "close", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception:
+                    pass
+    except Exception as e:
+        logger.warning(f"[demand compose] LLM compose failed, falling back to deterministic markdown: {e}")
+        return build_lead_markdown(lead)
+
+
 def build_lead_workflow(lead: Dict[str, Any]) -> Dict[str, Any]:
     kind = detect_kind(lead)
     lead_id = lead.get("id", "x")
@@ -115,8 +193,9 @@ async def execute_lead(lead: Dict[str, Any], runs: Any, store: Any) -> str:
     # Returns the run_id; raises on runs.start rejection (caller decides policy).
     lead_id = lead["id"]
     # honor a draft_final already produced by the draft gate (manual /execute
-    # on a parked drafted lead); fresh leads get the deterministic markdown
-    markdown = str(lead.get("draft_final") or "").strip() or build_lead_markdown(lead)
+    # on a parked drafted lead); fresh leads get an LLM-composed body
+    # (deterministic markdown fallback if the model plane is unavailable)
+    markdown = str(lead.get("draft_final") or "").strip() or await compose_deliverable_markdown(lead)
     await store.update_lead(
         lead_id,
         {

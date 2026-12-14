@@ -631,6 +631,46 @@ def _failure_attribution(run_id: str, record: Dict[str, Any]) -> Optional[Dict[s
         return None
 
 
+# demand run settle: direct-source leads (source="demand") previously stayed
+# "running" forever — execute_lead bound run_id at start but nothing wrote a
+# terminal status when the run ended, so the site mirror spun on 引擎执行中.
+# Runs the registry's demand_settler hook (wired in create_web_app) through
+# the LeadStore: success -> done + deliverable pointer from the office
+# step output; failure -> failed + error text.
+_DEMAND_DELIVERABLE_NODES = ("office_slides", "office_document")
+
+
+async def _settle_demand_run(record: Dict[str, Any], store: Any) -> None:
+    run_id = str(record.get("run_id") or "")
+    lead = await store.get_lead_by_run_id(run_id)
+    if lead is None:
+        return
+    status = str(record.get("status") or "")
+    fields: Dict[str, Any] = {"completed_at": time.time()}
+    if status == "success":
+        deliverable_path, deliverable_sha = "", ""
+        for step in record.get("steps") or []:
+            if str(step.get("node_name") or "") not in _DEMAND_DELIVERABLE_NODES:
+                continue
+            out = step.get("output_data") or {}
+            deliverable_path = str(out.get("output_path") or "")
+            deliverable_sha = str(out.get("sha256") or "")
+            if deliverable_path:
+                break
+        fields.update(
+            {
+                "status": "done",
+                "deliverable_path": deliverable_path,
+                "deliverable_sha256": deliverable_sha,
+                "error": "",
+            }
+        )
+    else:
+        fields.update({"status": "failed", "error": str(record.get("error") or f"run {status}")[:500]})
+    await store.update_lead(lead["id"], fields)
+    logger.info(f"[demand] lead #{lead['id']} settled from run {run_id}: {fields.get('status')}")
+
+
 class RunRegistry:
     def __init__(self, engine: Any, event_emitter: Any = None, run_store: Any = None):
         self._engine = engine
@@ -653,6 +693,9 @@ class RunRegistry:
         self.capability_recorder = None
         # issue #516: golden run recording callback (not injected = no recording, zero behavior change)
         self.asset_recorder = None
+        # demand settle hook: async fn(record) called when a source="demand" run
+        # reaches terminal state; wired by create_web_app (LeadStore not available here)
+        self.demand_settler = None
         # issue #461: cross-run concurrency gate — per-key limit + optional global cap (env unset = no gate, zero behavior change)
         from ..engine.run_gate import RunGate
 
@@ -1236,6 +1279,13 @@ class RunRegistry:
                         self.run_store.save_summary(record)
                 except Exception as e:
                     logger.warning(f"terminal summary write failed (ignored) {run_id}: {e}")
+            # demand settle: bound lead reaches terminal status with the run
+            if self.demand_settler is not None and record.get("source") == "demand":
+                try:
+                    await self.demand_settler(record)
+                except Exception as e:
+                    logger.warning(f"demand lead settle failed (ignored) {run_id}: {e}")
+            if self.run_store is not None:
                 try:
                     self.run_store.delete(run_id)
                 except Exception as e:
@@ -2247,7 +2297,7 @@ def create_web_app(
 ):
     try:
         from fastapi import FastAPI, HTTPException, Request, WebSocket
-        from fastapi.responses import JSONResponse, Response, StreamingResponse
+        from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
         from fastapi.staticfiles import StaticFiles
     except ImportError as e:
         raise ImportError("web API 需要 [web] 依赖: pip install fusion-cowork[web]") from e  # i18n: user-facing
@@ -2368,6 +2418,16 @@ def create_web_app(
     if run_store is None:
         run_store = RunStateStore(Path(store_root) / "run_states.db" if store_root else None)
     runs = RunRegistry(engine, event_emitter=emitter, run_store=run_store)
+
+    async def _demand_settler(record: Dict[str, Any]) -> None:
+        # terminal writeback for source="demand" runs into the LeadStore;
+        # late-binds _demand_store (defined further down in this factory) —
+        # the settler only fires after startup, never during construction
+        async with _demand_store() as store:
+            await _settle_demand_run(record, store)
+
+    runs.demand_settler = _demand_settler
+
     # issue #738: requirement-level work items — parent order spanning multiple runs,
     # with acceptance write-back (estimates never presented as paid cost)
     from .work_items import ACCEPTANCE_OUTCOMES, WorkItemStore
@@ -7134,6 +7194,33 @@ def create_web_app(
         async with _demand_store() as store:
             leads = await store.list_leads(status=status.strip(), limit=max(1, min(int(limit), 500)))
         return {"leads": leads, "count": len(leads)}
+
+    @app.get("/api/demand/leads/{lead_id}/deliverable")
+    async def demand_lead_deliverable(lead_id: int):
+        # stream the settled run's deliverable bytes (pptx/docx) — the site's
+        # office download route proxies this so the browser gets the real file
+        async with _demand_store() as store:
+            lead = await store.get_lead(lead_id)
+        if lead is None:
+            return JSONResponse({"detail": "lead not found"}, status_code=404)
+        path = str(lead.get("deliverable_path") or "")
+        if not path:
+            return JSONResponse({"detail": "no deliverable for this lead"}, status_code=409)
+        p = Path(path).expanduser()
+        if not p.is_file():
+            return JSONResponse({"detail": "deliverable file missing on disk"}, status_code=410)
+        suffix = p.suffix.lower().lstrip(".") or "bin"
+        content_type = {
+            "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        }.get(suffix, "application/octet-stream")
+        fname = p.name or f"lead-{lead_id}.{suffix}"
+        logger.info(f"[demand] deliverable download lead={lead_id} file={fname} bytes={p.stat().st_size}")
+        return FileResponse(
+            p,
+            media_type=content_type,
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
 
     @app.post("/api/demand/leads", status_code=201)
     async def demand_lead_ingest(request: Request):
