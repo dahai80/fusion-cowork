@@ -3667,6 +3667,82 @@ def mailbox_serve(interval):
         console.print_info("mailbox agent stopped")
 
 
+@cli.group()
+def factory():
+    """Factory line runner (issue #794): declarative station pipeline."""
+    pass
+
+
+@factory.command("validate")
+@click.argument("config_path", required=False)
+def factory_validate(config_path):
+    """Validate a factory_line.yaml config."""
+    from .factory.config import FactoryLineConfigError, load_factory_line
+
+    try:
+        cfg = load_factory_line(config_path)
+    except FactoryLineConfigError as e:
+        console.print_error(f"invalid factory_line config: {e}")
+        sys.exit(1)
+    console.print_result(f"factory_line config valid: repo={cfg.repo}")
+    click.echo("  stations: 6")
+    click.echo(f"  verify commands: {len(cfg.verify_commands)}")
+    click.echo(
+        f"  max_retries: {cfg.max_retries}, step_timeout: {cfg.step_timeout_sec}s, total_timeout: {cfg.total_timeout_sec}s"
+    )
+    click.echo(f"  lease: socket={cfg.lease['socket_path']} budget={cfg.lease['memory_budget_mb']}MB")
+
+
+@factory.command("run")
+@click.argument("config_path", required=False)
+@click.option("--issue-ref", required=True, help="Issue reference (e.g. fusion-cli#123)")
+@click.option("--issue-number", type=int, default=0, help="Issue number (for space_id)")
+@click.option("--issue-body", default="", help="Issue body text (spec source)")
+@click.option("--task-type", default="bugfix", help="Task type (must be in allowed_task_types)")
+@click.option("--order-no", default="", help="Bind the line run to a delivery order")
+@click.option("--base-commit", default="", help="Base commit for the trace record")
+def factory_run(config_path, issue_ref, issue_number, issue_body, task_type, order_no, base_commit):
+    """Run the factory line for one issue."""
+    from .delivery.store import OrderStore
+    from .factory.config import FactoryLineConfigError, load_factory_line
+    from .factory.runner import LINE_PAUSED_BY_LEASE, FactoryLineRunner
+
+    try:
+        cfg = load_factory_line(config_path)
+    except FactoryLineConfigError as e:
+        console.print_error(f"invalid factory_line config: {e}")
+        sys.exit(1)
+
+    async def _run():
+        store = OrderStore() if order_no else None
+        if store is not None:
+            await store.connect()
+        try:
+            runner = FactoryLineRunner(cfg, order_store=store)
+            ctx = {
+                "order_no": order_no,
+                "issue_ref": issue_ref,
+                "issue_number": issue_number,
+                "issue_body": issue_body,
+                "task_type": task_type,
+                "base_commit": base_commit,
+            }
+            result = await runner.run(ctx)
+            console.print_result(
+                f"factory line finished: state={result['line_state']} trace={result.get('trace_path', '-')}"
+            )
+            if result["line_state"] == LINE_PAUSED_BY_LEASE:
+                console.print_info(f"paused at station {result.get('paused_station')}: {result.get('reason')}")
+            return result
+        finally:
+            if store is not None:
+                await store.close()
+
+    result = asyncio.run(_run())
+    if result["line_state"] not in ("done",):
+        sys.exit(1)
+
+
 def main():
     """Fusion-Cowork main entry."""
     cli()

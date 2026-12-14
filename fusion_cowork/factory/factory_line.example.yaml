@@ -1,0 +1,39 @@
+schema_version: "1.0.0"
+repo: "dahai80/fusion-cli"
+trigger:
+  label: "factory-ready"
+  allowed_task_types: ["bugfix", "test_gen", "refactor"]
+
+memory_lease:
+  socket_path: "/tmp/fusion-sv.sock"
+  role: "sandbox"
+  mode: "FACTORY_MODE"
+  memory_budget_mb: 8192
+  ttl_ms: 30000
+  priority: 20
+
+execution:
+  max_retries: 3
+  step_timeout_sec: 120
+  total_timeout_sec: 900
+  gateway_url: "http://127.0.0.1:11432/v1"
+  model_routing:
+    architect: "qwen2.5-coder-32b-q4"
+    coder: "qwen2.5-coder-32b-q4"
+    adapter_id: "rust-cli-adapter-v1"
+
+verification:
+  commands:
+    - name: "cargo_fmt"
+      cmd: "cargo fmt --check"
+    - name: "cargo_clippy"
+      cmd: "cargo clippy --all-targets -- -D warnings"
+    - name: "cargo_test"
+      cmd: "cargo test --workspace"
+
+governance:
+  auto_merge_task_types: ["test_gen"]
+  require_human_review_paths:
+    - "Cargo.toml"
+    - "src/main.rs"
+    - ".github/**"
