@@ -23,6 +23,7 @@ jobs:
       # (fastapi/uvicorn/websockets). Note: pyproject has NO `dev` extra
       # (CLAUDE.md documents one, but optional-dependencies only defines
       # web/core/test) — use the real combination test+web.
+      - run: pip install fusion-harness
       - run: pip install -e ".[test,web]"
       - name: Run @slow suite
         run: pytest tests/ -m slow -v
