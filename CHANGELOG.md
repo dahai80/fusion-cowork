@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.182
-updated: 2026-12-14
+version: 0.5.183
+updated: 2026-12-15
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.183 (node-level interrupt — park a run inside a node and inject the resume value)
+
+- Node-level interrupt (LangGraph pattern; agent-harness survey proposal 5) — `fusion_cowork/engine/interrupt.py`: node executors call `interrupt(key, payload)` mid-body; first pass raises `InterruptError`, the engine parks the run (existing pause checkpoint, pause event cleared atomically with the park record, cancel still wakes it), records a BLOCKED step and a `node_interrupt` event, and stores park info ({node_id, key, payload}) surfaced via `WorkflowEngine.interrupt_pending(exec_id)`. `resolve_interrupt(exec_id, key, value)` (or the new `interrupt_resume` redirection directive, accepted by `add_directive` + `POST /api/runs/{run_id}/interrupt/resolve`) stores the keyed resume value and wakes the run — the parked node re-executes from the top and `interrupt()` returns the value (consumed, so a later same-key interrupt parks again). Durability rides the existing directive channel: the API layer persists every accepted directive in the run record and recovery replays it, so a resume value injected before a daemon restart is available to the recovered run (pre-seeded values never park). Interrupt is never retried (excluded from retry loops incl. the llm_repair re-execution). Contract, same as LangGraph: node bodies must be side-effect-safe on re-execution — everything before `interrupt()` runs again on resume. Zero behavior change for nodes that never call `interrupt()`. Exports `interrupt`/`InterruptError` via the lazy registry. Tests `tests/test_node_interrupt.py` (7 cases: park/resume at the same await point, directive wake, pre-seeded no-park, two sequential interrupts, outside-execution guard, lazy export, persistence + recovery replay).
 
 ## v0.5.182 (factory line runner)
 
@@ -118,6 +122,9 @@ Behavior changes this release: `fusion-cowork system doctor` is new
 ## v0.5.173 (attribution record routing — persist, digest, one-step work-item intake)
 
 - **PR #752 (issue #751)**: the attribution/v1 record (issue #737) is now consumed, not just recorded — (1) persistence: `run_summaries` schema v7 gains an `attribution` column, the record is saved with the terminal summary (survives daemon restart, idempotent v6 migration) and rehydrated into run detail + the post-restart fallback; (2) the runs list carries a compact routable digest per row (`root_node_id`, `root_node_name`, `failure_class`, 200-char error, `downstream_count`, `upstream_healthy`) — a deterministic projection of record fields, no LLM in the routing path; (3) one-step intake: `POST /api/work-items/from-run` opens a pre-filled work item (source `attribution`, evidence carries the full record + terminal class), `node_id` override must stay inside the blast radius (`node_not_in_blast_radius`), missing run → 404, no attribution → 400; (4) web: RunsPage root-cause column (root node, failure class, +N downstream, error tooltip) + "Open work item" action on failed attributed runs, WorkItemsPage `?item=` deep link. Two defects fixed en route: the live event rollup no longer writes terminal status (the terminal handler flips status as its last field mutation after the attribution record is attached — pollers never observe a terminal status without the record), and #751 test nodes re-register defensively in the fixture (registry-wipe order-independence, #594 pattern). Tests `tests/test_issue_751_attribution_routing.py` (10 cases).
+## v0.5.171 (node-level interrupt — park a run inside a node and inject the resume value)
+
+- Node-level interrupt (LangGraph pattern; agent-harness survey proposal 5) — `fusion_cowork/engine/interrupt.py`: node executors call `interrupt(key, payload)` mid-body; first pass raises `InterruptError`, the engine parks the run (existing pause checkpoint, cancel still wakes it), records a BLOCKED step and a `node_interrupt` event, and stores the park info ({node_id, key, payload}) surfaced via `WorkflowEngine.interrupt_pending(exec_id)`. `resolve_interrupt(exec_id, key, value)` (or the new `interrupt_resume` redirection directive, accepted by `add_directive` + `POST /api/runs/{run_id}/interrupt/resolve`) stores the keyed resume value and wakes the run — the parked node re-executes from the top and `interrupt()` returns the value (consumed, so a later same-key interrupt parks again). Durability rides the existing directive channel: the API layer persists every accepted directive in the run record and recovery replays it, so a resume value injected before a daemon restart is available to the recovered run (pre-seeded values never park). Interrupt is never retried (excluded from retry loops incl. the llm_repair re-execution). Contract, same as LangGraph: node bodies must be side-effect-safe on re-execution — everything before `interrupt()` runs again on resume. Zero behavior change for nodes that never call `interrupt()`. Exports `interrupt`/`InterruptError` via the lazy registry. Tests `tests/test_node_interrupt.py` (7 cases: park/resume at the same await point, directive wake, pre-seeded no-park, two sequential interrupts, outside-execution guard, lazy export, persistence + recovery replay).
 
 ## v0.5.170 (deterministic failure attribution record)
 

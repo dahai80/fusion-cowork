@@ -26,6 +26,7 @@ class EventType(str, Enum):
     NODE_END = "node_end"
     NODE_ERROR = "node_error"
     NODE_DENIED = "node_denied"
+    NODE_INTERRUPT = "node_interrupt"
     PROGRESS = "progress"
     LOG = "log"
     PERMISSION_REQUEST = "permission_request"
