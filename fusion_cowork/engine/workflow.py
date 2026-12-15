@@ -900,6 +900,7 @@ class WorkflowEngine:
         evidence_store=None,
         effect_journal=None,
         low_confidence_threshold: float = 0.5,
+        interrupt_timeout_s: float | None = None,
     ):
         self._executions: Dict[str, WorkflowExecution] = {}
         self._cancel_flags: Dict[str, bool] = {}
@@ -918,6 +919,17 @@ class WorkflowEngine:
         self._interrupt_resumes: Dict[str, Dict[str, Dict[str, Any]]] = {}
         # exec_id -> {node_id, key, payload} while a run is parked on an unanswered interrupt()
         self._interrupt_parks: Dict[str, Dict[str, Any]] = {}
+        # issue #805: optional interrupt deadline; zero preserves the unbounded wait
+        if interrupt_timeout_s is None:
+            raw_interrupt_timeout = os.environ.get("FUSION_COWORK_INTERRUPT_TIMEOUT", "").strip()
+            try:
+                interrupt_timeout_s = float(raw_interrupt_timeout) if raw_interrupt_timeout else 0.0
+            except ValueError:
+                logger.warning("Invalid FUSION_COWORK_INTERRUPT_TIMEOUT; interrupt wait remains unbounded")
+                interrupt_timeout_s = 0.0
+        self._interrupt_timeout_s = max(0.0, float(interrupt_timeout_s))
+        self._interrupt_timers: Dict[str, asyncio.TimerHandle] = {}
+        self._interrupt_failures: Dict[str, str] = {}
         # recovery-bench Arm A: per-side-effect receipt journal — nodes guard external
         # effects with effect_pending/effect_committed; on resume the journal skips
         # effects the crashed attempt already committed. None = off (legacy behavior)
@@ -1634,7 +1646,18 @@ class WorkflowEngine:
                         f"[{exec_id}] run parked on node interrupt: node={control_error} "
                         f"park={self._interrupt_parks.get(exec_id)}"
                     )
-                    continue
+                    interrupt_failure = self._interrupt_failures.pop(exec_id, "")
+                    if interrupt_failure:
+                        for step in reversed(execution.steps):
+                            if step.node_id == nid and step.status == NodeStatus.BLOCKED:
+                                step.status = NodeStatus.FAILED
+                                step.error = interrupt_failure
+                                step.summary = interrupt_failure
+                                break
+                        control = "fail"
+                        control_error = interrupt_failure
+                    else:
+                        continue
                 if control == "fail":
                     # issue #328: revision loop — denial is not terminal; go back to the producing node and rerun with the review comments
                     rev = self._pending_revisions.pop(exec_id, None)
@@ -1814,6 +1837,9 @@ class WorkflowEngine:
             del self._cancel_flags[exec_id]
             self._pause_events.pop(exec_id, None)
             self._directives.pop(exec_id, None)
+            self._cancel_interrupt_timer(exec_id)
+            self._interrupt_failures.pop(exec_id, None)
+            self._interrupt_parks.pop(exec_id, None)
             self._run_workspace.pop(exec_id, None)
             self._run_ws_dirs.pop(exec_id, None)
             # issue #465: in-wave state/structural validation refs/rejected queue cleaned on run terminal
@@ -2462,6 +2488,7 @@ class WorkflowEngine:
                 already_resolved = ie.key in self._interrupt_resumes.get(exec_id, {})
                 if not already_resolved:
                     self._interrupt_parks[exec_id] = {"node_id": node_id, "key": ie.key, "payload": ie.payload}
+                    self._arm_interrupt_timer(exec_id, ie.key)
                 # A resolve may land after interrupt() raised but before this catch
                 # block. Do not recreate its park or clear the wake signal.
                 _pevt = self._pause_events.get(exec_id)
@@ -2886,6 +2913,34 @@ class WorkflowEngine:
         evt = self._pause_events.get(execution_id)
         return evt is not None and not evt.is_set()
 
+    def _cancel_interrupt_timer(self, execution_id: str) -> None:
+        timer = self._interrupt_timers.pop(execution_id, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _arm_interrupt_timer(self, execution_id: str, key: str) -> None:
+        self._cancel_interrupt_timer(execution_id)
+        if self._interrupt_timeout_s <= 0:
+            return
+        loop = asyncio.get_running_loop()
+        self._interrupt_timers[execution_id] = loop.call_later(
+            self._interrupt_timeout_s, self._expire_interrupt, execution_id, key
+        )
+        logger.info(f"interrupt deadline armed: exec={execution_id} key={key} timeout={self._interrupt_timeout_s:g}s")
+
+    def _expire_interrupt(self, execution_id: str, key: str) -> None:
+        self._interrupt_timers.pop(execution_id, None)
+        park = self._interrupt_parks.get(execution_id)
+        if park is None or park.get("key") != key or key in self._interrupt_resumes.get(execution_id, {}):
+            return
+        self._interrupt_parks.pop(execution_id, None)
+        error = f"interrupt timed out after {self._interrupt_timeout_s:g}s waiting for resume value (key={key})"
+        self._interrupt_failures[execution_id] = error
+        event = self._pause_events.get(execution_id)
+        if event is not None:
+            event.set()
+        logger.error(f"interrupt deadline expired: exec={execution_id} error={error}")
+
     def interrupt_pending(self, execution_id: str) -> Optional[Dict[str, Any]]:
         # node-level interrupt park info ({node_id, key, payload}); None when not parked
         return self._interrupt_parks.get(execution_id)
@@ -2896,6 +2951,7 @@ class WorkflowEngine:
         # value when the parked node re-executes (directive replay lands here too).
         self._interrupt_resumes.setdefault(execution_id, {})[str(key)] = value
         parked = self._interrupt_parks.pop(execution_id, None)
+        self._cancel_interrupt_timer(execution_id)
         evt = self._pause_events.get(execution_id)
         if parked is not None and evt is not None and not evt.is_set():
             evt.set()

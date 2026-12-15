@@ -156,6 +156,45 @@ class TestNodeInterrupt:
         with pytest.raises(RuntimeError, match="outside engine node execution"):
             interrupt("k")
 
+    async def test_interrupt_timeout_fails_parked_node(self):
+        eng = WorkflowEngine(interrupt_timeout_s=0.03)
+        execution = await eng.execute(_wf(TWO_PHASE), execution_id="run-interrupt-timeout")
+        assert execution.status.value == "failed"
+        assert "interrupt timed out after 0.03s" in execution.error
+        assert "key=final_text" in execution.error
+        failed = [s for s in execution.steps if s.status == NodeStatus.FAILED]
+        assert failed and "key=final_text" in failed[-1].error
+        assert eng.interrupt_pending("run-interrupt-timeout") is None
+        assert "run-interrupt-timeout" not in eng._interrupt_timers
+
+    async def test_interrupt_resolve_cancels_deadline(self):
+        eng = WorkflowEngine(interrupt_timeout_s=0.2)
+        task = asyncio.create_task(eng.execute(_wf(TWO_PHASE), execution_id="run-interrupt-deadline-resolve"))
+        assert await _wait_parked(eng, "run-interrupt-deadline-resolve") is not None
+        assert eng.resolve_interrupt("run-interrupt-deadline-resolve", "final_text", "before-deadline")
+        assert "run-interrupt-deadline-resolve" not in eng._interrupt_timers
+        execution = await task
+        assert execution.status.value == "success"
+        await asyncio.sleep(0.25)
+        assert execution.status.value == "success"
+
+    async def test_interrupt_timeout_defaults_to_unbounded(self, monkeypatch):
+        monkeypatch.delenv("FUSION_COWORK_INTERRUPT_TIMEOUT", raising=False)
+        eng = WorkflowEngine()
+        task = asyncio.create_task(eng.execute(_wf(TWO_PHASE), execution_id="run-interrupt-unbounded"))
+        assert await _wait_settled(eng, "run-interrupt-unbounded")
+        assert "run-interrupt-unbounded" not in eng._interrupt_timers
+        eng.resolve_interrupt("run-interrupt-unbounded", "final_text", "done")
+        execution = await task
+        assert execution.status.value == "success"
+
+    async def test_interrupt_timeout_reads_env(self, monkeypatch):
+        monkeypatch.setenv("FUSION_COWORK_INTERRUPT_TIMEOUT", "0.03")
+        eng = WorkflowEngine()
+        execution = await eng.execute(_wf(TWO_PHASE), execution_id="run-interrupt-env-timeout")
+        assert execution.status.value == "failed"
+        assert "key=final_text" in execution.error
+
     def test_lazy_export(self):
         import fusion_cowork
 
