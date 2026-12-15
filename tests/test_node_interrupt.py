@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -114,6 +115,7 @@ class TestNodeInterrupt:
         exec_id = "run-interrupt-directive"
         task = asyncio.create_task(eng.execute(_wf(TWO_PHASE), execution_id=exec_id))
         assert await _wait_parked(eng, exec_id) is not None
+        assert await _wait_settled(eng, exec_id)
         assert eng.add_directive(exec_id, {"action": "interrupt_resume", "key": "final_text", "value": "via-directive"})
         execution = await task
         assert execution.status.value == "success"
@@ -137,9 +139,11 @@ class TestNodeInterrupt:
         task = asyncio.create_task(eng.execute(_wf(TWO_STAGE), execution_id=exec_id))
         park = await _wait_parked(eng, exec_id)
         assert park is not None and park["key"] == "k1"
+        assert await _wait_settled(eng, exec_id)
         eng.resolve_interrupt(exec_id, "k1", "first")
         park = await _wait_parked(eng, exec_id)
         assert park is not None and park["key"] == "k2"
+        assert await _wait_settled(eng, exec_id)
         assert _TwoStageNode.calls == 2
         eng.resolve_interrupt(exec_id, "k2", "second")
         execution = await task
@@ -180,23 +184,22 @@ class TestInterruptDurability:
                 break
             await asyncio.sleep(0.02)
         assert engine1.interrupt_pending(run_id) is not None
-        # the resume value travels through the directive channel -> persisted with the run record
-        err = reg1.directive(run_id, {"action": "interrupt_resume", "key": "final_text", "value": "durable-edit"})
-        assert err is None
-        # the live parked run wakes and completes on the injected value
-        for _ in range(250):
-            rec = reg1.get(run_id)
-            if rec and rec.get("status") not in ("running", "paused"):
-                break
-            await asyncio.sleep(0.02)
-        assert rec["status"] == "success"
+        assert await _wait_settled(engine1, run_id)
+        # the resume value travels through the directive channel: persist it the same way
+        # web_api.RunRegistry.directive() does, but kill -9 BEFORE the live run consumes it
+        # (reg1.directive would also wake the parked run — not the crash scenario here)
+        directive_row = {
+            "action": "interrupt_resume",
+            "at": time.time(),
+            "payload": {"action": "interrupt_resume", "key": "final_text", "value": "durable-edit"},
+        }
+        record = reg1._runs[run_id]
+        record.setdefault("directives", []).append(directive_row)
+        reg1._persist(run_id)
+        # kill -9: drop the parked run without resolving
+        reg1._tasks[run_id].cancel()
         _TwoPhaseNode.calls = 0
-        record = reg1.get(run_id)
-        assert any(
-            d.get("payload", {}).get("action") == "interrupt_resume" or d.get("action") == "interrupt_resume"
-            for d in record.get("directives", [])
-        )
-        # kill -9: fresh engine + registry over the same store; recovery replays the directive
+        # fresh engine + registry over the same store; recovery replays the persisted directive
         emitter2 = EventEmitter()
         engine2 = WorkflowEngine(event_emitter=emitter2)
         reg2 = RunRegistry(engine2, event_emitter=emitter2, run_store=RunStateStore(db))
@@ -204,6 +207,7 @@ class TestInterruptDurability:
         assert engine2._interrupt_resumes.get(run_id, {}).get("final_text") == "durable-edit"
         # resume the recovered run: the node re-executes and consumes the value without parking
         assert reg2.resume(run_id)
+        rec = None
         for _ in range(250):
             rec = reg2.get(run_id)
             if rec and rec.get("status") not in ("running", "paused"):

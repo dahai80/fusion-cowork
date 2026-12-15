@@ -1625,7 +1625,10 @@ class WorkflowEngine:
                     # (not in done), resume happens via resolve_interrupt / the persisted
                     # interrupt_resume directive; cancel still wakes the parked run
                     pause_evt = self._pause_events.get(exec_id)
-                    if pause_evt is not None:
+                    # race guard: resolve_interrupt may land between the node park and this
+                    # wave-processing branch — it pops the park and sets the event; clearing
+                    # unconditionally here would wipe that signal and park the run forever
+                    if pause_evt is not None and exec_id in self._interrupt_parks:
                         pause_evt.clear()
                     logger.info(
                         f"[{exec_id}] run parked on node interrupt: node={control_error} "
@@ -2477,6 +2480,16 @@ class WorkflowEngine:
             finally:
                 _interrupt_state.reset(_itoken)
                 outbox_ctx.reset(_ob_token)
+            # consumed interrupt values live until the node succeeds: re-execution from the
+            # top must still see earlier answers (LangGraph replay semantics); on success
+            # they are cleared so a later node interrupting the same key parks again
+            if _istate.consumed and result is not None and result.status == NodeStatus.SUCCESS:
+                _resumes = self._interrupt_resumes.get(exec_id)
+                if _resumes:
+                    for _k in _istate.consumed:
+                        _resumes.pop(_k, None)
+                    if not _resumes:
+                        self._interrupt_resumes.pop(exec_id, None)
             if result is None:
                 # retries exhausted with no successful result → build a failed NodeResult
                 result = NodeResult(

@@ -29,27 +29,34 @@ class InterruptError(Exception):
 
 
 class InterruptState:
-    # per-node-execution view onto the engine's resume-value store (set by _run_node)
-    __slots__ = ("exec_id", "node_id", "store")
+    # per-node-execution view onto the engine's resume-value store (set by _run_node);
+    # consumed tracks keys read during this execution — the engine clears them when
+    # the node succeeds, so a later node interrupting the same key parks again
+    __slots__ = ("consumed", "exec_id", "node_id", "store")
 
     def __init__(self, exec_id: str, node_id: str, store: Dict[str, Dict[str, Any]]):
         self.exec_id = exec_id
         self.node_id = node_id
         self.store = store
+        self.consumed: set = set()
 
 
 _current_state: ContextVar[Optional[InterruptState]] = ContextVar("fc_interrupt_state", default=None)
 
 
 def interrupt(key: str = "", payload: Optional[Dict[str, Any]] = None) -> Any:
-    # sync on purpose: park (raise) or return the injected resume value
+    # sync on purpose: park (raise) or return the injected resume value.
+    # Values are NOT popped on read: a node with several interrupts re-executes
+    # from the top after each resolve, and earlier answers must stay readable
+    # (LangGraph replays prior interrupt results the same way). The engine
+    # clears consumed keys once the node succeeds.
     state = _current_state.get()
     if state is None:
         raise RuntimeError("interrupt() called outside engine node execution")
     resumes = state.store.get(state.exec_id)
     if resumes and key in resumes:
-        value = resumes.pop(key)
-        logger.info(f"interrupt value injected (consumed): exec={state.exec_id} node={state.node_id} key={key}")
-        return value
+        state.consumed.add(key)
+        logger.info(f"interrupt value injected: exec={state.exec_id} node={state.node_id} key={key}")
+        return resumes[key]
     logger.info(f"interrupt requested: exec={state.exec_id} node={state.node_id} key={key}")
     raise InterruptError(key, payload)
