@@ -88,6 +88,18 @@ def test_quote_request_rejects_negative_cost(client):
     assert response.json()["detail"]["code"] == "invalid_quote"
 
 
+@pytest.mark.parametrize("raw_cost", ["1e309", "NaN"])
+def test_quote_request_rejects_non_finite_cost(client, raw_cost):
+    response = client.post(
+        "/api/factory/quote",
+        headers={**_auth(), "Content-Type": "application/json"},
+        content=f'{{"workflow_id":"wf-819","token_cost_cny_per_mtok":{raw_cost}}}',
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "invalid_quote"
+    assert latest_quote_calibration_frame() is None
+
+
 def test_quote_request_rejects_unknown_complexity(client):
     response = client.post(
         "/api/factory/quote",

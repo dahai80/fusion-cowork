@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -3396,8 +3397,8 @@ def create_web_app(
         try:
             est_price_cny = int(payload.get("est_price_cny") or 0)
             token_cost_cny_per_mtok = float(payload.get("token_cost_cny_per_mtok") or 0.0)
-            if est_price_cny < 0 or token_cost_cny_per_mtok < 0:
-                raise ValueError("est_price_cny and token_cost_cny_per_mtok must be non-negative")
+            if est_price_cny < 0 or not math.isfinite(token_cost_cny_per_mtok) or token_cost_cny_per_mtok < 0:
+                raise ValueError("est_price_cny and token_cost_cny_per_mtok must be finite and non-negative")
             quote = quote_order(
                 getattr(runs, "_engine", None),
                 workflow_id,

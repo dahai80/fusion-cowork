@@ -85,10 +85,14 @@ _DASHBOARD_POST_TIMEOUT_S = 5.0
 _DASHBOARD_POST_TASKS: set[Any] = set()
 
 
+def _dashboard_token() -> str:
+    return os.environ.get("FUSION_SV_DASHBOARD_TOKEN", "").strip() or os.environ.get("FUSION_SV_TOKEN", "").strip()
+
+
 async def publish_quote_calibration(frame: Dict[str, Any]) -> bool:
-    token = os.environ.get("FUSION_SV_TOKEN", "").strip()
+    token = _dashboard_token()
     if not token:
-        logger.debug("quote.calibration supervisor delivery disabled: FUSION_SV_TOKEN unset")
+        logger.debug("quote.calibration supervisor delivery disabled: dashboard token unset")
         return False
     validate_dashboard_frame(frame)
     if frame["event_type"] != "quote.calibration":
@@ -116,7 +120,7 @@ async def publish_quote_calibration(frame: Dict[str, Any]) -> bool:
 
 
 def schedule_quote_calibration_publish(frame: Dict[str, Any]) -> None:
-    if not os.environ.get("FUSION_SV_TOKEN", "").strip():
+    if not _dashboard_token():
         return
     try:
         import asyncio

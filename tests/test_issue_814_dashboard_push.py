@@ -40,6 +40,12 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
 
+@pytest.fixture(autouse=True)
+def clear_dashboard_tokens(monkeypatch):
+    monkeypatch.delenv("FUSION_SV_DASHBOARD_TOKEN", raising=False)
+    monkeypatch.delenv("FUSION_SV_TOKEN", raising=False)
+
+
 @pytest.fixture
 def receiver():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -119,3 +125,32 @@ async def test_emit_schedules_and_drains_real_http_delivery(receiver, monkeypatc
         await asyncio.sleep(0.01)
     assert len(server.requests) == 1
     assert server.requests[0]["body"] == frame
+
+
+@pytest.mark.asyncio
+async def test_scoped_token_only_schedules_and_publishes(receiver, monkeypatch):
+    server, base = receiver
+    monkeypatch.setenv("FUSION_SV_BASE", base)
+    monkeypatch.setenv("FUSION_SV_DASHBOARD_TOKEN", "dashboard-only")
+
+    frame = emit_quote_calibration(_quote())
+
+    assert frame is not None
+    for _ in range(100):
+        if server.requests:
+            break
+        await asyncio.sleep(0.01)
+    assert len(server.requests) == 1
+    assert server.requests[0]["authorization"] == "Bearer dashboard-only"
+
+
+@pytest.mark.asyncio
+async def test_scoped_token_takes_precedence_over_global(receiver, monkeypatch):
+    server, base = receiver
+    monkeypatch.setenv("FUSION_SV_BASE", base)
+    monkeypatch.setenv("FUSION_SV_TOKEN", "orchestration-token")
+    monkeypatch.setenv("FUSION_SV_DASHBOARD_TOKEN", "dashboard-only")
+
+    assert await publish_quote_calibration(build_quote_calibration_frame(_quote())) is True
+
+    assert server.requests[0]["authorization"] == "Bearer dashboard-only"
