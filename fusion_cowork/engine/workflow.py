@@ -892,6 +892,7 @@ class WorkflowEngine:
         budget_tracker=None,
         hitl_pause=None,
         node_timeout_s: float | None = None,
+        interrupt_timeout_s: float | None = None,
         approval_journal=None,
         kernel_checkpoints=None,
         hitl_gate=None,
@@ -918,6 +919,17 @@ class WorkflowEngine:
         self._interrupt_resumes: Dict[str, Dict[str, Dict[str, Any]]] = {}
         # exec_id -> {node_id, key, payload} while a run is parked on an unanswered interrupt()
         self._interrupt_parks: Dict[str, Dict[str, Any]] = {}
+        # issue #805: interrupt park deadline — a park nobody resolves fails the run terminally
+        # after the timeout (HITL #187 pattern: bounded wait, visible failure, never silent
+        # proceed); default 0 = unbounded (backward compatible), env-gated opt-in
+        if interrupt_timeout_s is None:
+            raw_it = os.environ.get("FUSION_COWORK_INTERRUPT_TIMEOUT", "").strip()
+            interrupt_timeout_s = float(raw_it) if raw_it else 0.0
+        self._interrupt_timeout_s = max(0.0, float(interrupt_timeout_s))
+        # exec_id -> armed expiry task (cancelled on resolve / re-park / run terminal)
+        self._interrupt_timers: Dict[str, asyncio.Task] = {}
+        # exec_id -> expiry error message, consumed by _run_node when the parked node re-enters
+        self._interrupt_expired: Dict[str, str] = {}
         # recovery-bench Arm A: per-side-effect receipt journal — nodes guard external
         # effects with effect_pending/effect_committed; on resume the journal skips
         # effects the crashed attempt already committed. None = off (legacy behavior)
@@ -941,6 +953,9 @@ class WorkflowEngine:
         self._hitl_timeout = _parse_hitl_timeout(os.environ.get("FUSION_COWORK_HITL_TIMEOUT", "1800"))
         # issue #404: HITL email notification callback — wired by create_web_app (when SMTP_HOST exists), the engine just calls it
         self.hitl_notifier: Optional[Any] = None
+        # issue #805: registry bridge for node-interrupt status sync — set by RunRegistry,
+        # signature (exec_id, status) -> None; None for standalone engines
+        self.interrupt_status_listener: Optional[Any] = None
         # issue #257: node-level watchdog — nodes without an explicit timeout default to an 1800s cap, failing structurally on timeout;
         # FUSION_COWORK_NODE_TIMEOUT_S=0 disables the default watchdog (restores legacy behavior)
         if node_timeout_s is None:
@@ -1623,15 +1638,51 @@ class WorkflowEngine:
                 if control == "interrupt":
                     # park at the existing pause checkpoint: cursor stays on the parked node
                     # (not in done), resume happens via resolve_interrupt / the persisted
-                    # interrupt_resume directive; cancel still wakes the parked run
+                    # interrupt_resume directive; cancel still wakes the parked run.
+                    # The run must RESIDE here while parked: returning execute() to the
+                    # caller now would flip the registry record terminal and the finally
+                    # cleanup would drop the pause event, orphaning the park.
                     pause_evt = self._pause_events.get(exec_id)
-                    # race guard: resolve_interrupt may land between the node park and this
-                    # wave-processing branch — it pops the park and sets the event; clearing
-                    # unconditionally here would wipe that signal and park the run forever
-                    if pause_evt is not None and exec_id in self._interrupt_parks:
-                        pause_evt.clear()
+                    if pause_evt is not None:
+                        # race guard: resolve_interrupt may land between the node park and
+                        # this branch — it pops the park and sets the event; re-clearing
+                        # unconditionally would wipe that wake signal and park forever
+                        if exec_id in self._interrupt_parks:
+                            pause_evt.clear()
+                        while exec_id in self._interrupt_parks:
+                            if self._cancel_flags.get(exec_id):
+                                execution.status = WorkflowStatus.CANCELLED
+                                break
+                            # pre-seeded value already present: the parked node can proceed
+                            # without waiting for an explicit resolve
+                            park = self._interrupt_parks.get(exec_id)
+                            if park is not None:
+                                key = park.get("key", "")
+                                resumes = self._interrupt_resumes.get(exec_id, {})
+                                if key in resumes:
+                                    self._interrupt_parks.pop(exec_id, None)
+                                    timer = self._interrupt_timers.pop(exec_id, None)
+                                    if timer is not None:
+                                        timer.cancel()
+                                    break
+                            await pause_evt.wait()
+                            if self._cancel_flags.get(exec_id):
+                                execution.status = WorkflowStatus.CANCELLED
+                                break
+                            # manual pause() while parked: honor it until resume() too
+                            while not pause_evt.is_set():
+                                await pause_evt.wait()
+                        if execution.status == WorkflowStatus.CANCELLED:
+                            break
+                    else:
+                        # injected engine without a pause event: cannot park in-process;
+                        # fall through to the next wave (legacy single-checkpoint behavior)
+                        logger.warning(
+                            f"[{exec_id}] interrupt park without pause event: run will proceed "
+                            f"(node={control_error}, park={self._interrupt_parks.get(exec_id)})"
+                        )
                     logger.info(
-                        f"[{exec_id}] run parked on node interrupt: node={control_error} "
+                        f"[{exec_id}] run resumed from node interrupt park: node={control_error} "
                         f"park={self._interrupt_parks.get(exec_id)}"
                     )
                     continue
@@ -1839,6 +1890,13 @@ class WorkflowEngine:
             self._hitl_attributions.pop(exec_id, None)
             self._hitl_batch_verdicts.pop(exec_id, None)
             self._hitl_replies.pop(exec_id, None)
+            # issue #805: interrupt park timer expiry must not outlive the run
+            timer = self._interrupt_timers.pop(exec_id, None)
+            if timer is not None:
+                timer.cancel()
+            self._interrupt_expired.pop(exec_id, None)
+            self._interrupt_parks.pop(exec_id, None)
+            self._interrupt_resumes.pop(exec_id, None)
             # issue #328: revision loop state catch-all cleanup
             self._hitl_comments.pop(exec_id, None)
             self._pending_revisions.pop(exec_id, None)
@@ -1868,6 +1926,25 @@ class WorkflowEngine:
             logger.warning(f"[{exec_id}] pending node missing, skipping: {node_id}")
             return [], "continue", ""
         executor = executor_for_node(node)
+        # issue #805: interrupt park deadline — when the expiry task fired, the parked node
+        # re-enters here on wake; fail it visibly instead of executing against a dead park
+        expire_err = self._interrupt_expired.pop(exec_id, None)
+        if expire_err is not None:
+            estep = WorkflowStep(
+                node_id=node_id,
+                node_name=node.name,
+                node_display_name=node.config.label or node.display_name,
+                status=NodeStatus.FAILED,
+                started_at=time.time(),
+                input_data=passed_data.get(node_id, {}),
+                error=expire_err,
+                summary=expire_err,
+                executor=executor.name,
+            )
+            estep.completed_at = time.time()
+            estep.execution_time = estep.completed_at - estep.started_at
+            logger.warning(f"[{exec_id}] node '{node.name}' failed on interrupt deadline: {expire_err}")
+            return [estep], "fail", expire_err
         # issue #382: outbox context — side-effect writes use {run_id, node_id} for idempotent receipts
         from .outbox import get_outbox_bridge, outbox_ctx
 
@@ -2460,6 +2537,7 @@ class WorkflowEngine:
                 istep.execution_time = istep.completed_at - istep.started_at
                 istep.summary = f"interrupt: awaiting resume value (key={ie.key})"
                 self._interrupt_parks[exec_id] = {"node_id": node_id, "key": ie.key, "payload": ie.payload}
+                self._arm_interrupt_timer(exec_id, node_id, ie.key)
                 # clear the pause event atomically with the park record — the run settles
                 # at the next loop-top checkpoint; resolve_interrupt re-sets it to wake
                 _pevt = self._pause_events.get(exec_id)
@@ -2873,6 +2951,13 @@ class WorkflowEngine:
         evt = self._pause_events.get(execution_id)
         if evt is None or evt.is_set():
             return False
+        # issue #805: an interrupt park whose value was already replayed/pre-seeded is
+        # cleared on manual resume — the next wave re-executes and consumes the value;
+        # without this the park loop would wait for a resolve that already happened
+        self._interrupt_parks.pop(execution_id, None)
+        timer = self._interrupt_timers.pop(execution_id, None)
+        if timer is not None:
+            timer.cancel()
         evt.set()
         # issue #527: resume bridging — cancel the current kernel question, the park point re-asks and keeps waiting for a decision
         # (#445 semantics: resume never synthesizes a denial, only re-parks)
@@ -2894,16 +2979,53 @@ class WorkflowEngine:
         # value when the parked node re-executes (directive replay lands here too).
         self._interrupt_resumes.setdefault(execution_id, {})[str(key)] = value
         self._interrupt_parks.pop(execution_id, None)
+        timer = self._interrupt_timers.pop(execution_id, None)
+        if timer is not None:
+            timer.cancel()
         evt = self._pause_events.get(execution_id)
         if evt is not None and not evt.is_set():
             evt.set()
             logger.info(f"interrupt resolved, waking run: exec={execution_id} key={key}")
+            listener = self.interrupt_status_listener
+            if listener is not None:
+                listener(execution_id, "running")
         else:
             logger.info(f"interrupt value stored (no live park): exec={execution_id} key={key}")
         return True
 
-    async def _node_heartbeat(self, exec_id: str, node_id: str, node_name: str) -> None:
-        # issue #257: long-node heartbeat — periodic PROGRESS events, distinguishing "running" from "hung"
+    def _arm_interrupt_timer(self, exec_id: str, node_id: str, key: str) -> None:
+        # issue #805: bounded park — arm the expiry task for a fresh park (re-park replaces it)
+        if self._interrupt_timeout_s <= 0:
+            return
+        old = self._interrupt_timers.pop(exec_id, None)
+        if old is not None:
+            old.cancel()
+        self._interrupt_timers[exec_id] = asyncio.create_task(self._expire_interrupt_later(exec_id, node_id, key))
+
+    async def _expire_interrupt_later(self, exec_id: str, node_id: str, key: str) -> None:
+        try:
+            await asyncio.sleep(self._interrupt_timeout_s)
+        except asyncio.CancelledError:
+            return
+        self._interrupt_timers.pop(exec_id, None)
+        park = self._interrupt_parks.get(exec_id)
+        # fire-time validity: the park must still be the one this timer was armed for
+        if park is None or park.get("key") != key:
+            return
+        self._interrupt_parks.pop(exec_id, None)
+        self._interrupt_expired[exec_id] = (
+            f"interrupt timed out after {self._interrupt_timeout_s:.0f}s waiting for resume value (key={key})"
+        )
+        evt = self._pause_events.get(exec_id)
+        if evt is not None:
+            evt.set()
+        logger.warning(
+            f"[{exec_id}] interrupt park expired: node={node_id} key={key} timeout={self._interrupt_timeout_s}s"
+        )
+
+    async def _node_heartbeat(
+        self, exec_id: str, node_id: str, node_name: str
+    ) -> None:  # issue #257: long-node heartbeat — periodic PROGRESS events, distinguishing "running" from "hung"
         from .events import EventType
 
         started = time.time()

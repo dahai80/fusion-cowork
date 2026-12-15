@@ -700,8 +700,20 @@ class RunRegistry:
         from ..engine.run_gate import RunGate
 
         self._gate = RunGate.from_env()
+        # issue #805: interrupt resolve wakes a paused record without an explicit resume()
+        # (hasattr guard so mock engines without the attribute don't raise AttributeError)
+        if self._engine is not None and hasattr(self._engine, "interrupt_status_listener"):
+            self._engine.interrupt_status_listener = self._on_interrupt_status
         if event_emitter is not None:
             event_emitter.on_event(self._on_event)
+
+    def _on_interrupt_status(self, run_id: str, status: str) -> None:
+        record = self._runs.get(run_id)
+        if record is None or record.get("status") != "paused":
+            return
+        record["status"] = status
+        record["paused_reason"] = ""
+        self._persist(run_id)
 
     @staticmethod
     def _public(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -790,7 +802,15 @@ class RunRegistry:
             # writes status as its last field mutation once attribution_record is attached.
             if record.get("status") != "paused" and status not in ("success", "failed", "completed_with_denials"):
                 record["status"] = status
-        # issue #579: at-least-once node completion notification — node_end events enter the persistent outbox
+        # issue #805: node interrupt parks the run at a pause checkpoint — surface the
+        # paused record (steps mirrored above) and persist it so a daemon restart recovers
+        # the parked node instead of losing the interrupt behind a "running" status
+        if getattr(event, "event_type", "") == "node_interrupt" and record.get("status") == "running":
+            record["status"] = "paused"
+            record["paused_reason"] = "interrupt"
+            self._persist(run_id)
+            logger.info(f"run paused on node interrupt: {run_id}")
+            self._broadcast(run_id, {"event": "run_paused", "at": time.time(), "run": self._public(record)})
         # (event_type is a str-mixin enum; compare directly with the string, no str())
         if self.reliable_push is not None and getattr(event, "event_type", "") == "node_end":
             evt_data = getattr(event, "data", None)
