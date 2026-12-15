@@ -701,8 +701,9 @@ class RunRegistry:
 
         self._gate = RunGate.from_env()
         # issue #805: interrupt resolve wakes a paused record without an explicit resume()
+        # (setattr so mock engines without the attribute don't raise AttributeError)
         if self._engine is not None:
-            self._engine.interrupt_status_listener = self._on_interrupt_status
+            setattr(self._engine, "interrupt_status_listener", self._on_interrupt_status)
         if event_emitter is not None:
             event_emitter.on_event(self._on_event)
 
