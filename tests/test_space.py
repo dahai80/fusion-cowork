@@ -1074,7 +1074,7 @@ class TestFusionMLXClientEnhancements:
         assert client.retry_delay == 0.5
 
     @pytest.mark.asyncio
-    async def test_chat_retry_on_connect_error(self):
+    async def test_chat_retry_on_connect_error(self, monkeypatch):
         import httpx
 
         import fusion_cowork.ai.mlx_client as mc
@@ -1086,6 +1086,7 @@ class TestFusionMLXClientEnhancements:
         saved_flag = mc._HAS_FUSION_CORE
         mc._HAS_FUSION_CORE = False
         try:
+            monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
             client = FusionMLXClient(base_url="http://localhost:19999/v1", max_retries=1, retry_delay=0.01)
             with pytest.raises(httpx.ConnectError):
                 await client.chat(model="test", messages=[{"role": "user", "content": "hi"}])
@@ -1093,11 +1094,12 @@ class TestFusionMLXClientEnhancements:
             mc._HAS_FUSION_CORE = saved_flag
 
     @pytest.mark.asyncio
-    async def test_stream_chat_retry_on_connect_error(self):
+    async def test_stream_chat_retry_on_connect_error(self, monkeypatch):
         import httpx
 
         from fusion_cowork.ai.mlx_client import FusionMLXClient
 
+        monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
         client = FusionMLXClient(base_url="http://localhost:19999/v1", max_retries=1, retry_delay=0.01)
         chunks = []
         with pytest.raises(httpx.ConnectError):

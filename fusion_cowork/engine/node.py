@@ -680,6 +680,8 @@ class NodeRegistry:
                 "registry": dict(cls._registry),
                 "aliases": dict(cls._name_aliases),
                 "protected": set(cls._protected_names),
+                "builtin_names": set(cls._builtin_names),
+                "builtins_frozen": cls._builtins_frozen,
             }
 
     @classmethod
@@ -697,6 +699,8 @@ class NodeRegistry:
             cls._name_aliases.update(snap.get("aliases", {}))
             cls._protected_names.clear()
             cls._protected_names.update(snap.get("protected", set()))
+            cls._builtin_names = set(snap.get("builtin_names", set()))
+            cls._builtins_frozen = bool(snap.get("builtins_frozen", False))
             cls._rebuild_kernel_registry()
 
 

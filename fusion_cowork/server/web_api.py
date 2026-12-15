@@ -3381,6 +3381,25 @@ def create_web_app(
     # ── issue #797: quote.calibration DashboardEventV1 read surface ──
     _add_quote_calibration_route(app)
 
+    @app.post("/api/factory/quote")
+    async def factory_quote(body: Dict[str, Any]):
+        from ..factory.quoting import quote_order
+
+        payload = body if isinstance(body, dict) else {}
+        try:
+            quote = quote_order(
+                getattr(runs, "_engine", None),
+                str(payload.get("workflow_id") or ""),
+                complexity=str(payload.get("complexity") or "standard"),
+                est_price_cny=int(payload.get("est_price_cny") or 0),
+                token_cost_cny_per_mtok=float(payload.get("token_cost_cny_per_mtok") or 0.0),
+            )
+        except (TypeError, ValueError) as e:
+            logger.warning(f"quote request rejected: {e}")
+            raise HTTPException(status_code=400, detail={"code": "invalid_quote", "message": str(e)}) from e
+        logger.info(f"quote API completed workflow={quote['workflow_id']} price_cny={quote['price_cny']}")
+        return quote
+
     @app.get("/api/runs/{run_id}/budget")
     async def runs_budget(run_id: str):
         record = runs.get(run_id)

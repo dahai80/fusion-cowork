@@ -36,12 +36,12 @@ class VerifyFailNode(BaseNode):
 
 @pytest.fixture(autouse=True)
 def _register_nodes():
+    saved = NodeRegistry.snapshot()
     NodeRegistry.register(OkNode, force=True)
     NodeRegistry.register(VerifyPassNode, force=True)
     NodeRegistry.register(VerifyFailNode, force=True)
     yield
-    for cls in (OkNode, VerifyPassNode, VerifyFailNode):
-        NodeRegistry.unregister(cls.name)
+    NodeRegistry.restore(saved)
 
 
 def _make_workflow(delivery_required, with_verify=True, verify_fail=False):

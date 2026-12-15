@@ -73,6 +73,17 @@ def test_restore_preserves_protected_names():
     assert "snap719d_node" in NodeRegistry._protected_names
 
 
+def test_restore_preserves_builtin_unload_protection():
+    cls = _mock("snap719_builtin")
+    NodeRegistry.register(cls, force=True)
+    NodeRegistry.freeze_builtins(extra_names={cls.name})
+    snap = NodeRegistry.snapshot()
+    NodeRegistry.clear()
+    NodeRegistry.restore(snap)
+    NodeRegistry.unregister(cls.name)
+    assert NodeRegistry.get(cls.name) is cls
+
+
 def test_raw_dict_mutation_then_register_self_heals():
     # Documented trap from the issue: fixture mutates _registry directly, kernel goes stale.
     # A subsequent register must self-heal (rebuild + retry) instead of wedging the kernel.

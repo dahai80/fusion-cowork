@@ -136,12 +136,16 @@ class FusionMLXClient:
                 logger.warning("FUSION_CB_MLX_THRESHOLD malformed or security missing, MLX circuit breaker not enabled")
 
     @property
+    def _auth_headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+
+    @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 base_url=self.base_url,
                 timeout=self.timeout,
-                headers={"Authorization": f"Bearer {self.api_key}"},
+                headers=self._auth_headers,
             )
         return self._client
 
@@ -152,7 +156,7 @@ class FusionMLXClient:
             return _get_async_client(
                 self.base_url,
                 timeout=self.timeout,
-                headers={"Authorization": f"Bearer {self.api_key}"},
+                headers=self._auth_headers,
             )
         return self.client
 
