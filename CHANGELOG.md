@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.183
-updated: 2026-12-15
+version: 0.5.184
+updated: 2026-12-16
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,16 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.184 (runtime controls, red-first repair, and production quoting)
+
+- issue #816: effect receipts may carry an executor version. Versioned receipts replay only for the same executor version, while legacy unversioned receipts remain compatible. This prevents an in-flight resumed run from silently treating a hot-patched node as the implementation that produced an earlier effect.
+- issue #820: new `red_first_repair` workflow node for bounded L3 self-repair. It requires an initial reproduction exit code of exactly 1 and an accepted post-patch exit code of 0, constrains edits to an explicit source/destination allowlist, bounds pytest and patch subprocesses, rejects symlink escapes, and rolls back failed attempts using exact file snapshots rather than deleting untracked files. Accepted patches stay applied. This is bounded test verification, not an operating-system security sandbox.
+- issue #803 (partial): new standalone `fusion_cowork.runtime_controls` module adds `TokenBudgetGuard` hard-cutoff checks, `BudgetAlert`, and `LeaseRecoveryScheduler` FIFO resume helpers. It covers token accounting, abort-on-breach, lease-revoke resume state, factory-mode gating, quota exhaustion, and missing-worktree handling. It is not yet connected to the production execution loop or lease backends; issue #803 remains open for that integration, fencing, durable restart recovery, and production drills.
+- issue #819: new authenticated `POST /api/factory/quote` computes deterministic quotes through the web service and schedules `quote.calibration` publication. Missing workflow IDs, unknown complexity, negative costs, NaN, and infinity are rejected with HTTP 400. Production SSE observation is a deployment acceptance gate tracked by #819 and fusion-supervisor #218, not established by unit tests alone.
+- issue #814: supervisor dashboard publication now prefers scoped `FUSION_SV_DASHBOARD_TOKEN` and falls back to `FUSION_SV_TOKEN` for backward compatibility. Scoped-only and scoped-over-global precedence are covered by real local HTTP tests.
+
+Behavior changes this release: versioned effect receipts are stricter on executor changes; `red_first_repair` is available as an opt-in node; the runtime-control helpers are new but do not change existing runner behavior until wired; authenticated callers can request quotes through `POST /api/factory/quote`; supervisor publication accepts a dedicated dashboard credential. Existing workflows that do not use these interfaces retain their previous behavior. No production claim is made here for #803 execution-loop integration or #819 SSE acceptance before the deployment checks pass.
 
 ## v0.5.183 (office deck pipeline and durable node interrupts)
 
