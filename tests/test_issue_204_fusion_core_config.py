@@ -47,6 +47,27 @@ class TestClientKeyResolution:
         with pytest.raises(RuntimeError):
             FusionMLXClient()
 
+    async def test_missing_key_omits_authorization_header(self, monkeypatch):
+        import httpx
+
+        import fusion_cowork.ai.mlx_client as mlx_module
+        from fusion_cowork.ai.mlx_client import FusionMLXClient
+
+        _clear_key_env(monkeypatch)
+        monkeypatch.delenv("FUSION_PROFILE", raising=False)
+        monkeypatch.setattr(mlx_module, "_HAS_FUSION_CORE", False)
+        captured = {}
+
+        async def handler(request):
+            captured["authorization"] = request.headers.get("Authorization")
+            return httpx.Response(200, json={"data": []})
+
+        client = FusionMLXClient(base_url="http://127.0.0.1:19999/v1")
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=client.base_url)
+        await client.list_models()
+        assert captured["authorization"] is None
+        await client.close()
+
     def test_fallback_without_fusion_core_reads_canonical_only(self, monkeypatch):
         # bare install (no fusion-core): the fallback path only recognizes the canonical FUSION_CLIENT_KEY
         monkeypatch.setitem(sys.modules, "fusion_core.config", None)

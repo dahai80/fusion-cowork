@@ -50,11 +50,11 @@ class _OverBudgetTracker:
 
 @pytest.fixture(autouse=True)
 def _register_nodes():
+    saved = NodeRegistry.snapshot()
     for cls in (OkNode, VerifyPassNode, BoomNode):
         NodeRegistry.register(cls, force=True)
     yield
-    for cls in (OkNode, VerifyPassNode, BoomNode):
-        NodeRegistry.unregister(cls.name)
+    NodeRegistry.restore(saved)
 
 
 @pytest.mark.asyncio

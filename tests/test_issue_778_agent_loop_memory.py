@@ -84,10 +84,12 @@ def fake_bridge(monkeypatch):
     _FakeBridge.retrieve_result = "以前整理过下载目录"
     _FakeBridge.retrieve_error = None
     _FakeBridge.commit_error = None
+    saved_from_env = _FakeBridge.from_env
     from fusion_cowork import memory_bridge as mb
 
     monkeypatch.setattr(mb, "MemoryBridge", _FakeBridge)
-    return _FakeBridge
+    yield _FakeBridge
+    _FakeBridge.from_env = saved_from_env
 
 
 def _run_done(loop):
