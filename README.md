@@ -41,7 +41,10 @@ source_of_truth:
 
 ---
 
-## 📋 Overview
+## Factory dashboard integration
+
+The quoting engine emits a `quote.calibration` DashboardEventV1 envelope to the lifecycle bus and exposes the latest frame at `GET /api/factory/quote-calibration`. When `FUSION_SV_TOKEN` is set, each frame is also posted to `${FUSION_SV_BASE:-http://127.0.0.1:9100}/admin/api/dashboard/events` with bearer authentication for supervisor SSE aggregation (fusion-supervisor#209). Delivery is asynchronous, bounded, and fail-visible in logs; quote computation and lifecycle emission do not depend on delivery. The latest-frame REST endpoint remains the recovery surface because live SSE frames are not replayed. Production acceptance requires the real cowork → supervisor → gateway → shell stream test.
+
 
 **Fusion-Cowork** is one of the three flagship products in the [Fusion-MLX](https://github.com/fusion-mlx) Apple Silicon local AI ecosystem. It provides a zero-code desktop intelligent automation platform for all office users.
 

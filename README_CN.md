@@ -40,7 +40,10 @@ source_of_truth:
 
 ---
 
-## 📋 产品简介
+## Factory dashboard 集成
+
+报价引擎将 `quote.calibration` DashboardEventV1 帧写入 lifecycle bus，并通过 `GET /api/factory/quote-calibration` 暴露最新帧。设置 `FUSION_SV_TOKEN` 后，每帧还会携带 bearer 认证 POST 至 `${FUSION_SV_BASE:-http://127.0.0.1:9100}/admin/api/dashboard/events`，接入 supervisor SSE 聚合（fusion-supervisor#209）。投递异步、有界且失败记日志，报价计算与 lifecycle 发布不依赖投递结果。实时 SSE 帧不回放，最新帧 REST 面用于恢复。生产验收必须实测 cowork → supervisor → gateway → shell 全链路。
+
 
 **Fusion-Cowork** 是 [Fusion-MLX](https://github.com/fusion-mlx) 全栈 Apple Silicon 本地 AI 生态的三大旗舰核心产品之一，面向所有办公用户提供零代码桌面智能自动化能力。
 
