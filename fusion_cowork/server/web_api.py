@@ -2267,6 +2267,23 @@ def _seed_template_workflows(store: WorkflowDefStore, templates_dir: Optional[Pa
     return seeded
 
 
+def _add_quote_calibration_route(app: Any) -> None:
+    # issue #797: quote.calibration DashboardEventV1 read surface. The frame
+    # is produced by the factory quoting engine (deterministic); the lifecycle
+    # bus is the push plane (FUSION_COWORK_LIFECYCLE_DIR JSONL replay), this
+    # endpoint is the poll fallback so the dashboard card degrades to a
+    # pending notice instead of erroring when no calibration ran yet.
+
+    @app.get("/api/factory/quote-calibration")
+    async def factory_quote_calibration():
+        from ..factory.dashboard import latest_quote_calibration_frame
+
+        frame = latest_quote_calibration_frame()
+        if frame is None:
+            return {"frame": None, "status": "pending"}
+        return {"frame": frame, "status": "ok"}
+
+
 def create_web_app(
     engine: Any = None,
     dist_dir: Optional[Path] = None,
@@ -3340,6 +3357,9 @@ def create_web_app(
         payload = body if isinstance(body, dict) else {}
         engine = getattr(runs, "_engine", None)
         return estimate_workflow_spend(engine, str(payload.get("workflow_id") or ""))
+
+    # ── issue #797: quote.calibration DashboardEventV1 read surface ──
+    _add_quote_calibration_route(app)
 
     @app.get("/api/runs/{run_id}/budget")
     async def runs_budget(run_id: str):
