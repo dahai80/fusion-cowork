@@ -13,6 +13,8 @@ import re
 from datetime import UTC, datetime
 from typing import Any, Dict, Optional
 
+import httpx
+
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "1.0.0"
@@ -79,6 +81,59 @@ def validate_dashboard_frame(frame: Dict[str, Any]) -> None:
         raise ValueError("dashboard frame payload must be an object")
 
 
+_DASHBOARD_POST_TIMEOUT_S = 5.0
+_DASHBOARD_POST_TASKS: set[Any] = set()
+
+
+async def publish_quote_calibration(frame: Dict[str, Any]) -> bool:
+    token = os.environ.get("FUSION_SV_TOKEN", "").strip()
+    if not token:
+        logger.debug("quote.calibration supervisor delivery disabled: FUSION_SV_TOKEN unset")
+        return False
+    validate_dashboard_frame(frame)
+    if frame["event_type"] != "quote.calibration":
+        logger.error("quote.calibration delivery rejected wrong event_type=%s", frame["event_type"])
+        return False
+    base = os.environ.get("FUSION_SV_BASE", "http://127.0.0.1:9100").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=_DASHBOARD_POST_TIMEOUT_S, trust_env=False) as client:
+            response = await client.post(
+                f"{base}/admin/api/dashboard/events",
+                json=frame,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        if not 200 <= response.status_code < 300:
+            logger.warning(
+                "quote.calibration supervisor delivery rejected status=%s event_type=quote.calibration",
+                response.status_code,
+            )
+            return False
+        logger.info("quote.calibration delivered to supervisor status=%s", response.status_code)
+        return True
+    except Exception as exc:
+        logger.warning("quote.calibration supervisor delivery failed event_type=quote.calibration: %s", exc)
+        return False
+
+
+def schedule_quote_calibration_publish(frame: Dict[str, Any]) -> None:
+    if not os.environ.get("FUSION_SV_TOKEN", "").strip():
+        return
+    try:
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.debug("quote.calibration delivery needs an active event loop; latest-frame REST remains available")
+        return
+    _DASHBOARD_POST_TASKS.difference_update(task for task in _DASHBOARD_POST_TASKS if task.done())
+    if len(_DASHBOARD_POST_TASKS) >= 8:
+        logger.warning("quote.calibration supervisor delivery backlog saturated; latest-frame REST remains available")
+        return
+    task = loop.create_task(publish_quote_calibration(frame))
+    _DASHBOARD_POST_TASKS.add(task)
+    task.add_done_callback(_DASHBOARD_POST_TASKS.discard)
+
+
 def emit_quote_calibration(quote: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     try:
         frame = build_quote_calibration_frame(quote)
@@ -99,6 +154,7 @@ def emit_quote_calibration(quote: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         )
     except Exception as e:
         logger.warning(f"quote.calibration lifecycle emit failed: {e}")
+    schedule_quote_calibration_publish(frame)
     return frame
 
 
