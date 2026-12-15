@@ -7,8 +7,8 @@ doc_type: api-reference
 title: {zh: "Web API 契约", en: "Web API contract"}
 audience: engineer
 status: draft
-version: 0.5.85
-updated: 2026-11-07
+version: 0.5.184
+updated: 2026-12-15
 owner: "@dahai"
 source_of_truth:
   - docs/api-reference.md
@@ -73,6 +73,13 @@ Note: Extensions → 技能 tab (`/api/extensions/skills*`) is the separate JSON
 | GET/POST/DELETE | `/api/space/spaces*` | spaces + messages + artifacts under `/api/space/*` |
 | GET/PUT | `/api/space/spaces/{id}/instructions` | space instructions |
 | GET | `/api/space/notifications` | notification feed |
+
+## Factory quoting
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/factory/quote` | body `{workflow_id, complexity?, est_price_cny?, token_cost_cny_per_mtok?}`; deterministically computes a quote, emits `quote.calibration`, and schedules supervisor publication when configured |
+| GET | `/api/factory/quote-calibration` | latest DashboardEventV1 frame, or `{frame: null, status: "pending"}` before the first quote |
 
 ## Observability / admin
 

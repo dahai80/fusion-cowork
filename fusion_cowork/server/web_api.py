@@ -2287,7 +2287,7 @@ def _seed_template_workflows(store: WorkflowDefStore, templates_dir: Optional[Pa
     return seeded
 
 
-def _add_quote_calibration_route(app: Any) -> None:
+def _add_quote_calibration_route(app: Any, engine: Any = None) -> None:
     # issue #797: quote.calibration DashboardEventV1 read surface. The frame
     # is produced by the factory quoting engine (deterministic); the lifecycle
     # bus is the push plane (FUSION_COWORK_LIFECYCLE_DIR JSONL replay), this
@@ -2302,6 +2302,35 @@ def _add_quote_calibration_route(app: Any) -> None:
         if frame is None:
             return {"frame": None, "status": "pending"}
         return {"frame": frame, "status": "ok"}
+
+    @app.post("/api/factory/quote")
+    async def factory_quote(body: Dict[str, Any]):
+        # issue #819: authenticated production producer for quote.calibration.
+        # Computation stays deterministic and quote_order owns lifecycle emission
+        # plus optional supervisor publication.
+        from fastapi import HTTPException
+
+        from ..factory.dashboard import latest_quote_calibration_frame
+        from ..factory.quoting import quote_order
+
+        payload = body if isinstance(body, dict) else {}
+        workflow_id = str(payload.get("workflow_id") or "").strip()
+        if not workflow_id:
+            raise HTTPException(status_code=400, detail={"code": "bad_request", "message": "workflow_id is required"})
+        try:
+            est_price_cny = max(0, int(payload.get("est_price_cny") or 0))
+            token_cost = max(0.0, float(payload.get("token_cost_cny_per_mtok") or 0.0))
+            quote = quote_order(
+                engine,
+                workflow_id,
+                complexity=str(payload.get("complexity") or "standard"),
+                est_price_cny=est_price_cny,
+                token_cost_cny_per_mtok=token_cost,
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail={"code": "bad_request", "message": str(exc)}) from exc
+        logger.info(f"factory quote computed through production API: workflow={workflow_id} price={quote['price_cny']}")
+        return {"quote": quote, "frame": latest_quote_calibration_frame(), "status": "ok"}
 
 
 def create_web_app(
@@ -3379,7 +3408,7 @@ def create_web_app(
         return estimate_workflow_spend(engine, str(payload.get("workflow_id") or ""))
 
     # ── issue #797: quote.calibration DashboardEventV1 read surface ──
-    _add_quote_calibration_route(app)
+    _add_quote_calibration_route(app, getattr(runs, "_engine", None))
 
     @app.get("/api/runs/{run_id}/budget")
     async def runs_budget(run_id: str):
