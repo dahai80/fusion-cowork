@@ -9,6 +9,12 @@ so a resumed process skips them.
 Crash window: a crash between the effect itself and effect_committed() still
 duplicates that one effect on resume — the receipt is written after the effect,
 never before, so a recorded receipt always implies a committed effect.
+
+Executor version stamp (issue #816): receipts carry an optional executor_version
+column. When a resumed run provides a version, only receipts committed by the
+same version are skipped; unversioned receipts (legacy) match any version.
+This prevents a hot-patched executor from skipping effects committed by stale
+logic.
 """
 
 import logging
@@ -45,28 +51,55 @@ class EffectJournal:
             "node_id TEXT NOT NULL,"
             "effect_key TEXT NOT NULL,"
             "ts REAL NOT NULL,"
+            "executor_version TEXT,"
             "PRIMARY KEY (execution_id, node_id, effect_key))"
         )
+        # issue #816: add executor_version column to existing tables (idempotent ALTER)
+        try:
+            self._conn.execute("ALTER TABLE effect_receipts ADD COLUMN executor_version TEXT")
+            self._conn.commit()
+        except sqlite3.OperationalError:
+            pass  # column already exists
         self._conn.commit()
         logger.info("Effect journal ready: %s", self._path)
 
-    def committed(self, execution_id: str, node_id: str, effect_key: str) -> bool:
+    def committed(
+        self, execution_id: str, node_id: str, effect_key: str, executor_version: Optional[str] = None
+    ) -> bool:
+        # issue #816: when a version is provided, only receipts from the same version
+        # are considered committed; unversioned receipts (legacy) match any version
+        if executor_version is not None:
+            row = self._conn.execute(
+                "SELECT executor_version FROM effect_receipts WHERE execution_id = ? AND node_id = ? AND effect_key = ?",
+                (execution_id, node_id, effect_key),
+            ).fetchone()
+            if row is None:
+                return False
+            stored_version = row[0]
+            # unversioned receipts match any version (legacy behavior)
+            return stored_version is None or stored_version == executor_version
         row = self._conn.execute(
             "SELECT 1 FROM effect_receipts WHERE execution_id = ? AND node_id = ? AND effect_key = ?",
             (execution_id, node_id, effect_key),
         ).fetchone()
         return row is not None
 
-    def commit(self, execution_id: str, node_id: str, effect_key: str) -> bool:
+    def commit(self, execution_id: str, node_id: str, effect_key: str, executor_version: Optional[str] = None) -> bool:
         cur = self._conn.execute(
-            "INSERT OR IGNORE INTO effect_receipts (execution_id, node_id, effect_key, ts)"
-            " VALUES (?, ?, ?, strftime('%s','now'))",
-            (execution_id, node_id, effect_key),
+            "INSERT OR IGNORE INTO effect_receipts (execution_id, node_id, effect_key, ts, executor_version)"
+            " VALUES (?, ?, ?, strftime('%s','now'), ?)",
+            (execution_id, node_id, effect_key, executor_version),
         )
         self._conn.commit()
         committed = cur.rowcount > 0
         if committed:
-            logger.info("Effect receipt committed: run=%s node=%s key=%s", execution_id, node_id, effect_key)
+            logger.info(
+                "Effect receipt committed: run=%s node=%s key=%s version=%s",
+                execution_id,
+                node_id,
+                effect_key,
+                executor_version,
+            )
         return committed
 
     def close(self) -> None:
@@ -76,13 +109,14 @@ class EffectJournal:
 class EffectReceipts:
     """Per-execution view bound to one node; tasks read it through the ContextVar."""
 
-    def __init__(self, journal: EffectJournal, execution_id: str, node_id: str):
+    def __init__(self, journal: EffectJournal, execution_id: str, node_id: str, executor_version: Optional[str] = None):
         self._journal = journal
         self._execution_id = execution_id
         self._node_id = node_id
+        self.executor_version = executor_version
 
     def pending(self, effect_key: str) -> bool:
-        return not self._journal.committed(self._execution_id, self._node_id, effect_key)
+        return not self._journal.committed(self._execution_id, self._node_id, effect_key, self.executor_version)
 
     def commit(self, effect_key: str) -> None:
-        self._journal.commit(self._execution_id, self._node_id, effect_key)
+        self._journal.commit(self._execution_id, self._node_id, effect_key, self.executor_version)

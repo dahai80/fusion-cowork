@@ -893,6 +893,7 @@ class WorkflowEngine:
         hitl_pause=None,
         node_timeout_s: float | None = None,
         interrupt_timeout_s: float | None = None,
+        executor_version: Optional[str] = None,
         approval_journal=None,
         kernel_checkpoints=None,
         hitl_gate=None,
@@ -930,6 +931,12 @@ class WorkflowEngine:
         self._interrupt_timers: Dict[str, asyncio.Task] = {}
         # exec_id -> expiry error message, consumed by _run_node when the parked node re-enters
         self._interrupt_expired: Dict[str, str] = {}
+        # issue #816: executor version stamp — receipts carry this version; a resumed run
+        # with a different version re-executes effects committed by the old version
+        if executor_version is None:
+            raw_ev = os.environ.get("FUSION_COWORK_EXECUTOR_VERSION", "").strip()
+            executor_version = raw_ev if raw_ev else None
+        self._executor_version = executor_version
         # recovery-bench Arm A: per-side-effect receipt journal — nodes guard external
         # effects with effect_pending/effect_committed; on resume the journal skips
         # effects the crashed attempt already committed. None = off (legacy behavior)
@@ -2438,7 +2445,7 @@ class WorkflowEngine:
                         engine_token = _current_engine.set(self)
                         # effect journal: bind per-node receipts for the node body (task-local via ContextVar)
                         receipts_token = _current_effect_receipts.set(
-                            EffectReceipts(self._effect_journal, exec_id, node_id)
+                            EffectReceipts(self._effect_journal, exec_id, node_id, self._executor_version)
                             if self._effect_journal is not None
                             else None
                         )
@@ -2599,7 +2606,7 @@ class WorkflowEngine:
                     try:
                         engine_token2 = _current_engine.set(self)
                         receipts_token2 = _current_effect_receipts.set(
-                            EffectReceipts(self._effect_journal, exec_id, node_id)
+                            EffectReceipts(self._effect_journal, exec_id, node_id, self._executor_version)
                             if self._effect_journal is not None
                             else None
                         )
