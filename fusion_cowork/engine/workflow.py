@@ -2459,11 +2459,13 @@ class WorkflowEngine:
                 istep.completed_at = time.time()
                 istep.execution_time = istep.completed_at - istep.started_at
                 istep.summary = f"interrupt: awaiting resume value (key={ie.key})"
-                self._interrupt_parks[exec_id] = {"node_id": node_id, "key": ie.key, "payload": ie.payload}
-                # clear the pause event atomically with the park record — the run settles
-                # at the next loop-top checkpoint; resolve_interrupt re-sets it to wake
+                already_resolved = ie.key in self._interrupt_resumes.get(exec_id, {})
+                if not already_resolved:
+                    self._interrupt_parks[exec_id] = {"node_id": node_id, "key": ie.key, "payload": ie.payload}
+                # A resolve may land after interrupt() raised but before this catch
+                # block. Do not recreate its park or clear the wake signal.
                 _pevt = self._pause_events.get(exec_id)
-                if _pevt is not None:
+                if _pevt is not None and not already_resolved:
                     _pevt.clear()
                 if self._event_emitter:
                     from .events import EventType
@@ -2893,12 +2895,14 @@ class WorkflowEngine:
         # Storing happens even without a live park: a replayed/recovered run consumes the
         # value when the parked node re-executes (directive replay lands here too).
         self._interrupt_resumes.setdefault(execution_id, {})[str(key)] = value
-        self._interrupt_parks.pop(execution_id, None)
+        parked = self._interrupt_parks.pop(execution_id, None)
         evt = self._pause_events.get(execution_id)
-        if evt is not None and not evt.is_set():
+        if parked is not None and evt is not None and not evt.is_set():
             evt.set()
             logger.info(f"interrupt resolved, waking run: exec={execution_id} key={key}")
         else:
+            # Recovery replays into a start_paused execution. Waking it here would
+            # make RunRegistry.resume() relaunch a second executor for the same run.
             logger.info(f"interrupt value stored (no live park): exec={execution_id} key={key}")
         return True
 
