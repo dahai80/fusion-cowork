@@ -3386,13 +3386,24 @@ def create_web_app(
         from ..factory.quoting import quote_order
 
         payload = body if isinstance(body, dict) else {}
+        workflow_id = str(payload.get("workflow_id") or "").strip()
+        if not workflow_id:
+            logger.warning("quote request rejected: workflow_id is required")
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_quote", "message": "workflow_id is required"},
+            )
         try:
+            est_price_cny = int(payload.get("est_price_cny") or 0)
+            token_cost_cny_per_mtok = float(payload.get("token_cost_cny_per_mtok") or 0.0)
+            if est_price_cny < 0 or token_cost_cny_per_mtok < 0:
+                raise ValueError("est_price_cny and token_cost_cny_per_mtok must be non-negative")
             quote = quote_order(
                 getattr(runs, "_engine", None),
-                str(payload.get("workflow_id") or ""),
+                workflow_id,
                 complexity=str(payload.get("complexity") or "standard"),
-                est_price_cny=int(payload.get("est_price_cny") or 0),
-                token_cost_cny_per_mtok=float(payload.get("token_cost_cny_per_mtok") or 0.0),
+                est_price_cny=est_price_cny,
+                token_cost_cny_per_mtok=token_cost_cny_per_mtok,
             )
         except (TypeError, ValueError) as e:
             logger.warning(f"quote request rejected: {e}")

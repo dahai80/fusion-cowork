@@ -71,6 +71,23 @@ def test_quote_request_requires_authentication(client):
     assert response.status_code == 401
 
 
+def test_quote_request_rejects_missing_workflow_id(client):
+    response = client.post("/api/factory/quote", headers=_auth(), json={})
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "invalid_quote"
+    assert "workflow_id" in response.json()["detail"]["message"]
+
+
+def test_quote_request_rejects_negative_cost(client):
+    response = client.post(
+        "/api/factory/quote",
+        headers=_auth(),
+        json={"workflow_id": "wf-819", "token_cost_cny_per_mtok": -1},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "invalid_quote"
+
+
 def test_quote_request_rejects_unknown_complexity(client):
     response = client.post(
         "/api/factory/quote",
