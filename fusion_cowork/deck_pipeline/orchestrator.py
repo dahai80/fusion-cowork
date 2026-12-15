@@ -1,0 +1,386 @@
+# issue #800: single-step deck state machine with L1-L4 degradation and HWM rollback.
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from .ports import AgentStudioPort, HarnessGatePort, OfficeMCPPort, StateStorePort
+from .state import (
+    TERMINAL_STATES,
+    BestRevision,
+    DeckJobState,
+    DeliveryResult,
+    JobState,
+    RenderPoolUnavailableError,
+    RevisionMismatchError,
+    SlidePatchHistory,
+)
+
+logger = logging.getLogger(__name__)
+StateHandler = Callable[[DeckJobState], Awaitable[JobState]]
+
+
+class DeckOrchestrator:
+    def __init__(
+        self,
+        office: OfficeMCPPort,
+        studio: AgentStudioPort,
+        harness: HarnessGatePort,
+        store: StateStorePort,
+    ) -> None:
+        self._office = office
+        self._studio = studio
+        self._harness = harness
+        self._store = store
+        self._handlers: dict[JobState, StateHandler] = {
+            JobState.INIT_TRIAGE: self._on_init_triage,
+            JobState.RESEARCHING: self._on_researching,
+            JobState.GATE_RESEARCH: self._on_gate_research,
+            JobState.PLANNING_AST: self._on_planning_ast,
+            JobState.COMPILING: self._on_compiling,
+            JobState.GATE_STATIC: self._on_gate_static,
+            JobState.PATCHING_STATIC: self._on_patching_static,
+            JobState.RENDERING_PREVIEW: self._on_rendering_preview,
+            JobState.VISUAL_REVIEW: self._on_visual_review,
+            JobState.PATCHING_VISUAL: self._on_patching_visual,
+        }
+
+    async def run(self, state: DeckJobState) -> DeliveryResult:
+        started_at = time.monotonic()
+        while state.state not in TERMINAL_STATES:
+            if self._is_global_budget_exhausted(state, time.monotonic() - started_at):
+                self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
+                state.state = self._resolve_budget_cutoff_state(state)
+                await self._save(state)
+                break
+            handler = self._handlers[state.state]
+            logger.info(f"deck pipeline step: job={state.job_id} state={state.state.value}")
+            next_state = await handler(state)
+            state.state = next_state
+            await self._save(state)
+        return self._build_delivery(state)
+
+    async def _save(self, state: DeckJobState) -> None:
+        await self._store.save(state.model_copy(deep=True))
+
+    @staticmethod
+    def _flag(state: DeckJobState, flag: str) -> None:
+        if flag not in state.degradation_flags:
+            state.degradation_flags.append(flag)
+            logger.warning(f"deck pipeline degradation: job={state.job_id} flag={flag}")
+
+    async def _on_init_triage(self, state: DeckJobState) -> JobState:
+        state.deck_schema = await self._office.get_deck_schema(state.job_id)
+        return JobState.PLANNING_AST if state.route_mode == "direct_authoring" else JobState.RESEARCHING
+
+    async def _on_researching(self, state: DeckJobState) -> JobState:
+        dossier, tokens = await self._studio.run_researcher(
+            state.job_id, state.user_prompt, gap_queries=state.research_gap_queries or None
+        )
+        state.used_tokens += tokens
+        state.research_dossier = self._merge_dossier(state.research_dossier, dossier)
+        return JobState.GATE_RESEARCH
+
+    async def _on_gate_research(self, state: DeckJobState) -> JobState:
+        assert state.research_dossier is not None
+        gate = await self._harness.eval_research(state.job_id, state.research_dossier)
+        if gate.passed:
+            return JobState.PLANNING_AST
+        no_new_citations = state.retries.research > 0 and gate.citation_count <= state.last_citation_count
+        state.research_stagnant_rounds = state.research_stagnant_rounds + 1 if no_new_citations else 0
+        state.last_citation_count = gate.citation_count
+        if state.retries.research >= state.budget.max_research_retries or state.research_stagnant_rounds >= 2:
+            self._flag(state, "DEGRADED_PARTIAL_RESEARCH")
+            return JobState.PLANNING_AST
+        state.retries.research += 1
+        state.research_gap_queries = gate.gap_queries
+        return JobState.RESEARCHING
+
+    async def _on_planning_ast(self, state: DeckJobState) -> JobState:
+        assert state.deck_schema is not None
+        try:
+            ast, tokens = await self._studio.plan_ast_chunked(
+                state.job_id, state.user_prompt, state.deck_schema, state.research_dossier
+            )
+        except Exception as exc:
+            logger.error(f"deck AST planning failed: job={state.job_id} error={exc}")
+            self._flag(state, "L4_EDITOR_INVALID_AST")
+            return JobState.FAILED_SAFE
+        state.used_tokens += tokens
+        if not isinstance(ast, dict) or not isinstance(ast.get("slides"), list):
+            self._flag(state, "L4_EDITOR_INVALID_AST")
+            return JobState.FAILED_SAFE
+        state.current_ast = ast
+        state.dirty_slide_ids = [str(s["slide_id"]) for s in ast["slides"]]
+        return JobState.COMPILING
+
+    async def _on_compiling(self, state: DeckJobState) -> JobState:
+        assert state.current_ast is not None
+        try:
+            resp = await self._office.compile_deck(state.job_id, state.current_ast, strict_mode=False)
+        except Exception as exc:
+            logger.error(f"deck compilation failed: job={state.job_id} error={exc}")
+            self._flag(state, "L4_COMPILE_SERVICE_FAILURE")
+            return JobState.FAILED_SAFE
+        state.deck_id = str(resp["deck_id"])
+        state.current_revision = int(resp["revision"])
+        state.current_pptx_uri = resp.get("artifact", {}).get("pptx_uri")
+        state.slide_manifest = list(resp.get("slide_manifest", []))
+        state.last_diagnostics = list(resp.get("diagnostics", []))
+        return JobState.GATE_STATIC
+
+    async def _on_gate_static(self, state: DeckJobState) -> JobState:
+        gate = await self._harness.eval_static(
+            state.job_id, {"diagnostics": state.last_diagnostics, "slide_manifest": state.slide_manifest}
+        )
+        state.last_static_score = gate.static_score
+        if gate.passed:
+            self._maybe_update_best_revision(state, score=0.5 * gate.static_score, warning_count=gate.warning_count)
+            return JobState.VISUAL_REVIEW if state.pending_previews else JobState.RENDERING_PREVIEW
+        if (
+            state.retries.static_patch >= state.budget.max_static_patch_rounds
+            or state.retries.total_patch_calls >= state.budget.max_total_patch_calls
+        ):
+            if state.best_revision is not None:
+                self._flag(state, "L3_STATIC_RETRY_EXHAUSTED_ROLLBACK")
+                return JobState.DELIVERED_DEGRADED
+            self._flag(state, "L4_NO_VALID_ARTIFACT")
+            return JobState.FAILED_SAFE
+        state.dirty_slide_ids = gate.blocking_slide_ids
+        self._evaluate_l1_downgrade(state, {sid: ["static_error"] for sid in gate.blocking_slide_ids})
+        return JobState.PATCHING_STATIC
+
+    async def _on_patching_static(self, state: DeckJobState) -> JobState:
+        state.retries.static_patch += 1
+        state.pending_previews.clear()
+        return await self._execute_patch_round(state, rerender_affected=False)
+
+    async def _on_rendering_preview(self, state: DeckJobState) -> JobState:
+        assert state.deck_id is not None
+        target_slides = state.dirty_slide_ids or [str(s["slide_id"]) for s in state.slide_manifest]
+        for attempt, dpi in enumerate((150, 96)):
+            try:
+                resp = await self._office.render_preview(
+                    state.job_id, state.deck_id, state.current_revision, target_slides, dpi=dpi
+                )
+                state.pending_previews = list(resp.get("renders", []))
+                return JobState.VISUAL_REVIEW
+            except RenderPoolUnavailableError as exc:
+                state.retries.infra_transient += 1
+                logger.warning(f"deck preview unavailable: job={state.job_id} dpi={dpi} error={exc}")
+                if attempt == 0:
+                    await asyncio.sleep(1)
+                    continue
+                self._flag(state, "L2_RENDER_POOL_BYPASSED")
+                return JobState.DELIVERED_DEGRADED
+        return JobState.DELIVERED_DEGRADED
+
+    async def _on_visual_review(self, state: DeckJobState) -> JobState:
+        try:
+            vlm_report, tokens = await self._studio.run_visual_qa(state.job_id, state.pending_previews)
+            state.used_tokens += tokens
+        except Exception as exc:
+            logger.warning(f"deck VLM unavailable: job={state.job_id} error={exc}")
+            self._flag(state, "L2_VLM_UNAVAILABLE_BYPASSED")
+            return JobState.DELIVERED_DEGRADED
+        gate = await self._harness.eval_visual(state.job_id, state.pending_previews, vlm_report)
+        composite = round(0.5 * state.last_static_score + 0.5 * gate.visual_score, 4)
+        self._maybe_update_best_revision(state, score=composite, warning_count=len(state.last_diagnostics))
+        if gate.passed:
+            state.pending_previews.clear()
+            return JobState.DELIVERED
+        gain = composite - state.last_composite_score
+        stagnating = state.retries.visual_patch > 0 and gain < state.budget.min_score_gain_per_round
+        state.last_composite_score = composite
+        if (
+            stagnating
+            or state.retries.visual_patch >= state.budget.max_visual_patch_rounds
+            or state.retries.total_patch_calls >= state.budget.max_total_patch_calls
+        ):
+            self._flag(state, "L3_MARGINAL_GAIN_STOP" if stagnating else "L3_VISUAL_RETRY_EXHAUSTED")
+            return JobState.DELIVERED_DEGRADED
+        state.visual_defects = dict(gate.failed_slide_defects)
+        state.dirty_slide_ids = list(gate.failed_slide_defects)
+        if self._evaluate_l1_downgrade(state, gate.failed_slide_defects):
+            self._flag(state, "L3_ALL_DIRTY_SLIDES_OSCILLATING")
+            return JobState.DELIVERED_DEGRADED
+        return JobState.PATCHING_VISUAL
+
+    async def _on_patching_visual(self, state: DeckJobState) -> JobState:
+        state.retries.visual_patch += 1
+        return await self._execute_patch_round(state, rerender_affected=True)
+
+    async def _execute_patch_round(self, state: DeckJobState, *, rerender_affected: bool) -> JobState:
+        assert state.deck_id is not None and state.deck_schema is not None and state.current_ast is not None
+        try:
+            ops, tokens = await self._studio.generate_slide_patches(
+                job_id=state.job_id,
+                schema=state.deck_schema,
+                current_ast=state.current_ast,
+                dirty_slide_ids=state.dirty_slide_ids,
+                diagnostics=state.last_diagnostics,
+                visual_defects=state.visual_defects,
+                l1_instructions=state.pending_l1_instructions,
+            )
+            state.used_tokens += tokens
+            state.pending_l1_instructions.clear()
+            resp = await self._patch_with_optimistic_lock(state, ops, rerender_affected=rerender_affected)
+        except RenderPoolUnavailableError as exc:
+            logger.warning(f"deck patch render unavailable: job={state.job_id} error={exc}")
+            self._flag(state, "L2_PATCH_RERENDER_SKIPPED")
+            return JobState.DELIVERED_DEGRADED
+        if resp is None:
+            self._flag(state, "L3_REVISION_CONFLICT_ABORT")
+            return JobState.DELIVERED_DEGRADED if state.best_revision is not None else JobState.FAILED_SAFE
+        state.retries.total_patch_calls += 1
+        state.current_revision = int(resp["new_revision"])
+        state.current_pptx_uri = resp.get("artifact", {}).get("pptx_uri")
+        state.last_diagnostics = list(resp.get("diagnostics", []))
+        state.pending_previews = list(resp.get("previews", [])) if rerender_affected else []
+        _, state.slide_manifest = await self._office.get_manifest(state.job_id, state.deck_id)
+        self._record_slide_hashes(state, state.dirty_slide_ids)
+        return JobState.GATE_STATIC
+
+    async def _patch_with_optimistic_lock(
+        self, state: DeckJobState, operations: list[dict[str, Any]], *, rerender_affected: bool
+    ) -> dict[str, Any] | None:
+        assert state.deck_id is not None
+        for attempt in range(3):
+            try:
+                return await self._office.patch_slide(
+                    job_id=state.job_id,
+                    deck_id=state.deck_id,
+                    expected_revision=state.current_revision,
+                    operations=operations,
+                    rerender_affected=rerender_affected,
+                    preview_dpi=150,
+                )
+            except RevisionMismatchError as exc:
+                state.retries.revision_conflict += 1
+                state.current_revision = exc.latest_revision
+                state.slide_manifest = exc.slide_manifest
+                logger.warning(
+                    f"deck patch revision conflict: job={state.job_id} attempt={attempt + 1} latest={exc.latest_revision}"
+                )
+                if attempt == 2:
+                    return None
+            except RenderPoolUnavailableError:
+                if rerender_affected:
+                    self._flag(state, "L2_PATCH_RERENDER_SKIPPED")
+                    return await self._office.patch_slide(
+                        job_id=state.job_id,
+                        deck_id=state.deck_id,
+                        expected_revision=state.current_revision,
+                        operations=operations,
+                        rerender_affected=False,
+                        preview_dpi=96,
+                    )
+                raise
+        return None
+
+    def _evaluate_l1_downgrade(self, state: DeckJobState, defect_map: dict[str, list[str]]) -> bool:
+        hash_index = {str(s["slide_id"]): str(s.get("content_hash") or "") for s in state.slide_manifest}
+        mutable: list[str] = []
+        for slide_id, defects in defect_map.items():
+            history = state.slide_patch_history.setdefault(slide_id, SlidePatchHistory())
+            current_hash = hash_index.get(slide_id, "")
+            oscillating = (current_hash and current_hash in history.seen_hashes) or (
+                history.patch_count > 0 and len(defects) >= history.last_defect_count
+            )
+            history.last_defect_count = len(defects)
+            if history.patch_count >= state.budget.max_slide_patches:
+                continue
+            if oscillating or history.patch_count >= 2:
+                if history.l1_downgraded:
+                    continue
+                history.l1_downgraded = True
+                self._flag(state, f"L1_FORCE_SIMPLIFY:{slide_id}")
+                state.pending_l1_instructions[slide_id] = (
+                    "FORCE_L1_SIMPLIFY: Split dense tables/cards into two slides with replace_slide + insert_after "
+                    f"using {slide_id}_p2, or downgrade architecture_flow to two_column_split/card_grid."
+                )
+            mutable.append(slide_id)
+        state.dirty_slide_ids = mutable
+        return not mutable
+
+    @staticmethod
+    def _record_slide_hashes(state: DeckJobState, touched_ids: list[str]) -> None:
+        hash_index = {str(s["slide_id"]): str(s.get("content_hash") or "") for s in state.slide_manifest}
+        for slide_id in touched_ids:
+            history = state.slide_patch_history.setdefault(slide_id, SlidePatchHistory())
+            history.patch_count += 1
+            if content_hash := hash_index.get(slide_id):
+                history.seen_hashes.append(content_hash)
+
+    @staticmethod
+    def _maybe_update_best_revision(state: DeckJobState, *, score: float, warning_count: int) -> None:
+        if not state.current_pptx_uri:
+            return
+        current = state.best_revision
+        promote = (
+            current is None
+            or score > current.harness_score
+            or (score == current.harness_score and warning_count < current.remaining_warnings)
+        )
+        if promote:
+            state.best_revision = BestRevision(
+                revision=state.current_revision,
+                pptx_uri=state.current_pptx_uri,
+                harness_score=round(score, 4),
+                remaining_warnings=warning_count,
+                diagnostics_snapshot=list(state.last_diagnostics),
+            )
+
+    @staticmethod
+    def _is_global_budget_exhausted(state: DeckJobState, elapsed_sec: float) -> bool:
+        return elapsed_sec >= state.budget.max_wall_sec or state.used_tokens >= state.budget.max_tokens
+
+    @staticmethod
+    def _resolve_budget_cutoff_state(state: DeckJobState) -> JobState:
+        return JobState.DELIVERED_DEGRADED if state.best_revision is not None else JobState.FAILED_SAFE
+
+    def _build_delivery(self, state: DeckJobState) -> DeliveryResult:
+        if state.state in (JobState.DELIVERED, JobState.DELIVERED_DEGRADED) and state.best_revision:
+            if state.best_revision.revision != state.current_revision:
+                self._flag(state, "L3_ROLLED_BACK_TO_HWM")
+            return DeliveryResult(
+                job_id=state.job_id,
+                status=state.state,
+                pptx_uri=state.best_revision.pptx_uri,
+                revision=state.best_revision.revision,
+                harness_score=state.best_revision.harness_score,
+                degradation_flags=state.degradation_flags,
+                residual_warnings=state.best_revision.diagnostics_snapshot,
+            )
+        return DeliveryResult(
+            job_id=state.job_id,
+            status=JobState.FAILED_SAFE,
+            degradation_flags=state.degradation_flags,
+            fallback_markdown=self._render_l4_fallback_markdown(state),
+        )
+
+    @staticmethod
+    def _merge_dossier(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
+        if not old:
+            return new
+        merged = dict(old)
+        merged["sections"] = list(old.get("sections", [])) + list(new.get("sections", []))
+        citations = list(old.get("citations", [])) + list(new.get("citations", []))
+        merged["citations"] = list({str(c["ref_id"]): c for c in citations}.values())
+        return merged
+
+    @staticmethod
+    def _render_l4_fallback_markdown(state: DeckJobState) -> str:
+        dossier = state.research_dossier or {}
+        lines = [f"# {state.user_prompt} (safe fallback dossier)", ""]
+        for section in dossier.get("sections", []):
+            lines.extend([f"## {section.get('title', 'Untitled section')}", str(section.get("content", "")), ""])
+        for citation in dossier.get("citations", []):
+            lines.append(f"- [{citation.get('ref_id')}] {citation.get('title', citation.get('url', ''))}")
+        lines.extend(["", "## Slide outline"])
+        for index, slide in enumerate((state.current_ast or {}).get("slides", []), start=1):
+            lines.append(f"{index}. {slide.get('title', slide.get('slide_id', 'Untitled slide'))}")
+        return "\n".join(lines)

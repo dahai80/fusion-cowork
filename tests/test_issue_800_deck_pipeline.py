@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from fusion_cowork.deck_pipeline import (
+    TERMINAL_STATES,
+    BudgetConfig,
+    DeckJobState,
+    DeckOrchestrator,
+    JobState,
+    RenderPoolUnavailableError,
+    ResearchGateResult,
+    RevisionMismatchError,
+    StaticGateResult,
+    VisualGateResult,
+)
+
+
+class FakeStore:
+    def __init__(self):
+        self.saved = []
+
+    async def save(self, state):
+        self.saved.append(copy.deepcopy(state))
+
+    async def load(self, job_id):
+        return next((s for s in reversed(self.saved) if s.job_id == job_id), None)
+
+
+class FakeOffice:
+    def __init__(self):
+        self.calls = []
+        self.revision = 0
+        self.render_results = []
+        self.patch_results = []
+        self.compile_error = None
+
+    async def get_deck_schema(self, job_id, theme_id="tech_dark"):
+        self.calls.append(("get_deck_schema", job_id))
+        return {"theme": theme_id}
+
+    async def compile_deck(self, job_id, ast, strict_mode=False):
+        self.calls.append(("compile_deck", job_id))
+        if self.compile_error:
+            raise self.compile_error
+        self.revision = 1
+        return self._response(diagnostics=[])
+
+    def _response(self, diagnostics=None, previews=None):
+        return {
+            "deck_id": "deck-1",
+            "revision": self.revision,
+            "new_revision": self.revision,
+            "artifact": {"pptx_uri": f"pptx://rev-{self.revision}"},
+            "slide_manifest": [{"slide_id": "s1", "content_hash": f"h{self.revision}"}],
+            "diagnostics": diagnostics or [],
+            "previews": previews or [],
+        }
+
+    async def render_preview(self, job_id, deck_id, revision, slide_ids, dpi=150):
+        self.calls.append(("render_preview", job_id, dpi))
+        if self.render_results:
+            result = self.render_results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return {"renders": [{"slide_id": "s1", "score": 4.5}]}
+
+    async def patch_slide(
+        self, job_id, deck_id, expected_revision, operations, rerender_affected=False, preview_dpi=150
+    ):
+        self.calls.append(("patch_slide", job_id, expected_revision, rerender_affected))
+        if self.patch_results:
+            result = self.patch_results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            self.revision = result
+        else:
+            self.revision += 1
+        return self._response(previews=[{"slide_id": "s1"}] if rerender_affected else [])
+
+    async def get_manifest(self, job_id, deck_id):
+        self.calls.append(("get_manifest", job_id))
+        return self.revision, [{"slide_id": "s1", "content_hash": f"h{self.revision}"}]
+
+
+class FakeStudio:
+    def __init__(self):
+        self.calls = []
+        self.gate_visual = []
+        self.patch_calls = []
+
+    async def run_researcher(self, job_id, prompt, gap_queries=None):
+        self.calls.append(("run_researcher", job_id, gap_queries))
+        return {
+            "sections": [{"title": "Research", "content": "Evidence"}],
+            "citations": [{"ref_id": gap_queries[0] if gap_queries else "r1", "title": "Paper"}],
+        }, 10
+
+    async def plan_ast_chunked(self, job_id, prompt, schema, dossier):
+        self.calls.append(("plan_ast_chunked", job_id))
+        return {"slides": [{"slide_id": "s1", "title": "Result"}]}, 10
+
+    async def generate_slide_patches(self, job_id, **kwargs):
+        self.calls.append(("generate_slide_patches", job_id))
+        self.patch_calls.append(copy.deepcopy(kwargs))
+        return [{"op": "replace_slide", "slide_id": "s1"}], 10
+
+    async def run_visual_qa(self, job_id, renders):
+        self.calls.append(("run_visual_qa", job_id))
+        return {"pages": [{"slide_id": "s1", "score": 4.5}]}, 10
+
+
+class FakeHarness:
+    def __init__(self):
+        self.calls = []
+        self.research_results = []
+        self.static_results = []
+        self.visual_results = []
+
+    async def eval_research(self, job_id, dossier):
+        self.calls.append(("eval_research", job_id))
+        return (
+            self.research_results.pop(0) if self.research_results else ResearchGateResult(passed=True, citation_count=3)
+        )
+
+    async def eval_static(self, job_id, compile_resp):
+        self.calls.append(("eval_static", job_id))
+        return self.static_results.pop(0) if self.static_results else StaticGateResult(passed=True, static_score=0.9)
+
+    async def eval_visual(self, job_id, renders, vlm_report):
+        self.calls.append(("eval_visual", job_id))
+        return self.visual_results.pop(0) if self.visual_results else VisualGateResult(passed=True, visual_score=0.9)
+
+
+def make_pipeline(route_mode="deep_research"):
+    office, studio, harness, store = FakeOffice(), FakeStudio(), FakeHarness(), FakeStore()
+    orchestrator = DeckOrchestrator(office, studio, harness, store)
+    state = DeckJobState(job_id="job-800", user_prompt="Build a research deck", route_mode=route_mode)
+    return state, orchestrator, office, studio, harness, store
+
+
+def test_state_contract_defaults_and_terminal_states():
+    state = DeckJobState(job_id="j", user_prompt="p")
+    assert len(JobState) == 13
+    assert {JobState.DELIVERED, JobState.DELIVERED_DEGRADED, JobState.FAILED_SAFE} == TERMINAL_STATES
+    assert state.budget == BudgetConfig()
+    assert state.budget.max_wall_sec == 180
+    assert state.budget.max_tokens == 120_000
+    assert state.budget.max_total_patch_calls == 5
+    assert state.slide_patch_history == {}
+    with pytest.raises(ValueError):
+        DeckJobState(job_id="j", user_prompt="p", route_mode="unknown")
+
+
+async def test_happy_path_persists_every_step_and_propagates_job_id():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED
+    assert result.pptx_uri == "pptx://rev-1"
+    assert result.revision == 1
+    assert result.harness_score == 0.9
+    assert [s.state for s in store.saved] == [
+        JobState.RESEARCHING,
+        JobState.GATE_RESEARCH,
+        JobState.PLANNING_AST,
+        JobState.COMPILING,
+        JobState.GATE_STATIC,
+        JobState.RENDERING_PREVIEW,
+        JobState.VISUAL_REVIEW,
+        JobState.DELIVERED,
+    ]
+    assert await store.load("job-800") == store.saved[-1]
+    for calls in (office.calls, studio.calls, harness.calls):
+        assert calls and all(call[1] == "job-800" for call in calls)
+
+
+async def test_direct_authoring_skips_research():
+    state, orchestrator, office, studio, harness, store = make_pipeline("direct_authoring")
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED
+    assert not any(call[0] == "run_researcher" for call in studio.calls)
+    assert store.saved[0].state == JobState.PLANNING_AST
+
+
+async def test_incremental_research_merges_citations():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    harness.research_results = [
+        ResearchGateResult(passed=False, citation_count=1, gap_queries=["gap"]),
+        ResearchGateResult(passed=True, citation_count=2),
+    ]
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED
+    assert [c["ref_id"] for c in state.research_dossier["citations"]] == ["r1", "gap"]
+    assert len(state.research_dossier["sections"]) == 2
+    researcher_calls = [call for call in studio.calls if call[0] == "run_researcher"]
+    assert researcher_calls[0][2] is None
+    assert researcher_calls[1][2] == ["gap"]
+
+
+async def test_research_circuit_breaks_after_two_stagnant_rounds():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    state.budget.max_research_retries = 5
+    harness.research_results = [
+        ResearchGateResult(passed=False, citation_count=1, gap_queries=["r1"]),
+        ResearchGateResult(passed=False, citation_count=1, gap_queries=["r1"]),
+        ResearchGateResult(passed=False, citation_count=1, gap_queries=["r1"]),
+    ]
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED
+    assert state.retries.research == 2
+    assert state.research_stagnant_rounds == 2
+    assert len([call for call in studio.calls if call[0] == "run_researcher"]) == 3
+    assert "DEGRADED_PARTIAL_RESEARCH" in state.degradation_flags
+
+
+async def test_revision_conflict_realigns_and_replays():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    harness.static_results = [
+        StaticGateResult(passed=False, static_score=0.4, blocking_slide_ids=["s1"], error_count=1),
+        StaticGateResult(passed=True, static_score=0.9),
+    ]
+    office.patch_results = [RevisionMismatchError(7, [{"slide_id": "s1"}]), 8]
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED
+    patch_calls = [call for call in office.calls if call[0] == "patch_slide"]
+    assert [call[2] for call in patch_calls] == [1, 7]
+    assert state.retries.revision_conflict == 1
+
+
+async def test_l1_forces_split_instruction_on_repeated_slide():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    harness.static_results = [
+        StaticGateResult(passed=False, static_score=0.3, blocking_slide_ids=["s1"], error_count=1),
+        StaticGateResult(passed=False, static_score=0.4, blocking_slide_ids=["s1"], error_count=1),
+        StaticGateResult(passed=False, static_score=0.5, blocking_slide_ids=["s1"], error_count=1),
+        StaticGateResult(passed=True, static_score=0.9),
+    ]
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED
+    l1_calls = [call for call in studio.patch_calls if "s1" in call["l1_instructions"]]
+    assert l1_calls, "a repeated failing slide must receive an L1 patch instruction"
+    instruction = l1_calls[-1]["l1_instructions"]["s1"]
+    assert "replace_slide + insert_after" in instruction
+    assert "s1_p2" in instruction
+    assert any(flag.startswith("L1_FORCE_SIMPLIFY:s1") for flag in state.degradation_flags)
+
+
+async def test_marginal_gain_rolls_back_to_high_water_revision():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    harness.visual_results = [
+        VisualGateResult(passed=False, visual_score=0.8, failed_slide_defects={"s1": ["overlap"]}),
+        VisualGateResult(passed=False, visual_score=0.6, failed_slide_defects={"s1": ["overlap", "overflow"]}),
+    ]
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED_DEGRADED
+    assert result.revision == 1
+    assert state.current_revision == 2
+    assert "L3_MARGINAL_GAIN_STOP" in result.degradation_flags
+    assert "L3_ROLLED_BACK_TO_HWM" in result.degradation_flags
+
+
+async def test_render_retry_uses_96_dpi_then_succeeds():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    office.render_results = [RenderPoolUnavailableError("timeout"), {"renders": [{"slide_id": "s1"}]}]
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED
+    render_calls = [call for call in office.calls if call[0] == "render_preview"]
+    assert [call[2] for call in render_calls] == [150, 96]
+    assert not any(flag.startswith("L2_") for flag in result.degradation_flags)
+
+
+async def test_render_outage_l2_bypasses_vlm():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    office.render_results = [RenderPoolUnavailableError("timeout"), RenderPoolUnavailableError("down")]
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED_DEGRADED
+    assert "L2_RENDER_POOL_BYPASSED" in result.degradation_flags
+    assert not any(call[0] == "run_visual_qa" for call in studio.calls)
+    assert result.pptx_uri == "pptx://rev-1"
+
+
+async def test_compile_failure_l4_preserves_research_fallback():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    office.compile_error = RuntimeError("compiler unavailable")
+    result = await orchestrator.run(state)
+    assert result.status == JobState.FAILED_SAFE
+    assert "L4_COMPILE_SERVICE_FAILURE" in result.degradation_flags
+    assert "Evidence" in result.fallback_markdown
+    assert "[r1] Paper" in result.fallback_markdown
+    assert result.pptx_uri is None
+
+
+async def test_global_token_budget_stops_without_valid_artifact():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    state.used_tokens = state.budget.max_tokens
+    result = await orchestrator.run(state)
+    assert result.status == JobState.FAILED_SAFE
+    assert "L3_GLOBAL_BUDGET_EXHAUSTED" in result.degradation_flags
+    assert store.saved[-1].state == JobState.FAILED_SAFE
