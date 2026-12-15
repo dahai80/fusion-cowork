@@ -17,6 +17,13 @@ TWO_PHASE = "interrupt_two_phase"
 TWO_STAGE = "interrupt_two_stage"
 
 
+@pytest.fixture(autouse=True)
+def _ensure_nodes_registered():
+    # full-suite ordering: an earlier test may NodeRegistry.clear() — re-register defensively
+    for cls in (_TwoPhaseNode, _TwoStageNode):
+        NodeRegistry.register(cls, force=True)
+
+
 @register_node
 class _TwoPhaseNode(BaseNode):
     name = TWO_PHASE
