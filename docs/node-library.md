@@ -8,7 +8,7 @@ title: {zh: "节点库目录", en: "Node library catalog"}
 audience: engineer
 status: draft
 version: 0.5.85
-updated: 2026-11-07
+updated: 2026-12-15
 owner: "@dahai"
 source_of_truth:
   - docs/node-library.md
@@ -83,3 +83,18 @@ The route verifies the HMAC (static API key auth is bypassed for `/api/hooks/*` 
 ## approval_gate
 
 Pauses the flow for a human decision. The node registers in `HIGH_RISK_NODES`, so the platform permission layer denies it by default and the run parks at the HITL gate — visible as a `blocked` step in the timeline (issue #260) with a countdown in the approval inbox. Decisions arrive via the web approval card (approve once / always allow / deny, optional edited params) or the signed webhook route above. If approved, the node simply passes its input through with `approved: true`.
+
+## office_deck (issue #798)
+
+DeckAST deterministic slide-deck compilation against fusion-office `office-api /v1/decks/*`. Upstream ASTs carry semantic layouts only (no coordinates — the renderer owns geometry from theme tokens). Node lives in `fusion_cowork/nodes/office/deck_nodes.py` (category `fusion_ecosystem`), aliases 演示文稿编译 / 幻灯片编译.
+
+| Param | Type | Notes |
+|---|---|---|
+| `op` | enum | `compile` / `patch` / `artifact` / `preview` / `schema` |
+| `ast` / `ast_json` / `ast_path` | object/string | DeckAST payload (one of the three) |
+| `strict_mode` | boolean | default `true` — recommended for automated pipelines |
+| `deck_id` / `expected_revision` / `operations` | — | patch op: optimistic concurrency, 409 carries the live manifest |
+| `save_path` / `save_dir` | string | artifact output path / preview PNG directory |
+| `office_api_url` | string | empty = `FUSION_OFFICE_API_URL` (default `:11492`) |
+
+Error diagnostics (`severity=error` or `E_*` codes) fail the node visibly with the actionable JSON paths — fix flagged slides via the patch op instead of delivering `compiled_with_errors` artifacts. Preview honestly fails on hosts without LibreOffice/pdftoppm (`503 E_RENDER_POOL_UNAVAILABLE`). Document-generation workflows needing research-grade structure should route through this node instead of single-shot markdown conversion.

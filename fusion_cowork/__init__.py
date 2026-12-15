@@ -134,6 +134,9 @@ NODE_NAME_ALIASES: dict[str, str] = {
     "表格解析": "office_spreadsheet",  # i18n: user-facing
     "办公幻灯片": "office_slides",  # i18n: user-facing
     "幻灯片生成": "office_slides",  # i18n: user-facing
+    # Deck compiler (office-api /v1/decks/*, issue #798)
+    "演示文稿编译": "office_deck",  # i18n: user-facing
+    "幻灯片编译": "office_deck",  # i18n: user-facing
     "成果入库": "office_artifact",  # i18n: user-facing
     "工件入库": "office_artifact",  # i18n: user-facing
     # Team interop (agent-studio teams.*, issue #488)
