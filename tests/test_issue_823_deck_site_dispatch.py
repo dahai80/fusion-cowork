@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import json as _json
+from unittest.mock import AsyncMock, patch
+
 import httpx
 import pytest
 
@@ -109,3 +112,97 @@ async def test_compile_warnings_only_does_not_fail():
     out = await adapter.compile_deck("j1", {"slides": []})
     assert out["deck_id"] == "d1"
     await adapter._client.aclose()
+
+
+def _make_llm_response(content: dict | list, tokens: int = 42):
+    from fusion_cowork.ai.mlx_client import LLMResponse
+
+    return LLMResponse(
+        content=_json.dumps(content),
+        finish_reason="stop",
+        usage={"completion_tokens": tokens, "prompt_tokens": 10},
+    )
+
+
+@pytest.mark.asyncio
+async def test_studio_adapter_run_researcher_calls_mlx_and_returns_dossier_and_tokens():
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+
+    dossier = {"facets_required": 3, "facets_satisfied": 3, "citations": []}
+    mock_resp = _make_llm_response(dossier, tokens=55)
+
+    adapter = StudioHttpAdapter(trace_id="t-studio")
+    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp) as mock_chat:
+        result, tokens = await adapter.run_researcher("j1", "AI deck research")
+        mock_chat.assert_called_once()
+        call_kwargs = mock_chat.call_args
+        msgs = call_kwargs[1].get("messages") or call_kwargs[0][1]
+        assert any("AI deck research" in str(m) for m in msgs)
+    assert result == dossier
+    assert tokens == 55
+
+
+@pytest.mark.asyncio
+async def test_studio_adapter_run_researcher_passes_gap_queries_in_prompt():
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+
+    dossier = {"facets_required": 2, "facets_satisfied": 2, "citations": [], "gap_queries": []}
+    mock_resp = _make_llm_response(dossier)
+
+    adapter = StudioHttpAdapter()
+    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp) as mock_chat:
+        await adapter.run_researcher("j2", "topic", gap_queries=["missing facet A"])
+        call_kwargs = mock_chat.call_args
+        msgs = call_kwargs[1].get("messages") or call_kwargs[0][1]
+        combined = " ".join(str(m) for m in msgs)
+        assert "missing facet A" in combined
+
+
+@pytest.mark.asyncio
+async def test_studio_adapter_plan_ast_chunked_returns_ast_and_tokens():
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+
+    ast = {"slides": [{"slide_id": "s1", "layout": "title", "content": {}}]}
+    mock_resp = _make_llm_response(ast, tokens=120)
+
+    adapter = StudioHttpAdapter()
+    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp):
+        result, tokens = await adapter.plan_ast_chunked("j3", "make a deck", schema={}, dossier={})
+    assert result == ast
+    assert tokens == 120
+
+
+@pytest.mark.asyncio
+async def test_studio_adapter_generate_slide_patches_returns_ops_list():
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+
+    ops = [{"op": "replace_slide", "slide_id": "s1", "content": {}}]
+    mock_resp = _make_llm_response(ops, tokens=80)
+
+    adapter = StudioHttpAdapter()
+    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp):
+        result, tokens = await adapter.generate_slide_patches(
+            "j4",
+            schema={},
+            current_ast={"slides": []},
+            dirty_slide_ids=["s1"],
+            diagnostics=[],
+            visual_defects={},
+            l1_instructions={},
+        )
+    assert result == ops
+    assert tokens == 80
+
+
+@pytest.mark.asyncio
+async def test_studio_adapter_run_visual_qa_returns_report_and_tokens():
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+
+    report = {"overall_score": 0.85, "slide_assessments": []}
+    mock_resp = _make_llm_response(report, tokens=200)
+
+    adapter = StudioHttpAdapter()
+    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp):
+        result, tokens = await adapter.run_visual_qa("j5", renders=[{"slide_id": "s1"}])
+    assert result == report
+    assert tokens == 200
