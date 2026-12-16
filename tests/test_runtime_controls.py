@@ -112,8 +112,10 @@ class TestLeaseRecoveryScheduler:
         assert "lease-1" in lease_client.released
         assert len(store.saved) == 1
 
-    def test_tick_resume_paused_success(self):
-        ctx = FakeCtx(state="PAUSED_BY_LEASE", resume_state={"stage": "inference"})
+    def test_tick_resume_paused_success(self, tmp_path):
+        worktree = tmp_path / "worktree"
+        worktree.mkdir()
+        ctx = FakeCtx(state="PAUSED_BY_LEASE", worktree_path=str(worktree), resume_state={"stage": "inference"})
         store = FakeStore()
         store.by_state["PAUSED_BY_LEASE"] = [ctx]
         lease_client = FakeLeaseClient(ready=True, quota=2)
@@ -122,9 +124,11 @@ class TestLeaseRecoveryScheduler:
         assert ctx.state == "RUNNING"
         assert ctx.lease_id is not None
 
-    def test_tick_resume_paused_quota_exhausted(self):
-        ctx1 = FakeCtx(order_id="order-1", state="PAUSED_BY_LEASE", resume_state={})
-        ctx2 = FakeCtx(order_id="order-2", state="PAUSED_BY_LEASE", resume_state={})
+    def test_tick_resume_paused_quota_exhausted(self, tmp_path):
+        worktree = tmp_path / "worktree"
+        worktree.mkdir()
+        ctx1 = FakeCtx(order_id="order-1", state="PAUSED_BY_LEASE", worktree_path=str(worktree), resume_state={})
+        ctx2 = FakeCtx(order_id="order-2", state="PAUSED_BY_LEASE", worktree_path=str(worktree), resume_state={})
         store = FakeStore()
         store.by_state["PAUSED_BY_LEASE"] = [ctx1, ctx2]
         lease_client = FakeLeaseClient(ready=True, quota=1)
@@ -143,11 +147,25 @@ class TestLeaseRecoveryScheduler:
         assert ctx.state == "FAILED"
         assert "worktree missing" in ctx.error
 
-    def test_tick_resume_paused_not_ready(self):
-        ctx = FakeCtx(state="PAUSED_BY_LEASE", resume_state={})
+    def test_tick_resume_paused_not_ready(self, tmp_path):
+        worktree = tmp_path / "worktree"
+        worktree.mkdir()
+        ctx = FakeCtx(state="PAUSED_BY_LEASE", worktree_path=str(worktree), resume_state={})
         store = FakeStore()
         store.by_state["PAUSED_BY_LEASE"] = [ctx]
         lease_client = FakeLeaseClient(ready=False)
         resumed = LeaseRecoveryScheduler.tick_resume_paused(store, lease_client)
         assert resumed == 0
         assert ctx.state == "PAUSED_BY_LEASE"  # unchanged
+
+    @pytest.mark.parametrize("worktree", ["", "/path/that/does/not/exist/823"])
+    def test_tick_resume_paused_rejects_invalid_worktree(self, worktree):
+        ctx = FakeCtx(state="PAUSED_BY_LEASE", worktree_path=worktree, resume_state={})
+        store = FakeStore()
+        store.by_state["PAUSED_BY_LEASE"] = [ctx]
+        lease_client = FakeLeaseClient(ready=True)
+        resumed = LeaseRecoveryScheduler.tick_resume_paused(store, lease_client)
+        assert resumed == 0
+        assert ctx.state == "FAILED"
+        assert "worktree missing" in ctx.error
+        assert lease_client.acquired == []

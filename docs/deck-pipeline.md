@@ -7,8 +7,8 @@ doc_type: guide
 title: {zh: "智能 Office 演示文稿流水线", en: "Intelligent Office Deck Pipeline"}
 audience: engineer
 status: draft
-version: 0.5.183
-updated: 2026-12-15
+version: 0.5.185
+updated: 2026-12-16
 owner: "@dahai"
 source_of_truth:
   - docs/deck-pipeline.md
@@ -23,12 +23,50 @@ ports; the package itself makes no network calls and is fully testable offline.
 
 ## Modules
 
-- `state.py`: Pydantic v2 `DeckJobState`, 13 job states, retry and token budgets,
-  per-slide patch history, high-water revision metadata, and `DeliveryResult`.
+- `state.py`: canonical fusion-contracts models plus narrow cowork runtime fields
+  for trace propagation, human gates, persistent wall-clock accounting, and the
+  retained high-water AST. Shared enums, budgets, gates, and delivery contracts
+  come directly from `fusion-contracts`.
 - `ports.py`: `OfficeMCPPort`, `AgentStudioPort`, `HarnessGatePort`, and
   `StateStorePort`. Every external call receives `job_id` for trace propagation.
 - `orchestrator.py`: asynchronous single-step dispatcher. It persists a deep-copy
   snapshot after every transition and supports direct authoring or deep research.
+- `adapters/`: production office HTTP, fusion-mlx model, local harness gate, and
+  run-state persistence adapters.
+- `nodes/deck/`: registered DAG nodes that execute bounded groups of state
+  transitions while retaining the shared state machine and artifact delivery.
+
+## Fusion-Site Dispatch
+
+Issue #823 registers the `office_research_deck` template and seeds the same
+workflow ID at web startup. A fusion-site dispatch creates a normal cowork run:
+
+```http
+POST /api/runs
+Authorization: Bearer <cowork-api-key>
+x-trace-id: site.Trace_123
+
+{
+  "workflow_id": "office_research_deck",
+  "params": {
+    "task_title": "Research evidence deck",
+    "task_prompt": "Research the topic and create a PPT",
+    "gates_human": true
+  },
+  "source": "fusion-site-office"
+}
+```
+
+The endpoint returns HTTP 202 with a real `run_id` and `trace_id`. When human
+gates are enabled, approve `gate_research`, `gate_static`, and `gate_visual`
+through the existing pending-permissions API. Direct authoring skips only the
+research phase and its gate. The wall-clock and token budget persists across
+all DAG nodes; triage is included.
+
+After completion, list `GET /api/runs/{run_id}/artifacts` and download the PPTX
+through its artifact-content URL. A safe failure produces Markdown diagnostics
+and leaves the run failed rather than reporting a nonexistent presentation as
+delivered.
 
 ## Quality Loop
 

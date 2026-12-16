@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, List, Optional, Protocol
 
 logger = logging.getLogger(__name__)
@@ -156,7 +157,7 @@ class LeaseRecoveryScheduler:
         resumed = 0
         for ctx in paused:
             worktree = getattr(ctx, "worktree_path", None)
-            if worktree is None:
+            if not worktree or not Path(worktree).is_dir():
                 ctx.state = "FAILED"
                 ctx.error = "worktree missing on resume"
                 store.save(ctx)

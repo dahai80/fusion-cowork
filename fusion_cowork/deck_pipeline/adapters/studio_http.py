@@ -14,6 +14,7 @@ from typing import Any
 from fusion_cowork.ai.mlx_client import FusionMLXClient
 from fusion_cowork.ai.nl_parser import extract_json_object
 from fusion_cowork.deck_pipeline.ports import AgentStudioPort
+from fusion_cowork.observability.trace import trace_context
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,7 @@ _VISUAL_QA_SYSTEM = (
 
 def _tokens_from_response(resp) -> int:
     usage = getattr(resp, "usage", {}) or {}
-    return int(usage.get("completion_tokens") or usage.get("total_tokens") or 0)
+    return int(usage.get("total_tokens") or usage.get("completion_tokens") or 0)
 
 
 def _parse_llm_json(content: str) -> Any:
@@ -80,6 +81,12 @@ class StudioHttpAdapter(AgentStudioPort):
         self._mlx = mlx_client or FusionMLXClient(base_url=base_url or None or _default_mlx_url())
         logger.info(f"StudioHttpAdapter init trace={trace_id[:12] or '-'} model={model}")
 
+    async def _chat(self, *, messages: list[dict[str, Any]], max_tokens: int):
+        if not self._trace_id:
+            return await self._mlx.chat(model=self._model, messages=messages, max_tokens=max_tokens)
+        async with trace_context(self._trace_id):
+            return await self._mlx.chat(model=self._model, messages=messages, max_tokens=max_tokens)
+
     async def run_researcher(
         self, job_id: str, prompt: str, gap_queries: list[str] | None = None
     ) -> tuple[dict[str, Any], int]:
@@ -91,7 +98,7 @@ class StudioHttpAdapter(AgentStudioPort):
             {"role": "system", "content": _RESEARCHER_SYSTEM},
             {"role": "user", "content": user_content},
         ]
-        resp = await self._mlx.chat(model=self._model, messages=messages, max_tokens=2048)
+        resp = await self._chat(messages=messages, max_tokens=2048)
         dossier = _parse_llm_json(resp.content)
         tokens = _tokens_from_response(resp)
         logger.info(f"studio.run_researcher job={job_id} tokens={tokens}")
@@ -106,7 +113,7 @@ class StudioHttpAdapter(AgentStudioPort):
             {"role": "system", "content": _EDITOR_SYSTEM},
             {"role": "user", "content": user_content},
         ]
-        resp = await self._mlx.chat(model=self._model, messages=messages, max_tokens=4096)
+        resp = await self._chat(messages=messages, max_tokens=4096)
         ast = _parse_llm_json(resp.content)
         tokens = _tokens_from_response(resp)
         logger.info(f"studio.plan_ast_chunked job={job_id} tokens={tokens}")
@@ -137,7 +144,7 @@ class StudioHttpAdapter(AgentStudioPort):
             {"role": "system", "content": _PATCH_SYSTEM},
             {"role": "user", "content": user_content},
         ]
-        resp = await self._mlx.chat(model=self._model, messages=messages, max_tokens=4096)
+        resp = await self._chat(messages=messages, max_tokens=4096)
         ops = _parse_llm_json(resp.content)
         if isinstance(ops, dict):
             ops = ops.get("operations") or ops.get("patches") or []
@@ -152,7 +159,7 @@ class StudioHttpAdapter(AgentStudioPort):
             {"role": "system", "content": _VISUAL_QA_SYSTEM},
             {"role": "user", "content": user_content},
         ]
-        resp = await self._mlx.chat(model=self._model, messages=messages, max_tokens=2048)
+        resp = await self._chat(messages=messages, max_tokens=2048)
         report = _parse_llm_json(resp.content)
         tokens = _tokens_from_response(resp)
         logger.info(f"studio.run_visual_qa job={job_id} tokens={tokens}")

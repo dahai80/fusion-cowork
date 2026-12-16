@@ -1914,6 +1914,7 @@ class RunRegistry:
                 "directives": [],
                 # issue #223: recovery keeps workspace ownership (v1 rows lack the column → empty string, meaning unbound)
                 "space_id": str(row.get("space_id") or ""),
+                "trace_id": str(row.get("trace_id") or ""),
             }
             self._runs[run_id] = record
             # Stop-rule persistence: restore the budget tracker snapshot (cap + spent)

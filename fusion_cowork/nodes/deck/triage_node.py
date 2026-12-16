@@ -7,7 +7,11 @@ import re
 import uuid
 from typing import Any
 
+from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
 from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+from fusion_cowork.deck_pipeline.adapters.run_state_store import CoworkRunStateStore
+from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
 from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
 from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
 
@@ -55,17 +59,28 @@ class DeckTriageNode(BaseNode):
             return NodeResult(status=NodeStatus.FAILED, error="task_prompt is required")
         explicit_route = str(params.get("route_mode") or "")
         route = explicit_route if explicit_route in ("deep_research", "direct_authoring") else _route_mode(prompt)
+        prior_state = dict(params.get("deck_state") or {})
         state = DeckJobState(
+            **prior_state,
             job_id=str(params.get("job_id") or f"deck-{uuid.uuid4().hex}"),
             user_prompt=prompt,
             route_mode=route,
             trace_id=str(params.get("trace_id") or ""),
             gates_human=bool(params.get("gates_human", False)),
-            state=JobState.RESEARCHING if route == "deep_research" else JobState.PLANNING_AST,
+            state=JobState.INIT_TRIAGE,
         )
+        if prior_state.get("started_monotonic"):
+            state.started_monotonic = float(prior_state["started_monotonic"])
         office = OfficeHttpAdapter(base_url=_office_url(params), trace_id=state.trace_id)
+        orchestrator = DeckOrchestrator(
+            office=office,
+            studio=StudioHttpAdapter(trace_id=state.trace_id),
+            harness=HarnessLocalAdapter(),
+            store=CoworkRunStateStore(run_id=str(params.get("run_id") or state.job_id)),
+        )
+        await orchestrator._save(state)
         try:
-            state.deck_schema = await office.get_deck_schema(state.job_id)
+            state = await orchestrator.run_phase(state, [JobState.INIT_TRIAGE])
         except Exception as exc:
             logger.error(f"deck triage schema fetch failed: job={state.job_id} error={exc}")
             return NodeResult(

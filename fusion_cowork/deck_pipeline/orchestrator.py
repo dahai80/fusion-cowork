@@ -50,9 +50,10 @@ class DeckOrchestrator:
         }
 
     async def run(self, state: DeckJobState) -> DeliveryResult:
-        started_at = time.monotonic()
+        if not state.started_monotonic:
+            state.started_monotonic = time.monotonic()
         while state.state not in TERMINAL_STATES:
-            if self._is_global_budget_exhausted(state, time.monotonic() - started_at):
+            if self._is_global_budget_exhausted(state, self._elapsed(state)):
                 self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
                 state.state = self._resolve_budget_cutoff_state(state)
                 await self._save(state)
@@ -65,9 +66,11 @@ class DeckOrchestrator:
         return self._build_delivery(state)
 
     async def run_phase(self, state: DeckJobState, phase_states) -> DeckJobState:
+        if not state.started_monotonic:
+            state.started_monotonic = time.monotonic()
         active = set(phase_states)
         while state.state in active:
-            if state.used_tokens >= state.budget.max_tokens:
+            if self._is_global_budget_exhausted(state, self._elapsed(state)):
                 self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
                 state.state = self._resolve_budget_cutoff_state(state)
                 await self._save(state)
@@ -377,6 +380,10 @@ class DeckOrchestrator:
             )
 
     @staticmethod
+    def _elapsed(state: DeckJobState) -> float:
+        return max(0.0, time.monotonic() - state.started_monotonic)
+
+    @staticmethod
     def _is_global_budget_exhausted(state: DeckJobState, elapsed_sec: float) -> bool:
         return elapsed_sec >= state.budget.max_wall_sec or state.used_tokens >= state.budget.max_tokens
 
@@ -405,13 +412,32 @@ class DeckOrchestrator:
         )
 
     @staticmethod
-    def _merge_dossier(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
-        if not old:
-            return new
-        merged = dict(old)
-        merged["sections"] = list(old.get("sections", [])) + list(new.get("sections", []))
-        citations = list(old.get("citations", [])) + list(new.get("citations", []))
-        merged["citations"] = list({str(c["ref_id"]): c for c in citations}.values())
+    def _normalize_citations(citations: list[Any]) -> list[dict[str, Any]]:
+        normalized: dict[str, dict[str, Any]] = {}
+        for index, citation in enumerate(citations, start=1):
+            if isinstance(citation, str):
+                url = citation.strip()
+                if not url:
+                    continue
+                item = {"ref_id": f"url-{url}", "url": url, "title": url}
+            elif isinstance(citation, dict):
+                item = dict(citation)
+                item.setdefault("ref_id", str(item.get("url") or f"citation-{index}"))
+            else:
+                logger.warning(f"deck citation ignored: unsupported type={type(citation).__name__}")
+                continue
+            normalized[str(item["ref_id"])] = item
+        return list(normalized.values())
+
+    @classmethod
+    def _merge_dossier(cls, old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(new)
+        if old:
+            merged = dict(old)
+            merged.update({key: value for key, value in new.items() if key not in ("sections", "citations")})
+            merged["sections"] = list(old.get("sections", [])) + list(new.get("sections", []))
+        citations = list((old or {}).get("citations", [])) + list(new.get("citations", []))
+        merged["citations"] = cls._normalize_citations(citations)
         return merged
 
     @staticmethod
@@ -424,7 +450,7 @@ class DeckOrchestrator:
             lines.append("")
         for section in dossier.get("sections", []):
             lines.extend([f"## {section.get('title', 'Untitled section')}", str(section.get("content", "")), ""])
-        for citation in dossier.get("citations", []):
+        for citation in DeckOrchestrator._normalize_citations(list(dossier.get("citations", []))):
             lines.append(f"- [{citation.get('ref_id')}] {citation.get('title', citation.get('url', ''))}")
         lines.extend(["", "## Slide outline"])
         for index, slide in enumerate((state.current_ast or {}).get("slides", []), start=1):

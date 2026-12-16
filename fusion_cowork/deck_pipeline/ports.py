@@ -1,31 +1,22 @@
 # issue #800: Protocol ports keep cross-repository dependencies injectable.
+# Gate-result Pydantic models now come from the canonical fusion-contracts package.
 from __future__ import annotations
 
 from typing import Any, Protocol
 
-from pydantic import BaseModel, Field
+from fusion_contracts import ResearchGateResult, StaticGateResult, VisualGateResult
 
 from .state import DeckJobState
 
-
-class ResearchGateResult(BaseModel):
-    passed: bool
-    citation_count: int = Field(ge=0)
-    gap_queries: list[str] = Field(default_factory=list)
-
-
-class StaticGateResult(BaseModel):
-    passed: bool
-    static_score: float = Field(ge=0.0, le=1.0)
-    blocking_slide_ids: list[str] = Field(default_factory=list)
-    error_count: int = Field(default=0, ge=0)
-    warning_count: int = Field(default=0, ge=0)
-
-
-class VisualGateResult(BaseModel):
-    passed: bool
-    visual_score: float = Field(ge=0.0, le=1.0)
-    failed_slide_defects: dict[str, list[str]] = Field(default_factory=dict)
+__all__ = [
+    "AgentStudioPort",
+    "HarnessGatePort",
+    "OfficeMCPPort",
+    "ResearchGateResult",
+    "StateStorePort",
+    "StaticGateResult",
+    "VisualGateResult",
+]
 
 
 class OfficeMCPPort(Protocol):

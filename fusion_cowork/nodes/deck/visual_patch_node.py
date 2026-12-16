@@ -21,5 +21,11 @@ class DeckVisualPatchNode(DeckPhaseNode):
     async def execute(self, inputs: dict[str, Any]) -> NodeResult:
         return await self._execute_phase(
             inputs,
-            (JobState.VISUAL_REVIEW, JobState.PATCHING_VISUAL, JobState.GATE_STATIC, JobState.PATCHING_STATIC),
+            (
+                JobState.RENDERING_PREVIEW,
+                JobState.VISUAL_REVIEW,
+                JobState.PATCHING_VISUAL,
+                JobState.GATE_STATIC,
+                JobState.PATCHING_STATIC,
+            ),
         )

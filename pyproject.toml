@@ -19,6 +19,8 @@ dependencies = [
     "pyyaml>=6.0",
     "jinja2>=3.1.0",
     "setproctitle>=1.3.0",
+    # issue #800: canonical deck_pipeline contracts (JobState/DeckJobState/gate results).
+    "fusion-contracts>=0.1.0,<0.2",
 ]
 
 [project.optional-dependencies]
@@ -50,7 +52,8 @@ plugins = [
     # #196/#3: fusion-harness is now on PyPI, but stays in the plugins extra —
     # bare installs fail at import with an actionable install hint
     # (engine/_harness_guard.py) instead of at pip-resolution time.
-    "fusion-harness>=0.2.0",
+    # #823: deck gates require fusion_harness.gates introduced in v0.55.0.
+    "fusion-harness>=0.55.0",
 ]
 cloud = [
     "pyjwt>=2.8",

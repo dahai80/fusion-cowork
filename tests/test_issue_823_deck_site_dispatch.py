@@ -5,10 +5,18 @@ from __future__ import annotations
 
 import json as _json
 import re
+import tomllib
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+
+
+def test_harness_dependency_includes_deck_gates():
+    project = tomllib.loads(Path(__file__).parents[1].joinpath("pyproject.toml").read_text())
+
+    assert "fusion-harness>=0.55.0" in project["project"]["optional-dependencies"]["plugins"]
 
 
 def test_deck_job_state_carries_trace_id_and_gates_human():
@@ -91,6 +99,146 @@ async def test_harness_adapter_visual_groups_defects_by_slide_id():
     assert "s1" in out.failed_slide_defects
     assert isinstance(out.failed_slide_defects["s1"], list)
     assert out.passed is False
+
+
+@pytest.mark.asyncio
+async def test_harness_adapter_visual_uses_separate_studio_assessments():
+    from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
+
+    adapter = HarnessLocalAdapter()
+    renders = [{"slide_id": "s1", "telemetry": {}}]
+    report = {"slide_assessments": [{"slide_id": "s1", "overall": 0.2, "defects": ["overflow"]}]}
+    out = await adapter.eval_visual("j1", renders, report)
+    assert out.passed is False
+    assert out.failed_slide_defects["s1"]
+
+
+@pytest.mark.asyncio
+async def test_studio_adapter_prefers_total_token_usage():
+    from fusion_cowork.ai.mlx_client import LLMResponse
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+
+    response = LLMResponse(
+        content=_json.dumps({"slides": []}),
+        finish_reason="stop",
+        usage={"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+    )
+    adapter = StudioHttpAdapter()
+    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=response):
+        _, tokens = await adapter.plan_ast_chunked("j-total", "p", schema={}, dossier={})
+    assert tokens == 120
+
+
+@pytest.mark.asyncio
+async def test_studio_adapter_binds_deck_trace_and_restores_ambient_trace():
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+    from fusion_cowork.observability.trace import get_trace_id, trace_context
+
+    adapter = StudioHttpAdapter(trace_id="deck.Trace_823")
+    seen = []
+
+    async def chat(**kwargs):
+        seen.append(get_trace_id())
+        return _make_llm_response({"facets_required": 1, "facets_satisfied": 1, "citations": []})
+
+    async with trace_context("ambient.Trace_823"):
+        with patch.object(adapter._mlx, "chat", new=chat):
+            await adapter.run_researcher("j-trace", "p")
+        assert get_trace_id() == "ambient.Trace_823"
+    assert seen == ["deck.Trace_823"]
+
+
+@pytest.mark.asyncio
+async def test_research_retry_normalizes_string_citations_and_fallback():
+    from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
+    from fusion_cowork.deck_pipeline.ports import ResearchGateResult
+    from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
+
+    class Store:
+        async def save(self, state):
+            pass
+
+    class Harness:
+        async def eval_research(self, job_id, dossier):
+            return ResearchGateResult(passed=False, citation_count=1, gap_queries=["more"])
+
+    class Studio:
+        def __init__(self):
+            self.calls = 0
+
+        async def run_researcher(self, job_id, prompt, gap_queries=None):
+            self.calls += 1
+            url = f"https://example.test/source-{self.calls}"
+            return {"sections": [], "citations": [url], "inline_refs": []}, 1
+
+    state = DeckJobState(
+        job_id="j-citation-retry",
+        user_prompt="p",
+        state=JobState.RESEARCHING,
+        budget={"max_research_retries": 1},
+    )
+    orchestrator = DeckOrchestrator(office=None, studio=Studio(), harness=Harness(), store=Store())
+    await orchestrator.run_phase(state, [JobState.RESEARCHING, JobState.GATE_RESEARCH])
+    citations = state.research_dossier["citations"]
+    assert len(citations) == 2
+    assert len({c["ref_id"] for c in citations}) == 2
+    assert all(c["url"].startswith("https://example.test/") for c in citations)
+    fallback = orchestrator._render_l4_fallback_markdown(state)
+    assert "https://example.test/source-1" in fallback
+
+
+@pytest.mark.asyncio
+async def test_run_phase_enforces_persisted_wall_clock_across_nodes():
+    from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
+    from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
+
+    class Store:
+        async def save(self, state):
+            pass
+
+    state = DeckJobState(
+        job_id="j-wall",
+        user_prompt="p",
+        state=JobState.RESEARCHING,
+        started_monotonic=1.0,
+        budget={"max_wall_sec": 5},
+    )
+    orchestrator = DeckOrchestrator(office=None, studio=None, harness=None, store=Store())
+    with patch("fusion_cowork.deck_pipeline.orchestrator.time.monotonic", return_value=7.0):
+        await orchestrator.run_phase(state, [JobState.RESEARCHING])
+    assert state.state == JobState.FAILED_SAFE
+    assert "L3_GLOBAL_BUDGET_EXHAUSTED" in state.degradation_flags
+
+
+@pytest.mark.asyncio
+async def test_deck_triage_honors_budget_cutoff(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    snap = NodeRegistry.snapshot()
+    try:
+        node = NodeRegistry.create("deck_triage")
+        assert node is not None
+        with (
+            patch("fusion_cowork.deck_pipeline.orchestrator.time.monotonic", return_value=7.0) as monotonic,
+            patch.object(OfficeHttpAdapter, "get_deck_schema", new_callable=AsyncMock, return_value={"slides": []}),
+        ):
+            result = await node.execute(
+                {
+                    "task_prompt": "p",
+                    "run_id": "r-wall",
+                    "deck_state": {"started_monotonic": 1.0, "budget": {"max_wall_sec": 5}},
+                }
+            )
+        assert result.status.value == "success"
+        assert result.data["deck_state"]["state"] == "FAILED_SAFE"
+        assert "L3_GLOBAL_BUDGET_EXHAUSTED" in result.data["deck_state"]["degradation_flags"]
+        monotonic.assert_called_once()
+    finally:
+        NodeRegistry.restore(snap)
 
 
 @pytest.mark.asyncio
@@ -541,6 +689,96 @@ async def test_deck_visual_patch_node_closes_visual_retry_loop(tmp_path, monkeyp
         patch_slide.assert_awaited_once()
     finally:
         NodeRegistry.restore(snap)
+
+
+@pytest.mark.asyncio
+async def test_visual_patch_from_rendering_preview_reviews_new_preview(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+    from fusion_cowork.deck_pipeline.ports import VisualGateResult
+    from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    snap = NodeRegistry.snapshot()
+    state = DeckJobState(
+        job_id="j-render-review",
+        user_prompt="p",
+        state=JobState.RENDERING_PREVIEW,
+        deck_id="d-render",
+        current_revision=2,
+        current_pptx_uri="office://d-render/2",
+        current_ast={"slides": [{"slide_id": "s1", "title": "patched"}]},
+        slide_manifest=[{"slide_id": "s1", "content_hash": "h2"}],
+        dirty_slide_ids=["s1"],
+    )
+    try:
+        node = NodeRegistry.create("deck_visual_patch")
+        assert node is not None
+        with (
+            patch.object(
+                OfficeHttpAdapter,
+                "render_preview",
+                new_callable=AsyncMock,
+                return_value={"renders": [{"slide_id": "s1", "render_sha256": "new"}]},
+            ) as render,
+            patch.object(
+                StudioHttpAdapter, "run_visual_qa", new_callable=AsyncMock, return_value=({"overall_score": 0.95}, 5)
+            ) as visual_qa,
+            patch.object(
+                HarnessLocalAdapter,
+                "eval_visual",
+                new_callable=AsyncMock,
+                return_value=VisualGateResult(passed=True, visual_score=0.95),
+            ),
+        ):
+            result = await node.execute({"deck_state": state.model_dump(mode="json"), "run_id": "r-render-review"})
+        assert result.status.value == "success"
+        assert result.data["deck_state"]["state"] == "DELIVERED"
+        render.assert_awaited_once()
+        visual_qa.assert_awaited_once()
+    finally:
+        NodeRegistry.restore(snap)
+
+
+@pytest.mark.asyncio
+async def test_trace_id_survives_active_run_recovery(tmp_path):
+    from fusion_cowork.engine.run_persistence import RunStateStore
+    from fusion_cowork.engine.workflow import WorkflowEngine
+    from fusion_cowork.server.web_api import RunRegistry
+
+    workflow = {"nodes": {"n1": {"name": "demo_contract", "config": {"params": {}}}}, "edges": []}
+    store = RunStateStore(tmp_path / "active-trace.db")
+    store.save(
+        {
+            "run_id": "r-active-trace",
+            "workflow_id": "wf-active-trace",
+            "workflow_name": "active trace",
+            "status": "paused",
+            "workflow_def": workflow,
+            "steps": [],
+            "trace_id": "active.Trace_823",
+        },
+        paused_reason="manual",
+    )
+    registry = RunRegistry(WorkflowEngine(), run_store=store)
+    try:
+        with patch.object(RunRegistry, "_execute", new_callable=AsyncMock) as execute:
+            assert await registry.recover_persisted() == 1
+            assert registry.get("r-active-trace")["trace_id"] == "active.Trace_823"
+            assert store.load_active()[0]["trace_id"] == "active.Trace_823"
+            execute.assert_awaited_once()
+            _, kwargs = execute.call_args
+            assert kwargs["start_paused"] is True
+            assert kwargs["resume_steps"] == []
+    finally:
+        task = registry._tasks.get("r-active-trace")
+        if task is not None:
+            task.cancel()
+        store.close()
 
 
 @pytest.mark.asyncio

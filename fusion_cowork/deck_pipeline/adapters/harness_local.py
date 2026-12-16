@@ -26,10 +26,11 @@ class HarnessLocalAdapter(HarnessGatePort):
     async def eval_research(self, job_id: str, dossier: dict[str, Any]) -> ResearchGateResult:
         citations = dossier.get("citations") or []
         inline_refs = dossier.get("inline_refs") or []
+        citation_urls = [str(c.get("url") or "") if isinstance(c, dict) else str(c) for c in citations]
         out = research_gate(
             facets_required=int(dossier.get("facets_required") or 0),
             facets_satisfied=int(dossier.get("facets_satisfied") or 0),
-            citations=list(citations),
+            citations=citation_urls,
             inline_refs=list(inline_refs),
             quant_metrics=int(dossier.get("quant_metrics") or 0),
         )
@@ -76,12 +77,17 @@ class HarnessLocalAdapter(HarnessGatePort):
         # Harness visual_gate consumes page telemetry + vlm at page level.
         # Office preview records nest telemetry under "visual_telemetry";
         # flatten to harness shape.
+        assessments = {
+            str(item.get("slide_id")): item
+            for item in (vlm_report or {}).get("slide_assessments", [])
+            if isinstance(item, dict) and item.get("slide_id")
+        }
         pages: list[dict[str, Any]] = []
         for r in renders or []:
             page = {
                 "slide_id": r.get("slide_id"),
                 "telemetry": r.get("telemetry") or r.get("visual_telemetry") or {},
-                "vlm": r.get("vlm") or {},
+                "vlm": r.get("vlm") or assessments.get(str(r.get("slide_id"))) or {},
             }
             pages.append(page)
         out = visual_gate(pages=pages)
