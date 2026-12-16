@@ -1,0 +1,104 @@
+# issue #823: HarnessGatePort adapter over the fusion-harness Python package.
+# Harness gates are deterministic (no LLM); this adapter only translates
+# result shapes between the two contracts. Translation is pure code.
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fusion_harness.gates import research_gate, static_gate, visual_gate
+
+from fusion_cowork.deck_pipeline.ports import (
+    HarnessGatePort,
+    ResearchGateResult,
+    StaticGateResult,
+    VisualGateResult,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class HarnessLocalAdapter(HarnessGatePort):
+    def __init__(self) -> None:
+        logger.info("HarnessLocalAdapter init (in-process fusion-harness)")
+
+    async def eval_research(self, job_id: str, dossier: dict[str, Any]) -> ResearchGateResult:
+        citations = dossier.get("citations") or []
+        inline_refs = dossier.get("inline_refs") or []
+        out = research_gate(
+            facets_required=int(dossier.get("facets_required") or 0),
+            facets_satisfied=int(dossier.get("facets_satisfied") or 0),
+            citations=list(citations),
+            inline_refs=list(inline_refs),
+            quant_metrics=int(dossier.get("quant_metrics") or 0),
+        )
+        logger.info(
+            f"harness.eval_research job={job_id} score={out.score:.3f} passed={out.passed} "
+            f"citations={len(citations)} gaps={len(out.gap_queries)}"
+        )
+        return ResearchGateResult(
+            passed=bool(out.passed),
+            citation_count=len(citations),
+            gap_queries=list(out.gap_queries or []),
+        )
+
+    async def eval_static(self, job_id: str, compile_resp: dict[str, Any]) -> StaticGateResult:
+        findings = list(compile_resp.get("findings") or compile_resp.get("diagnostics") or [])
+        page_count = int(compile_resp.get("page_count") or 0)
+        diversity_ratio = float(compile_resp.get("diversity_ratio") or 1.0)
+        out = static_gate(findings=findings, page_count=page_count, diversity_ratio=diversity_ratio)
+        error_count = sum(
+            1
+            for f in findings
+            if isinstance(f, dict) and (f.get("severity") == "error" or str(f.get("code") or "").startswith("E_"))
+        )
+        warning_count = sum(
+            1
+            for f in findings
+            if isinstance(f, dict) and (f.get("severity") == "warning" or str(f.get("code") or "").startswith("W_"))
+        )
+        logger.info(
+            f"harness.eval_static job={job_id} score={out.score:.3f} passed={out.passed} "
+            f"errors={error_count} warnings={warning_count} blocking={len(out.blocking_slide_ids)}"
+        )
+        return StaticGateResult(
+            passed=bool(out.passed),
+            static_score=float(out.score),
+            blocking_slide_ids=list(out.blocking_slide_ids or []),
+            error_count=error_count,
+            warning_count=warning_count,
+        )
+
+    async def eval_visual(
+        self, job_id: str, renders: list[dict[str, Any]], vlm_report: dict[str, Any]
+    ) -> VisualGateResult:
+        # Harness visual_gate consumes page telemetry + vlm at page level.
+        # Office preview records nest telemetry under "visual_telemetry";
+        # flatten to harness shape.
+        pages: list[dict[str, Any]] = []
+        for r in renders or []:
+            page = {
+                "slide_id": r.get("slide_id"),
+                "telemetry": r.get("telemetry") or r.get("visual_telemetry") or {},
+                "vlm": r.get("vlm") or {},
+            }
+            pages.append(page)
+        out = visual_gate(pages=pages)
+        defects: dict[str, list[str]] = {}
+        for d in out.failed_slide_defects or []:
+            if not isinstance(d, dict):
+                continue
+            sid = str(d.get("slide_id") or "")
+            if not sid:
+                continue
+            defects.setdefault(sid, []).extend(list(d.get("instructions") or []))
+        logger.info(
+            f"harness.eval_visual job={job_id} score={out.score:.3f} passed={out.passed} "
+            f"slides_with_defects={len(defects)}"
+        )
+        return VisualGateResult(
+            passed=bool(out.passed),
+            visual_score=float(out.score),
+            failed_slide_defects=defects,
+        )
