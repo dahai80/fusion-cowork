@@ -77,6 +77,8 @@ class DeckJobState(BaseModel):
     user_prompt: str
     route_mode: Literal["deep_research", "direct_authoring"] = "deep_research"
     state: JobState = JobState.INIT_TRIAGE
+    trace_id: str = ""
+    gates_human: bool = False
     deck_schema: dict[str, Any] | None = None
     research_dossier: dict[str, Any] | None = None
     research_gap_queries: list[str] = Field(default_factory=list)
