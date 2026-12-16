@@ -60,13 +60,17 @@ class DeckTriageNode(BaseNode):
         explicit_route = str(params.get("route_mode") or "")
         route = explicit_route if explicit_route in ("deep_research", "direct_authoring") else _route_mode(prompt)
         prior_state = dict(params.get("deck_state") or {})
+        gates_human = params.get("gates_human", False)
+        if isinstance(gates_human, str):
+            # issue #823: site may deliver the template param as a string after ${param.*} substitution
+            gates_human = gates_human.strip().lower() not in ("", "false", "0", "no", "off")
         state = DeckJobState(
             **prior_state,
             job_id=str(params.get("job_id") or f"deck-{uuid.uuid4().hex}"),
             user_prompt=prompt,
             route_mode=route,
             trace_id=str(params.get("trace_id") or ""),
-            gates_human=bool(params.get("gates_human", False)),
+            gates_human=bool(gates_human),
             state=JobState.INIT_TRIAGE,
         )
         if prior_state.get("started_monotonic"):

@@ -1623,3 +1623,264 @@ async def test_visual_patch_handles_static_repatch_before_terminal_state(monkeyp
     assert result.status.value == "success"
     assert result.data["deck_state"]["state"] == "DELIVERED_DEGRADED"
     assert seen == [JobState.GATE_STATIC, JobState.PATCHING_STATIC, JobState.GATE_STATIC]
+
+
+@pytest.mark.asyncio
+async def test_deliver_rejects_missing_and_malformed_deck_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    snap = NodeRegistry.snapshot()
+    try:
+        node = NodeRegistry.create("deck_deliver")
+        assert node is not None
+        missing = await node.execute({"run_id": "r-missing"})
+        assert missing.status.value == "failed"
+        assert missing.error == "deck_state is required"
+        malformed = await node.execute({"deck_state": "not-a-dict", "run_id": "r-malformed"})
+        assert malformed.status.value == "failed"
+        assert malformed.error == "deck_state is required"
+        broken = await node.execute({"deck_state": {"job_id": 1}, "run_id": "r-broken"})
+        assert broken.status.value == "failed"
+        assert broken.error.startswith("invalid deck_state:")
+    finally:
+        NodeRegistry.restore(snap)
+
+
+@pytest.mark.asyncio
+async def test_deck_triage_requires_task_prompt(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    snap = NodeRegistry.snapshot()
+    try:
+        node = NodeRegistry.create("deck_triage")
+        assert node is not None
+        result = await node.execute({"run_id": "r-no-prompt"})
+        assert result.status.value == "failed"
+        assert result.error == "task_prompt is required"
+    finally:
+        NodeRegistry.restore(snap)
+
+
+@pytest.mark.asyncio
+async def test_deck_triage_coerces_string_gates_human(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    snap = NodeRegistry.snapshot()
+    try:
+        node = NodeRegistry.create("deck_triage")
+        assert node is not None
+        with patch.object(OfficeHttpAdapter, "get_deck_schema", new_callable=AsyncMock, return_value={"slides": []}):
+            on = await node.execute({"task_prompt": "p", "gates_human": "true"})
+            off = await node.execute({"task_prompt": "p", "gates_human": "false"})
+        assert on.data["deck_state"]["gates_human"] is True
+        assert off.data["deck_state"]["gates_human"] is False
+    finally:
+        NodeRegistry.restore(snap)
+
+
+@pytest.mark.asyncio
+async def test_deliver_rejects_non_pptx_artifact_bytes(monkeypatch, tmp_path):
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.deck_pipeline.state import BestRevision, DeckJobState, JobState
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.engine.workspace import run_workspace_var
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    snap = NodeRegistry.snapshot()
+    state = DeckJobState(
+        job_id="j-bad-bytes",
+        user_prompt="make deck",
+        state=JobState.DELIVERED,
+        deck_schema={"slides": []},
+        deck_id="d-bad",
+        current_revision=1,
+        current_pptx_uri="office://d-bad/1",
+        best_revision=BestRevision(revision=1, pptx_uri="office://d-bad/1", harness_score=1.0),
+    )
+    token = run_workspace_var.set(str(tmp_path / "workspaces" / "r-bad-bytes"))
+    try:
+        node = NodeRegistry.create("deck_deliver")
+        assert node is not None
+        with patch.object(OfficeHttpAdapter, "download_artifact", new_callable=AsyncMock, return_value=b"not-a-zip"):
+            result = await node.execute({"deck_state": state.model_dump(mode="json"), "run_id": "r-bad-bytes"})
+        assert result.status.value == "failed"
+        assert "not a PPTX zip package" in result.error
+        assert result.data["delivered"] is False
+    finally:
+        run_workspace_var.reset(token)
+        NodeRegistry.restore(snap)
+
+
+@pytest.mark.asyncio
+async def test_office_adapter_maps_409_and_503_errors():
+    import httpx as _httpx
+
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.deck_pipeline.state import RenderPoolUnavailableError, RevisionMismatchError
+
+    def conflict_handler(request):
+        if request.method == "PATCH":
+            return _httpx.Response(
+                409,
+                json={"latest_revision": 7, "slide_manifest": [{"slide_id": "s1", "content_hash": "h7"}]},
+            )
+        return _httpx.Response(503, text="render pool busy")
+
+    adapter = OfficeHttpAdapter(base_url="http://office.test")
+    adapter._client = _httpx.AsyncClient(transport=_httpx.MockTransport(conflict_handler))
+    with pytest.raises(RevisionMismatchError) as conflict:
+        await adapter.patch_slide("j1", "d1", expected_revision=3, operations=[])
+    assert conflict.value.latest_revision == 7
+    assert conflict.value.slide_manifest == [{"slide_id": "s1", "content_hash": "h7"}]
+    with pytest.raises(RenderPoolUnavailableError):
+        await adapter.render_preview("j1", "d1", 3, ["s1"])
+    await adapter._client.aclose()
+
+
+def test_orchestrator_rejects_unsupported_ast_op():
+    from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
+
+    ast = {"slides": [{"slide_id": "s1", "title": "a"}]}
+    with pytest.raises(ValueError, match="unsupported deck AST patch op"):
+        DeckOrchestrator.apply_ast_operations(ast, [{"op": "replace_ast", "ast": {}}])
+
+
+def test_merge_dossier_ignores_malformed_citations():
+    from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
+
+    merged = DeckOrchestrator._merge_dossier(
+        None,
+        {
+            "sections": [],
+            "citations": [None, 123, "   ", {"url": "https://ok.test/a"}, {"title": "no url"}],
+        },
+    )
+    kept = merged["citations"]
+    assert len(kept) == 2
+    assert kept[0]["url"] == "https://ok.test/a"
+    assert kept[1]["ref_id"].startswith("citation-")
+
+
+@pytest.mark.asyncio
+async def test_static_patch_resume_does_not_recompile_deck(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+    from fusion_cowork.deck_pipeline.ports import StaticGateResult
+    from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    snap = NodeRegistry.snapshot()
+    state = DeckJobState(
+        job_id="j-resume-static",
+        user_prompt="make deck",
+        state=JobState.GATE_STATIC,
+        deck_schema={"slides": []},
+        current_ast={"slides": [{"slide_id": "s1", "title": "v1"}]},
+        deck_id="d-resume",
+        current_revision=3,
+        current_pptx_uri="office://d-resume/3",
+        slide_manifest=[{"slide_id": "s1", "content_hash": "h3"}],
+        last_diagnostics=[{"severity": "error", "slide_id": "s1", "code": "E_OVERFLOW"}],
+        dirty_slide_ids=["s1"],
+    )
+    try:
+        node = NodeRegistry.create("deck_static_patch")
+        assert node is not None
+        with (
+            patch.object(OfficeHttpAdapter, "compile_deck", new_callable=AsyncMock) as compile_deck,
+            patch.object(
+                HarnessLocalAdapter,
+                "eval_static",
+                new_callable=AsyncMock,
+                side_effect=[
+                    StaticGateResult(passed=False, static_score=0.2, blocking_slide_ids=["s1"]),
+                    StaticGateResult(passed=True, static_score=0.9),
+                ],
+            ),
+            patch.object(
+                StudioHttpAdapter,
+                "generate_slide_patches",
+                new_callable=AsyncMock,
+                return_value=([{"op": "replace_slide", "slide_id": "s1", "slide": {"slide_id": "s1"}}], 5),
+            ),
+            patch.object(
+                OfficeHttpAdapter,
+                "patch_slide",
+                new_callable=AsyncMock,
+                return_value={"new_revision": 4, "artifact": {}, "diagnostics": [], "previews": []},
+            ),
+            patch.object(OfficeHttpAdapter, "get_manifest", new_callable=AsyncMock, return_value=(4, [])),
+            patch.object(
+                OfficeHttpAdapter,
+                "render_preview",
+                new_callable=AsyncMock,
+                return_value={"renders": [{"slide_id": "s1"}]},
+            ),
+        ):
+            result = await node.execute({"deck_state": state.model_dump(mode="json"), "run_id": "r-resume-static"})
+        assert result.status.value == "success"
+        compile_deck.assert_not_awaited()
+        assert result.data["deck_state"]["current_revision"] == 4
+        assert result.data["deck_state"]["state"] == "VISUAL_REVIEW"
+    finally:
+        NodeRegistry.restore(snap)
+
+
+@pytest.mark.asyncio
+async def test_verify_deck_artifact_rejects_malformed_best_revision():
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    snap = NodeRegistry.snapshot()
+    try:
+        node = NodeRegistry.create("verify_objective")
+        assert node is not None
+        node.config.params = {
+            "objective": "Deliver a real PPTX",
+            "strategy": "deck_artifact",
+            "rubric": ["pptx_exists"],
+        }
+        best_not_dict = await node.execute(
+            {
+                "deck_state": {
+                    "job_id": "j",
+                    "user_prompt": "p",
+                    "state": "DELIVERED",
+                    "deck_id": "d",
+                    "best_revision": "office://d/1",
+                }
+            }
+        )
+        assert best_not_dict.status.value == "failed"
+        assert best_not_dict.data["passed"] is False
+        missing_deck_id = await node.execute(
+            {
+                "deck_state": {
+                    "job_id": "j",
+                    "user_prompt": "p",
+                    "state": "DELIVERED",
+                    "best_revision": {"revision": 1, "pptx_uri": "office://d/1"},
+                }
+            }
+        )
+        assert missing_deck_id.status.value == "failed"
+        assert missing_deck_id.data["passed"] is False
+    finally:
+        NodeRegistry.restore(snap)
