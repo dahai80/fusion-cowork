@@ -179,6 +179,7 @@ class FusionMLXClient:
         temperature: float = 0.7,
         max_tokens: int = 4096,
         stream: bool = False,
+        settlement: Any = None,
         **kwargs,
     ) -> LLMResponse:
         """Call /v1/chat/completions with retry on transient errors."""
@@ -193,7 +194,7 @@ class FusionMLXClient:
         payload.update(kwargs)
 
         if _HAS_FUSION_CORE:
-            return await self._chat_core(payload, model)
+            return await self._chat_core(payload, model, settlement=settlement)
 
         # Stage 6: breaker open -> reject call (caller catches CircuitOpenError and degrades, no retry, no downstream hang).
         if self._breaker is not None and not self._breaker.is_call_allowed():
@@ -222,7 +223,7 @@ class FusionMLXClient:
                 message = choice.get("message", {})
                 if self._breaker is not None:
                     self._breaker.on_success()
-                return self._build_llm_response(message, choice, data, model)
+                return self._build_llm_response(message, choice, data, model, settlement=settlement)
             except (httpx.ConnectError, httpx.ReadTimeout, httpx.PoolTimeout) as e:
                 last_exc = e
                 if attempt < self.max_retries:
@@ -259,7 +260,7 @@ class FusionMLXClient:
         # setting it) -> raising None would throw TypeError
         raise last_exc if last_exc is not None else RuntimeError("请求无有效响应且无异常记录")  # i18n: user-facing
 
-    async def _chat_core(self, payload: dict, model: str) -> LLMResponse:
+    async def _chat_core(self, payload: dict, model: str, settlement: Any = None) -> LLMResponse:
         # Path B: fusion-core with_retry unified retry (429/500/502/503/504 + transient
         # exceptions, jittered backoff) + metrics reporting (aggregatable at gateway /metrics).
         # The 401/403 auth hint is preserved.
@@ -307,9 +308,11 @@ class FusionMLXClient:
         message = choice.get("message", {})
         if self._breaker is not None:
             self._breaker.on_success()
-        return self._build_llm_response(message, choice, data, model)
+        return self._build_llm_response(message, choice, data, model, settlement=settlement)
 
-    def _build_llm_response(self, message: dict, choice: dict, data: dict, model: str) -> LLMResponse:
+    def _build_llm_response(
+        self, message: dict, choice: dict, data: dict, model: str, settlement: Any = None
+    ) -> LLMResponse:
         # D-H3 silent-failure guard: empty content on the success path -> explicit marker
         # (no raise, preserves caller field-check semantics, zero changes for 18 callers).
         content = message.get("content", "")
@@ -317,11 +320,21 @@ class FusionMLXClient:
         if not content.strip() and not message.get("tool_calls"):
             logger.warning(f"chat() model returned empty content (model={model}, finish_reason={finish_reason})")
             finish_reason = "empty_content"
+        usage = data.get("usage", {})
+        if settlement is not None:
+            # issue #835: non-streaming settles through the same idempotent
+            # mechanism — retries inside with_retry produce separate logical
+            # attempts only when a fresh settlement is supplied per call.
+            if isinstance(usage, dict) and usage:
+                settlement.accept_usage(usage)
+                settlement.mark_done()
+            else:
+                settlement.mark_incomplete("non-streaming response without usage")
         return LLMResponse(
             content=content,
             tool_calls=message.get("tool_calls", []),
             finish_reason=finish_reason,
-            usage=data.get("usage", {}),
+            usage=usage,
         )
 
     async def stream_chat(
@@ -330,17 +343,25 @@ class FusionMLXClient:
         messages: list[dict],
         temperature: float = 0.7,
         max_tokens: int = 4096,
+        settlement: Any = None,
     ) -> AsyncIterator[str]:
-        """Stream chat completions with connection retry and error recovery."""
+        """Stream chat completions with connection retry and error recovery.
+
+        issue #835: requests terminal usage via stream_options.include_usage;
+        when a settlement is supplied, usage frames flow into it and the
+        yielded text API stays byte-identical (usage frames emit no text).
+        """
         payload = {
             "model": model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         last_exc = None
         for attempt in range(self.max_retries + 1):
+            frames_before = settlement.frame_count() if settlement is not None else 0
             try:
                 async with self.client.stream(
                     "POST",
@@ -349,22 +370,40 @@ class FusionMLXClient:
                     headers={**identity_auth_headers(), **trace_propagation_headers()} or None,
                 ) as resp:
                     resp.raise_for_status()
+                    seen_done = False
                     async for line in resp.aiter_lines():
                         if line.startswith("data: "):
                             chunk = line[6:]
                             if chunk.strip() == "[DONE]":
+                                seen_done = True
                                 break
                             try:
                                 data = json.loads(chunk)
-                                delta = data.get("choices", [{}])[0].get("delta", {})
+                                if settlement is not None and data.get("usage"):
+                                    # issue #835: dedupe repeated cumulative usage
+                                    # frames — settlement keeps last, never sums.
+                                    settlement.accept_usage(data["usage"])
+                                choices = data.get("choices") or []
+                                delta = choices[0].get("delta", {}) if choices else {}
                                 content = delta.get("content", "")
                                 if content:
                                     yield content
                             except json.JSONDecodeError:
                                 continue
+                    if settlement is not None:
+                        if seen_done:
+                            settlement.mark_done()
+                        else:
+                            settlement.mark_incomplete("stream ended without terminal [DONE]")
                     return
             except (httpx.ConnectError, httpx.ReadTimeout, httpx.PoolTimeout) as e:
                 last_exc = e
+                if settlement is not None:
+                    if attempt < self.max_retries:
+                        # issue #835: drop partial usage of the broken attempt before retry
+                        settlement.truncate_to(frames_before)
+                    else:
+                        settlement.mark_incomplete(f"stream disconnect after {attempt + 1} attempts: {e}")
                 if attempt < self.max_retries:
                     logger.warning(f"stream_chat() attempt {attempt + 1} failed: {e}, retrying")
                     await asyncio.sleep(self.retry_delay)
@@ -374,12 +413,18 @@ class FusionMLXClient:
                 # issue #288: quota 429 → friendly message, no retry (same as chat()).
                 quota_msg = friendly_quota_error(e.response.status_code, _safe_json(e.response))
                 if quota_msg:
+                    if settlement is not None:
+                        settlement.mark_incomplete(f"HTTP {e.response.status_code}: quota/terminal error")
                     raise RuntimeError(quota_msg) from e
                 if e.response.status_code in (429, 502, 503, 504) and attempt < self.max_retries:
                     last_exc = e
+                    if settlement is not None:
+                        settlement.truncate_to(frames_before)
                     logger.warning(f"stream_chat() HTTP {e.response.status_code}, retrying")
                     await asyncio.sleep(self.retry_delay)
                 else:
+                    if settlement is not None:
+                        settlement.mark_incomplete(f"HTTP {e.response.status_code}")
                     raise
         # E-12: last_exc may be None (max_retries<0 zero iterations, or a future branch missed
         # setting it) -> raising None would throw TypeError
