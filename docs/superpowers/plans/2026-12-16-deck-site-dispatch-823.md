@@ -626,7 +626,7 @@ git commit -m "test(deck): end-to-end site dispatch integration test (#823)"
 cd /tmp/wt-823 && source ../.venv/bin/activate
 pytest tests/test_issue_823_deck_site_dispatch.py -v
 pytest tests/test_issue_800_deck_pipeline.py -v
-pytest tests/test_issue_798_office_deck_pipeline.py -v
+pytest tests/test_issue_798_deck_compiler_node.py -v
 ruff check fusion_cowork/ tests/
 ruff format --check fusion_cowork/ tests/
 python scripts/check_claims.py

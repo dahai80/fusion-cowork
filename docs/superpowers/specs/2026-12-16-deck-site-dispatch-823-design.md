@@ -1,7 +1,7 @@
 ---
 doc_id: deck-site-dispatch-823-design
 product: fusion-cowork
-status: draft
+status: approved
 source_of_truth: docs/superpowers/specs/2026-12-16-deck-site-dispatch-823-design.md
 issue: 823
 ---
@@ -237,18 +237,13 @@ New module `fusion_cowork/deck_pipeline/adapters/`:
     `GET /v1/decks/{id}/artifact` (returns PPTX bytes; used by `deliver`).
   - All requests carry `x-trace-id: <state.trace_id>`.
 
-- `studio_http.py` — `AgentStudioPort` over `httpx` against
-  `FUSION_AGENT_STUDIO_URL` (default `http://127.0.0.1:11442`), with
-  `x-api-key: $FUSION_AGENT_STUDIO_API_KEY` when set. Calls the studio
-  role entrypoints verified in recon:
-  - `run_researcher`, `plan_ast_chunked`, `generate_slide_patches`,
-    `run_visual_qa`.
-  - Exact URL/method mapping is pinned by tests against `httpx.MockTransport`
-    fixtures that mirror the studio HTTP contract. If studio does not yet
-    expose these as HTTP, an upstream issue is filed against
-    `dahai80/fusion-agent-studio` and the adapter is left as the only
-    integration point (site end-to-end acceptance will surface this
-    immediately).
+- `studio_http.py` — `AgentStudioPort` implemented against
+  `FusionMLXClient.chat()` through fusion-gateway/fusion-mlx. Recon found no
+  public studio HTTP routes for researcher/editor/visual_qa, so production
+  uses the existing model client rather than a fake transport. The role
+  methods are `run_researcher`, `plan_ast_chunked`, `generate_slide_patches`,
+  and `run_visual_qa`; outbound calls carry the run trace and an upstream
+  studio issue tracks a future HTTP role bridge.
 
 - `harness_local.py` — `HarnessGatePort` calling fusion-harness Python
   functions directly (`research_gate`, `static_gate`, `visual_gate`).
@@ -279,11 +274,11 @@ New module `fusion_cowork/deck_pipeline/adapters/`:
    `<run_workspace>/artifacts/<task_title>.pptx` (sanitized filename).
 4. Returns `NodeResult(data={"file_path": <abs path>, "trace_id": ...,
    "deck_state": state.model_dump(), ...})`.
-5. Existing `_collect_artifacts` picks up `file_path` and registers it as
-   a binary artifact. `GET /api/runs/{id}/artifacts` and the existing
-   `/api/runs/{id}/files/...` route serve the bytes. Site already knows
-   how to fetch this surface (verified in recon of
-   `fusion-site/src/lib/cowork.ts::RunRecord`).
+5. Existing `_collect_artifacts` picks up `file_path` and registers its size.
+   `GET /api/runs/{id}/artifacts` lists the binary artifact and
+   `GET /api/runs/{id}/artifacts/{artifact_id}/content` downloads it.
+   The dedicated route resolves the artifact within the run workspace;
+   existing text-only file routes remain unchanged.
 
 For `FAILED_SAFE` (compile failed), the deliver node writes the fallback
 markdown as `*.md` instead — still a real artifact, with the
@@ -314,24 +309,15 @@ returns it. Old runs without the field return `""` (back-compat).
 
 ### Human gate rejection semantics
 
-## What's left to the builder
+## Resolved builder decisions
 
-- Exact studio HTTP route paths (researcher/editor/visual_qa) — to be
-  confirmed against `fusion-agent-studio`'s OpenAPI surface or routes
-  file; if missing, file the upstream issue and proceed with adapter
-  stubs raising `NotImplementedError` so the integration point is
-  visible (NOT a silent fake).
-- Whether `ApprovalGateNode` `require_review` already accepts a
-  `${param.*}` substitution — verified in recon that
-  `TemplateManager.template_to_workflow()` substitutes before
-  `Workflow.from_dict`, so yes, but the seed template must declare the
-  field as `${param.gates_human}` literally.
-- Whether the run workspace path is available to nodes via
-  `current_workspace()` (#776) — yes per CLAUDE.md.
-- Test fixture strategy: offline `httpx.MockTransport` for office/studio;
-  real fusion-harness Python calls (no model). LLM-touching studio tests
-  use the offline stub transport; live acceptance on tx-sh loads the real
-  model.
+- `StudioHttpAdapter` uses `FusionMLXClient.chat()` because studio exposes no
+  public HTTP role routes; an upstream issue tracks that optional future bridge.
+- `TemplateManager.template_to_workflow()` substitutes `${param.gates_human}`
+  before `Workflow.from_dict`, and deck delivery uses `current_workspace()`.
+- Offline tests mock only office/model HTTP boundaries and use real harness
+  gates plus real `python-pptx` bytes. Live acceptance on tx-sh uses real
+  upstream services and model loading.
 
 ## Testing
 

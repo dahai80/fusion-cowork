@@ -18,7 +18,9 @@ logger = logging.getLogger(__name__)
 
 
 def office_url(params: dict[str, Any]) -> str:
-    return str(params.get("office_api_url") or os.environ.get("FUSION_OFFICE_API_URL") or "http://127.0.0.1:11492").rstrip("/")
+    return str(
+        params.get("office_api_url") or os.environ.get("FUSION_OFFICE_API_URL") or "http://127.0.0.1:11492"
+    ).rstrip("/")
 
 
 class DeckPhaseNode(BaseNode):

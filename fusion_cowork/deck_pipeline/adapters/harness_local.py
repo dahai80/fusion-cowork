@@ -45,7 +45,7 @@ class HarnessLocalAdapter(HarnessGatePort):
 
     async def eval_static(self, job_id: str, compile_resp: dict[str, Any]) -> StaticGateResult:
         findings = list(compile_resp.get("findings") or compile_resp.get("diagnostics") or [])
-        page_count = int(compile_resp.get("page_count") or 0)
+        page_count = int(compile_resp.get("page_count") or len(compile_resp.get("slide_manifest") or []))
         diversity_ratio = float(compile_resp.get("diversity_ratio") or 1.0)
         out = static_gate(findings=findings, page_count=page_count, diversity_ratio=diversity_ratio)
         error_count = sum(

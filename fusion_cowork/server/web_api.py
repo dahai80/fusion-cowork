@@ -490,6 +490,7 @@ def _collect_artifacts(steps: List[Any]) -> List[Dict[str, Any]]:
                 "path": str(p),
                 "content": "",
                 "truncated": False,
+                "size": p.stat().st_size if p.is_file() else 0,
                 "citations": citations,
             }
             if suffix in _TEXT_EXTS:
@@ -3532,6 +3533,31 @@ def create_web_app(
             )  # i18n: user-facing
         artifacts = record.get("artifacts") or []
         return {"artifacts": artifacts, "count": len(artifacts), "review": record.get("review")}
+
+    @app.get("/api/runs/{run_id}/artifacts/{artifact_id}/content")
+    async def runs_artifact_content(run_id: str, artifact_id: str):
+        from ..engine.workspace import safe_resolve, workspace_dir
+
+        record = runs.get(run_id)
+        if not record:
+            raise HTTPException(status_code=404, detail={"code": "not_found", "message": "run not found"})
+        artifact = next(
+            (item for item in record.get("artifacts") or [] if item.get("artifact_id") == artifact_id), None
+        )
+        if artifact is None or not artifact.get("path"):
+            raise HTTPException(status_code=404, detail={"code": "no_artifact", "message": "artifact not found"})
+        try:
+            relpath = Path(str(artifact["path"])).expanduser().resolve().relative_to(workspace_dir(run_id).resolve())
+            target = safe_resolve(run_id, str(relpath))
+        except (ValueError, OSError) as exc:
+            logger.warning("artifact download rejected: run=%s artifact=%s error=%s", run_id, artifact_id, exc)
+            raise HTTPException(
+                status_code=404, detail={"code": "no_artifact", "message": "artifact not found"}
+            ) from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail={"code": "no_artifact", "message": "artifact not found"})
+        logger.info("artifact download: run=%s artifact=%s bytes=%s", run_id, artifact_id, target.stat().st_size)
+        return FileResponse(target, filename=target.name, media_type="application/octet-stream")
 
     # ── issue #650 per-stage evidence — fingerprinted artifacts grouped by node stage ──
     @app.get("/api/runs/{run_id}/evidence")

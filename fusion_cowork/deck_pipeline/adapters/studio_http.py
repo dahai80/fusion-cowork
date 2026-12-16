@@ -123,14 +123,16 @@ class StudioHttpAdapter(AgentStudioPort):
         l1_instructions: dict[str, str],
     ) -> tuple[list[dict[str, Any]], int]:
         logger.info(f"studio.generate_slide_patches job={job_id} dirty={len(dirty_slide_ids)}")
-        user_content = json.dumps({
-            "schema": schema,
-            "current_ast": current_ast,
-            "dirty_slide_ids": dirty_slide_ids,
-            "diagnostics": diagnostics,
-            "visual_defects": visual_defects,
-            "l1_instructions": l1_instructions,
-        })
+        user_content = json.dumps(
+            {
+                "schema": schema,
+                "current_ast": current_ast,
+                "dirty_slide_ids": dirty_slide_ids,
+                "diagnostics": diagnostics,
+                "visual_defects": visual_defects,
+                "l1_instructions": l1_instructions,
+            }
+        )
         messages = [
             {"role": "system", "content": _PATCH_SYSTEM},
             {"role": "user", "content": user_content},

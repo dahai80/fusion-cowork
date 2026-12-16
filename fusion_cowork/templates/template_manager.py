@@ -1386,22 +1386,40 @@ BUILTIN_TEMPLATES = [
                     "id": "gate_static",
                     "name": "approval_gate",
                     "config": {
+                        "skip_if": [
+                            {"source": "plan_compile", "path": "deck_state.state", "equals": "FAILED_SAFE"},
+                        ],
                         "params": {
                             "prompt": "Approve statically validated deck before patch and visual review",
                             "require_review": "${param.gates_human}",
-                        }
+                        },
                     },
                 },
-                {"id": "static_patch", "name": "deck_static_patch", "config": {}},
-                {"id": "visual_patch", "name": "deck_visual_patch", "config": {}},
+                {
+                    "id": "static_patch",
+                    "name": "deck_static_patch",
+                    "config": {
+                        "skip_if": [{"source": "plan_compile", "path": "deck_state.state", "equals": "FAILED_SAFE"}]
+                    },
+                },
+                {
+                    "id": "visual_patch",
+                    "name": "deck_visual_patch",
+                    "config": {
+                        "skip_if": [{"source": "plan_compile", "path": "deck_state.state", "equals": "FAILED_SAFE"}]
+                    },
+                },
                 {
                     "id": "gate_visual",
                     "name": "approval_gate",
                     "config": {
+                        "skip_if": [
+                            {"source": "plan_compile", "path": "deck_state.state", "equals": "FAILED_SAFE"},
+                        ],
                         "params": {
                             "prompt": "Approve final visual review before delivery",
                             "require_review": "${param.gates_human}",
-                        }
+                        },
                     },
                 },
                 {
@@ -1412,7 +1430,7 @@ BUILTIN_TEMPLATES = [
                             "objective": "Deliver a real PPTX or fail safely",
                             "strategy": "deck_artifact",
                             "rubric": ["pptx_exists"],
-                            "on_fail": "fail",
+                            "on_fail": "flag",
                         }
                     },
                 },
@@ -1470,6 +1488,12 @@ BUILTIN_TEMPLATES = [
                     "target_id": "gate_visual",
                     "source_output": "deck_state",
                     "target_input": "payload",
+                },
+                {
+                    "source_id": "plan_compile",
+                    "target_id": "verify_objective",
+                    "source_output": "deck_state",
+                    "target_input": "failed_safe_deck_state",
                 },
                 {
                     "source_id": "gate_visual",

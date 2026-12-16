@@ -934,3 +934,454 @@ async def test_template_routes_deck_state_through_requested_path(
         assert captured["deck_plan_compile"]["job_id"] == steps["triage"].output_data["deck_state"]["job_id"]
         assert captured["deck_plan_compile"]["trace_id"] == "route.Trace_823"
     assert captured["deliver"]["deck_id"] == "d-route"
+
+
+def test_e2e_site_dispatch_delivers_downloadable_pptx_after_three_approvals(monkeypatch, tmp_path):
+    import io
+    import time
+
+    from fastapi.testclient import TestClient
+    from pptx import Presentation
+
+    from fusion_cowork.deck_pipeline.adapters import office_http
+    from fusion_cowork.server import web_api
+
+    output = io.BytesIO()
+    presentation = Presentation()
+    presentation.slides.add_slide(presentation.slide_layouts[0])
+    presentation.save(output)
+    pptx_bytes = output.getvalue()
+    office_requests = []
+    research_citations = [f"https://example.test/evidence-{index}" for index in range(5)]
+    research_dossier = {
+        "facets_required": 5,
+        "facets_satisfied": 5,
+        "citations": research_citations,
+        "inline_refs": research_citations,
+        "quant_metrics": 3,
+        "sections": [{"title": "Evidence", "content": "Measured result"}],
+    }
+    deck_ast = {"slides": [{"slide_id": "s1", "layout": "title", "content": {"title": "Evidence"}}]}
+    visual_report = {
+        "slide_assessments": [
+            {
+                "slide_id": "s1",
+                "issues": [],
+                "overall": 4.8,
+                "v_readability": 4.8,
+                "v_hierarchy": 4.8,
+                "v_alignment": 4.8,
+                "v_density": 4.8,
+            }
+        ]
+    }
+
+    async def upstream(request):
+        path = request.url.path
+        if path.startswith("/v1/decks/"):
+            office_requests.append(request)
+        if path == "/v1/decks/schema":
+            return httpx.Response(200, json={"slides": [], "theme": "tech_dark"})
+        if path == "/v1/decks/compile":
+            return httpx.Response(
+                200,
+                json={
+                    "deck_id": "deck-e2e-823",
+                    "revision": 1,
+                    "page_count": 1,
+                    "artifact": {"pptx_uri": "/srv/decks/deck-e2e-823_r1.pptx"},
+                    "slide_manifest": [{"slide_id": "s1", "content_hash": "h1"}],
+                    "diagnostics": [],
+                },
+            )
+        if path == "/v1/decks/deck-e2e-823/preview":
+            return httpx.Response(
+                200,
+                json={
+                    "renders": [
+                        {
+                            "slide_id": "s1",
+                            "telemetry": {
+                                "estimated_overlap_pairs": 0,
+                                "margin_violation": False,
+                                "min_rendered_font_pt": 18,
+                                "whitespace_ratio": 0.4,
+                            },
+                            "vlm": visual_report["slide_assessments"][0],
+                        }
+                    ]
+                },
+            )
+        if path == "/v1/decks/deck-e2e-823/artifact":
+            assert request.url.params["revision"] == "1"
+            return httpx.Response(
+                200,
+                content=pptx_bytes,
+                headers={"content-type": "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+            )
+        if path.endswith("/chat/completions"):
+            payload = _json.loads(request.content)
+            system = payload["messages"][0]["content"]
+            if "research agent" in system:
+                content = research_dossier
+            elif "presentation editor agent" in system:
+                content = deck_ast
+            elif "visual QA agent" in system:
+                content = visual_report
+            else:
+                raise AssertionError(f"unexpected LLM request: {system[:100]}")
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"role": "assistant", "content": _json.dumps(content)}}],
+                    "usage": {"completion_tokens": 11, "total_tokens": 23},
+                },
+            )
+        return httpx.Response(404, json={"detail": f"unexpected upstream path {path}"})
+
+    real_async_client = httpx.AsyncClient
+    transport = httpx.MockTransport(upstream)
+
+    def mocked_async_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        kwargs.setdefault("base_url", "http://upstream.test")
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(office_http.httpx, "AsyncClient", mocked_async_client)
+    from fusion_cowork.ai.mlx_client import FusionMLXClient
+
+    def studio_transport(self):
+        return real_async_client(base_url=self.base_url, transport=transport)
+
+    monkeypatch.setattr(FusionMLXClient, "_core_client", studio_transport)
+    monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "test-key-823")
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path / "web"))
+    monkeypatch.setenv("FUSION_COWORK_RUN_WORKSPACE", "1")
+    monkeypatch.delenv("FUSION_COWORK_HITL_PAUSE", raising=False)
+    monkeypatch.delenv("FUSION_MEMORY_API_KEY", raising=False)
+    monkeypatch.setattr(web_api, "_module_key", lambda: "")
+    app = web_api.create_web_app(
+        dist_dir=tmp_path / "no-dist",
+        store_root=tmp_path / "workflows",
+        space_data_dir=tmp_path / "spaces",
+    )
+    headers = {"Authorization": "Bearer test-key-823", "x-trace-id": "site.Trace_823-e2e"}
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/runs",
+            headers=headers,
+            json={
+                "workflow_id": "office_research_deck",
+                "params": {
+                    "task_title": "Evidence deck",
+                    "task_prompt": "Deep research X and create a PPT",
+                    "gates_human": True,
+                },
+                "inputs": {"request": "Deep research X and create a PPT"},
+                "source": "fusion-site-office",
+                "labels": {"kind": "office_research_deck"},
+            },
+        )
+        assert response.status_code == 202, response.text
+        run_id = response.json()["run_id"]
+        assert response.json()["trace_id"] == "site.Trace_823-e2e"
+        approved_nodes = []
+        deadline = time.monotonic() + 30
+        detail = {}
+        while time.monotonic() < deadline:
+            detail = client.get(f"/api/runs/{run_id}", headers=headers).json()
+            pending = client.get("/api/permissions/pending", headers=headers).json()["approvals"]
+            pending = [item for item in pending if item.get("execution_id") == run_id]
+            if pending:
+                assert len(pending) == 1, pending
+                approved_nodes.append(pending[0]["node_id"])
+                confirm = client.post(
+                    f"/api/permissions/pending/{pending[0]['action_id']}/confirm",
+                    headers=headers,
+                    json={"approved": True, "once": True},
+                )
+                assert confirm.status_code == 200, confirm.text
+            elif detail.get("status") not in ("queued", "running", "paused"):
+                break
+            time.sleep(0.02)
+        assert detail["status"] == "success", detail
+        assert approved_nodes == ["gate_research", "gate_static", "gate_visual"], detail
+        assert detail["trace_id"] == "site.Trace_823-e2e"
+        assert detail["source"] == "fusion-site-office"
+        assert detail["labels"] == {"kind": "office_research_deck"}
+        artifacts = client.get(f"/api/runs/{run_id}/artifacts", headers=headers).json()["artifacts"]
+        pptx_artifacts = [item for item in artifacts if item["name"].endswith(".pptx")]
+        assert len(pptx_artifacts) == 1, artifacts
+        assert pptx_artifacts[0]["size"] > 0
+        download = client.get(
+            f"/api/runs/{run_id}/artifacts/{pptx_artifacts[0]['artifact_id']}/content", headers=headers
+        )
+        assert download.status_code == 200, download.text
+        assert download.content == pptx_bytes
+        assert len(Presentation(io.BytesIO(download.content)).slides) == 1
+        assert client.get(f"/api/runs/{run_id}/artifacts/other:path/content", headers=headers).status_code == 404
+        steps = {step["node_id"]: step for step in detail["steps"]}
+        assert steps["verify_objective"]["output_data"]["passed"] is True
+        assert steps["deliver"]["output_data"]["delivered"] is True
+    assert office_requests
+    assert {request.headers.get("x-trace-id") for request in office_requests} == {"site.Trace_823-e2e"}
+
+
+@pytest.mark.asyncio
+async def test_direct_authoring_keeps_static_and_visual_human_gates(monkeypatch, tmp_path):
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.deck_pipeline.state import BestRevision, DeckJobState, JobState
+    from fusion_cowork.engine.node import NodeResult, NodeStatus
+    from fusion_cowork.nodes.deck._base import DeckPhaseNode
+    from fusion_cowork.nodes.deck.deliver_node import DeckDeliverNode
+    from fusion_cowork.server import web_api
+
+    monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "test-key-823")
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path / "web"))
+    monkeypatch.delenv("FUSION_COWORK_HITL_PAUSE", raising=False)
+    monkeypatch.setattr(web_api, "_module_key", lambda: "")
+    phase_nodes = []
+
+    async def execute_phase(self, inputs, allowed_states):
+        phase_nodes.append(self.name)
+        state = DeckJobState(**inputs["deck_state"])
+        if self.name == "deck_research":
+            raise AssertionError("direct authoring must skip research")
+        if self.name == "deck_plan_compile":
+            state.state = JobState.GATE_STATIC
+            state.deck_id = "direct-823"
+            state.best_revision = BestRevision(revision=1, pptx_uri="/tmp/direct-823.pptx", harness_score=1.0)
+        elif self.name == "deck_static_patch":
+            state.state = JobState.RENDERING_PREVIEW
+        elif self.name == "deck_visual_patch":
+            state.state = JobState.DELIVERED
+        return NodeResult(status=NodeStatus.SUCCESS, data={"deck_state": state.model_dump(mode="json")})
+
+    async def deliver(self, inputs):
+        return NodeResult(status=NodeStatus.SUCCESS, data={"delivered": True, "deck_state": inputs["deck_state"]})
+
+    app = web_api.create_web_app(
+        dist_dir=tmp_path / "no-dist",
+        store_root=tmp_path / "workflows",
+        space_data_dir=tmp_path / "spaces",
+    )
+    headers = {"Authorization": "Bearer test-key-823"}
+    with (
+        patch.object(OfficeHttpAdapter, "get_deck_schema", new_callable=AsyncMock, return_value={"slides": []}),
+        patch.object(DeckPhaseNode, "_execute_phase", new=execute_phase),
+        patch.object(DeckDeliverNode, "execute", new=deliver),
+        TestClient(app) as client,
+    ):
+        response = client.post(
+            "/api/runs",
+            headers=headers,
+            json={
+                "workflow_id": "office_research_deck",
+                "params": {
+                    "task_prompt": "Create one title slide",
+                    "route_mode": "direct_authoring",
+                    "gates_human": True,
+                },
+                "source": "fusion-site-office",
+            },
+        )
+        assert response.status_code == 202, response.text
+        run_id = response.json()["run_id"]
+        approved_nodes = []
+        detail = {}
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            detail = client.get(f"/api/runs/{run_id}", headers=headers).json()
+            pending = client.get("/api/permissions/pending", headers=headers).json()["approvals"]
+            pending = [item for item in pending if item.get("execution_id") == run_id]
+            if pending:
+                assert len(pending) == 1, pending
+                approved_nodes.append(pending[0]["node_id"])
+                confirm = client.post(
+                    f"/api/permissions/pending/{pending[0]['action_id']}/confirm",
+                    headers=headers,
+                    json={"approved": True, "once": True},
+                )
+                assert confirm.status_code == 200, confirm.text
+            elif detail.get("status") not in ("queued", "running", "paused"):
+                break
+            time.sleep(0.02)
+        assert detail["status"] == "success", detail
+        assert approved_nodes == ["gate_static", "gate_visual"], detail
+        steps = {step["node_id"]: step for step in detail["steps"]}
+        assert steps["research"]["status"] == "skipped"
+        assert steps["gate_research"]["status"] == "skipped"
+        assert steps["gate_static"]["status"] == "success"
+        assert steps["gate_visual"]["status"] == "success"
+        assert "deck_research" not in phase_nodes
+
+
+def test_site_gate_rejection_fails_run_and_surfaces_comment(monkeypatch, tmp_path):
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.deck_pipeline.state import BestRevision, DeckJobState, JobState
+    from fusion_cowork.engine.node import NodeResult, NodeStatus
+    from fusion_cowork.nodes.deck._base import DeckPhaseNode
+    from fusion_cowork.nodes.deck.deliver_node import DeckDeliverNode
+    from fusion_cowork.server import web_api
+
+    monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "test-key-823")
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path / "web"))
+    monkeypatch.delenv("FUSION_COWORK_HITL_PAUSE", raising=False)
+    monkeypatch.setattr(web_api, "_module_key", lambda: "")
+
+    async def execute_phase(self, inputs, allowed_states):
+        state = DeckJobState(**inputs["deck_state"])
+        if self.name == "deck_research":
+            state.state = JobState.PLANNING_AST
+        elif self.name == "deck_plan_compile":
+            state.state = JobState.GATE_STATIC
+            state.deck_id = "reject-823"
+            state.best_revision = BestRevision(revision=1, pptx_uri="/tmp/reject-823.pptx", harness_score=1.0)
+        else:
+            raise AssertionError(f"phase must not run after rejection: {self.name}")
+        return NodeResult(status=NodeStatus.SUCCESS, data={"deck_state": state.model_dump(mode="json")})
+
+    async def deliver(self, inputs):
+        raise AssertionError("delivery must not run after rejection")
+
+    app = web_api.create_web_app(
+        dist_dir=tmp_path / "no-dist",
+        store_root=tmp_path / "workflows",
+        space_data_dir=tmp_path / "spaces",
+    )
+    headers = {"Authorization": "Bearer test-key-823"}
+    with (
+        patch.object(OfficeHttpAdapter, "get_deck_schema", new_callable=AsyncMock, return_value={"slides": []}),
+        patch.object(DeckPhaseNode, "_execute_phase", new=execute_phase),
+        patch.object(DeckDeliverNode, "execute", new=deliver),
+        TestClient(app) as client,
+    ):
+        response = client.post(
+            "/api/runs",
+            headers=headers,
+            json={
+                "workflow_id": "office_research_deck",
+                "params": {"task_prompt": "Research deck for rejection", "gates_human": True},
+                "source": "fusion-site-office",
+            },
+        )
+        assert response.status_code == 202, response.text
+        run_id = response.json()["run_id"]
+        comment = "Research lacks primary evidence"
+        detail = {}
+        deadline = time.monotonic() + 20
+        rejected = False
+        while time.monotonic() < deadline:
+            detail = client.get(f"/api/runs/{run_id}", headers=headers).json()
+            pending = client.get("/api/permissions/pending", headers=headers).json()["approvals"]
+            pending = [item for item in pending if item.get("execution_id") == run_id]
+            if pending:
+                assert len(pending) == 1, pending
+                assert pending[0]["node_id"] == "gate_research"
+                confirm = client.post(
+                    f"/api/permissions/pending/{pending[0]['action_id']}/confirm",
+                    headers=headers,
+                    json={"approved": False, "once": True, "comment": comment},
+                )
+                assert confirm.status_code == 200, confirm.text
+                rejected = True
+            elif rejected and detail.get("status") not in ("queued", "running", "paused"):
+                break
+            time.sleep(0.02)
+        assert rejected
+        assert detail["status"] == "failed", detail
+        assert comment in str(detail.get("error") or ""), detail
+        assert detail["terminal_class"] == "task_failed"
+        assert detail["delivered"] is False
+        steps = {step["node_id"]: step for step in detail["steps"]}
+        assert steps["gate_research"]["status"] == "denied"
+        assert comment in str(steps["gate_research"].get("error") or "")
+        assert "deliver" not in steps
+
+
+@pytest.mark.asyncio
+async def test_template_failed_safe_delivers_fallback_artifact_and_fails_run(monkeypatch, tmp_path):
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
+    from fusion_cowork.engine.node import NodeResult, NodeStatus
+    from fusion_cowork.engine.workflow import WorkflowEngine
+    from fusion_cowork.nodes import import_all_nodes
+    from fusion_cowork.nodes.deck._base import DeckPhaseNode
+    from fusion_cowork.server.web_api import _collect_artifacts
+    from fusion_cowork.templates import TemplateManager
+
+    import_all_nodes()
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    monkeypatch.setenv("FUSION_COWORK_RUN_WORKSPACE", "1")
+
+    async def execute_phase(self, inputs, allowed_states):
+        state = DeckJobState(**inputs["deck_state"])
+        if self.name == "deck_research":
+            state.state = JobState.PLANNING_AST
+        elif self.name == "deck_plan_compile":
+            state.state = JobState.FAILED_SAFE
+            state.degradation_flags.append("L4_EDITOR_INVALID_AST")
+        else:
+            raise AssertionError(f"unexpected phase after FAILED_SAFE: {self.name}")
+        return NodeResult(status=NodeStatus.SUCCESS, data={"deck_state": state.model_dump(mode="json")})
+
+    workflow = TemplateManager().template_to_workflow(
+        "office_research_deck",
+        param_values={
+            "task_prompt": "force safe failure",
+            "task_title": "Safe failure",
+            "gates_human": False,
+            "trace_id": "failed.Trace_823",
+        },
+    )
+    with (
+        patch.object(OfficeHttpAdapter, "get_deck_schema", new_callable=AsyncMock, return_value={"slides": []}),
+        patch.object(DeckPhaseNode, "_execute_phase", new=execute_phase),
+    ):
+        execution = await WorkflowEngine().execute(workflow, execution_id="failed-safe-823")
+    steps = {step.node_id: step for step in execution.steps}
+    assert execution.status.value == "failed"
+    assert steps["verify_objective"].output_data["passed"] is False
+    assert steps["deliver"].status.value == "failed"
+    fallback = steps["deliver"].output_data["fallback_markdown"]
+    assert "L4_EDITOR_INVALID_AST" in fallback
+    artifacts = _collect_artifacts(execution.steps)
+    assert any(item["name"].endswith(".md") and item["size"] > 0 for item in artifacts)
+
+
+@pytest.mark.asyncio
+async def test_visual_patch_handles_static_repatch_before_terminal_state(monkeypatch, tmp_path):
+    from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
+    from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
+    from fusion_cowork.nodes.deck.visual_patch_node import DeckVisualPatchNode
+
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    states = iter((JobState.PATCHING_STATIC, JobState.DELIVERED_DEGRADED))
+    seen = []
+
+    async def gate_static(self, state):
+        seen.append(state.state)
+        return next(states)
+
+    async def patch_static(self, state):
+        seen.append(state.state)
+        return JobState.GATE_STATIC
+
+    state = DeckJobState(job_id="visual-static-823", user_prompt="p", state=JobState.GATE_STATIC)
+    node = DeckVisualPatchNode()
+    with (
+        patch.object(DeckOrchestrator, "_on_gate_static", new=gate_static),
+        patch.object(DeckOrchestrator, "_on_patching_static", new=patch_static),
+    ):
+        result = await node.execute({"deck_state": state.model_dump(mode="json"), "run_id": "visual-static-823"})
+    assert result.status.value == "success"
+    assert result.data["deck_state"]["state"] == "DELIVERED_DEGRADED"
+    assert seen == [JobState.GATE_STATIC, JobState.PATCHING_STATIC, JobState.GATE_STATIC]

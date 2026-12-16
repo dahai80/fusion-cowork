@@ -52,9 +52,7 @@ async def _patch(
         "rerender_affected": rerender_affected,
         "preview_dpi": preview_dpi,
     }
-    resp = await client.patch(
-        f"{base_url}/v1/decks/{deck_id}/slides", json=body, headers=_headers(trace_id)
-    )
+    resp = await client.patch(f"{base_url}/v1/decks/{deck_id}/slides", json=body, headers=_headers(trace_id))
     if resp.status_code == 409:
         from fusion_cowork.deck_pipeline.state import RevisionMismatchError
 
@@ -78,9 +76,7 @@ async def _preview(
     trace_id: str = "",
 ) -> dict[str, Any]:
     body = {"revision": revision, "slide_ids": slide_ids, "dpi": dpi}
-    resp = await client.post(
-        f"{base_url}/v1/decks/{deck_id}/preview", json=body, headers=_headers(trace_id)
-    )
+    resp = await client.post(f"{base_url}/v1/decks/{deck_id}/preview", json=body, headers=_headers(trace_id))
     if resp.status_code == 503:
         from fusion_cowork.deck_pipeline.state import RenderPoolUnavailableError
 
@@ -95,9 +91,7 @@ async def _schema(
     theme_id: str,
     trace_id: str = "",
 ) -> dict[str, Any]:
-    resp = await client.get(
-        f"{base_url}/v1/decks/schema", params={"theme_id": theme_id}, headers=_headers(trace_id)
-    )
+    resp = await client.get(f"{base_url}/v1/decks/schema", params={"theme_id": theme_id}, headers=_headers(trace_id))
     resp.raise_for_status()
     return resp.json()
 
@@ -124,9 +118,7 @@ async def _artifact(
     revision: int | None = None,
 ) -> bytes:
     params = {"revision": revision} if revision is not None else None
-    resp = await client.get(
-        f"{base_url}/v1/decks/{deck_id}/artifact", params=params, headers=_headers(trace_id)
-    )
+    resp = await client.get(f"{base_url}/v1/decks/{deck_id}/artifact", params=params, headers=_headers(trace_id))
     resp.raise_for_status()
     return resp.content
 
@@ -164,9 +156,7 @@ class OfficeHttpAdapter(OfficeMCPPort):
         rerender_affected: bool = False,
         preview_dpi: int = 150,
     ) -> dict[str, Any]:
-        logger.info(
-            f"office.patch_slide job={job_id} deck={deck_id} rev={expected_revision} ops={len(operations)}"
-        )
+        logger.info(f"office.patch_slide job={job_id} deck={deck_id} rev={expected_revision} ops={len(operations)}")
         return await _patch(
             self._client,
             self._base_url,

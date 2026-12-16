@@ -418,6 +418,10 @@ class DeckOrchestrator:
     def _render_l4_fallback_markdown(state: DeckJobState) -> str:
         dossier = state.research_dossier or {}
         lines = [f"# {state.user_prompt} (safe fallback dossier)", ""]
+        if state.degradation_flags:
+            lines.extend(["## Degradation flags", ""])
+            lines.extend(f"- {flag}" for flag in state.degradation_flags)
+            lines.append("")
         for section in dossier.get("sections", []):
             lines.extend([f"## {section.get('title', 'Untitled section')}", str(section.get("content", "")), ""])
         for citation in dossier.get("citations", []):

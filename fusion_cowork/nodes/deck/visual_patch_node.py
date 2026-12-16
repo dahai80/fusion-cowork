@@ -19,4 +19,7 @@ class DeckVisualPatchNode(DeckPhaseNode):
     default_label = "Deck visual patch"
 
     async def execute(self, inputs: dict[str, Any]) -> NodeResult:
-        return await self._execute_phase(inputs, (JobState.VISUAL_REVIEW, JobState.PATCHING_VISUAL, JobState.GATE_STATIC))
+        return await self._execute_phase(
+            inputs,
+            (JobState.VISUAL_REVIEW, JobState.PATCHING_VISUAL, JobState.GATE_STATIC, JobState.PATCHING_STATIC),
+        )

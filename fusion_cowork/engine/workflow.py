@@ -2267,7 +2267,13 @@ class WorkflowEngine:
                 )
                 step.completed_at = time.time()
                 step.execution_time = 0
-                step.error = "权限拒绝: 需要手动审批"  # i18n: user-facing
+                # issue #823: fail-fast rejection must preserve the human's reason in both
+                # the step and run terminal error; revision loops consume it separately.
+                reject_comment = self._hitl_comments.pop(exec_id, "")
+                step.error = "Permission denied: manual approval required"
+                if reject_comment:
+                    step.error = f"{step.error}; comment: {reject_comment}"
+                    logger.info(f"[{exec_id}] HITL rejection comment surfaced: node={node.id}")
                 logger.warning(
                     f"[{exec_id}] step end:   node={node.name} verdict=gated duration={step.execution_time:.3f}s "
                     f"executor={executor.name} params={_sanitize_params(node_input)} error={step.error}"
@@ -2303,7 +2309,10 @@ class WorkflowEngine:
                         },
                     )
                 if not node.config.continue_on_error:
-                    return [step], "fail", f"节点 '{node.name}' 权限拒绝"  # i18n: user-facing
+                    error = f"Node '{node.name}' permission denied"
+                    if reject_comment:
+                        error = f"{error}; comment: {reject_comment}"
+                    return [step], "fail", error
                 return [step], "continue", ""
 
         # Hook: PRE_NODE_EXECUTE

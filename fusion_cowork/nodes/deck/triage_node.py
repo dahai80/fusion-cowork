@@ -13,7 +13,9 @@ from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeSt
 
 logger = logging.getLogger(__name__)
 
-_RESEARCH_RE = re.compile(r"深度调研|调研|研究一下|检索.*论文|最新论文|行业.*实践|竞品.*分析|文献|research|survey|investigate", re.I)
+_RESEARCH_RE = re.compile(
+    r"深度调研|调研|研究一下|检索.*论文|最新论文|行业.*实践|竞品.*分析|文献|research|survey|investigate", re.I
+)
 _ARTIFACT_RE = re.compile(r"报告|研报|PPT|ppt|幻灯片|演示|白皮书|deck|report|slides?", re.I)
 
 
@@ -22,7 +24,9 @@ def _route_mode(prompt: str) -> str:
 
 
 def _office_url(params: dict[str, Any]) -> str:
-    return str(params.get("office_api_url") or os.environ.get("FUSION_OFFICE_API_URL") or "http://127.0.0.1:11492").rstrip("/")
+    return str(
+        params.get("office_api_url") or os.environ.get("FUSION_OFFICE_API_URL") or "http://127.0.0.1:11492"
+    ).rstrip("/")
 
 
 @register_node
@@ -64,7 +68,11 @@ class DeckTriageNode(BaseNode):
             state.deck_schema = await office.get_deck_schema(state.job_id)
         except Exception as exc:
             logger.error(f"deck triage schema fetch failed: job={state.job_id} error={exc}")
-            return NodeResult(status=NodeStatus.FAILED, error=f"deck schema fetch failed: {exc}", data={"deck_state": state.model_dump(mode="json")})
+            return NodeResult(
+                status=NodeStatus.FAILED,
+                error=f"deck schema fetch failed: {exc}",
+                data={"deck_state": state.model_dump(mode="json")},
+            )
         finally:
             await office.aclose()
         logger.info(f"deck triage complete: job={state.job_id} route={state.route_mode} trace={state.trace_id or '-'}")

@@ -182,10 +182,13 @@ class VerifyObjectiveNode(BaseNode):
             f"verify_objective start: strategy={strategy} rubric={len(rubric)} items "
             f"deliverable={len(deliverable)} chars objective={objective[:60]!r}"
         )
+        deck_state = {}
+        if strategy == "deck_artifact":
+            deck_state = inputs.get("deck_state") or inputs.get("failed_safe_deck_state") or {}
         if strategy == "llm":
             rubric_results = await self._llm_judge(objective, deliverable, rubric, str(params.get("llm_model") or ""))
         elif strategy == "deck_artifact":
-            rubric_results = _deck_artifact_check(inputs.get("deck_state") or {})
+            rubric_results = _deck_artifact_check(deck_state)
         else:
             rubric_results = _keyword_check(deliverable, rubric)
 
@@ -210,8 +213,8 @@ class VerifyObjectiveNode(BaseNode):
             "min_ratio": min_ratio,
             "summary": summary,
         }
-        if strategy == "deck_artifact" and isinstance(inputs.get("deck_state"), dict):
-            data["deck_state"] = inputs["deck_state"]
+        if strategy == "deck_artifact" and deck_state:
+            data["deck_state"] = deck_state
         if not overall and on_fail != "flag":
             failed_items = [r["item"] for r in rubric_results if not r["passed"]]
             logger.warning(f"{summary}; failed items: {failed_items}")
