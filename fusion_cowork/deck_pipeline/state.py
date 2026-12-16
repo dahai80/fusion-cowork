@@ -43,6 +43,7 @@ class BestRevision(BaseModel):
     harness_score: float = Field(ge=0.0, le=1.0)
     remaining_warnings: int = Field(default=0, ge=0)
     diagnostics_snapshot: list[dict[str, Any]] = Field(default_factory=list)
+    ast: dict[str, Any] | None = None
 
 
 class SlidePatchHistory(BaseModel):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -249,6 +250,7 @@ class DeckOrchestrator:
             self._flag(state, "L3_REVISION_CONFLICT_ABORT")
             return JobState.DELIVERED_DEGRADED if state.best_revision is not None else JobState.FAILED_SAFE
         state.retries.total_patch_calls += 1
+        state.current_ast = self.apply_ast_operations(state.current_ast, ops)
         state.current_revision = int(resp["new_revision"])
         state.current_pptx_uri = resp.get("artifact", {}).get("pptx_uri")
         state.last_diagnostics = list(resp.get("diagnostics", []))
@@ -320,6 +322,32 @@ class DeckOrchestrator:
         return not mutable
 
     @staticmethod
+    def apply_ast_operations(ast: dict[str, Any], operations: list[dict[str, Any]]) -> dict[str, Any]:
+        updated = copy.deepcopy(ast)
+        slides = list(updated.get("slides", []))
+        for operation in operations:
+            kind = operation.get("op")
+            if kind == "replace_slide":
+                if "slide" not in operation:
+                    continue
+                index = next(i for i, slide in enumerate(slides) if slide.get("slide_id") == operation["slide_id"])
+                slides[index] = copy.deepcopy(operation["slide"])
+            elif kind == "delete_slide":
+                slides = [slide for slide in slides if slide.get("slide_id") != operation["slide_id"]]
+            elif kind == "insert_after":
+                index = next(
+                    i for i, slide in enumerate(slides) if slide.get("slide_id") == operation["target_slide_id"]
+                )
+                slides.insert(index + 1, copy.deepcopy(operation["slide"]))
+            elif kind == "reorder_slides":
+                by_id = {slide.get("slide_id"): slide for slide in slides}
+                slides = [by_id[slide_id] for slide_id in operation["slide_ids"]]
+            else:
+                raise ValueError(f"unsupported deck AST patch op: {kind}")
+        updated["slides"] = slides
+        return updated
+
+    @staticmethod
     def _record_slide_hashes(state: DeckJobState, touched_ids: list[str]) -> None:
         hash_index = {str(s["slide_id"]): str(s.get("content_hash") or "") for s in state.slide_manifest}
         for slide_id in touched_ids:
@@ -345,6 +373,7 @@ class DeckOrchestrator:
                 harness_score=round(score, 4),
                 remaining_warnings=warning_count,
                 diagnostics_snapshot=list(state.last_diagnostics),
+                ast=copy.deepcopy(state.current_ast),
             )
 
     @staticmethod

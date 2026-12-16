@@ -121,8 +121,12 @@ async def _artifact(
     base_url: str,
     deck_id: str,
     trace_id: str = "",
+    revision: int | None = None,
 ) -> bytes:
-    resp = await client.get(f"{base_url}/v1/decks/{deck_id}/artifact", headers=_headers(trace_id))
+    params = {"revision": revision} if revision is not None else None
+    resp = await client.get(
+        f"{base_url}/v1/decks/{deck_id}/artifact", params=params, headers=_headers(trace_id)
+    )
     resp.raise_for_status()
     return resp.content
 
@@ -178,6 +182,6 @@ class OfficeHttpAdapter(OfficeMCPPort):
         logger.info(f"office.get_manifest job={job_id} deck={deck_id}")
         return await _manifest(self._client, self._base_url, deck_id, self._trace_id)
 
-    async def download_artifact(self, deck_id: str) -> bytes:
-        logger.info(f"office.download_artifact deck={deck_id}")
-        return await _artifact(self._client, self._base_url, deck_id, self._trace_id)
+    async def download_artifact(self, deck_id: str, revision: int | None = None) -> bytes:
+        logger.info(f"office.download_artifact deck={deck_id} revision={revision or 'latest'}")
+        return await _artifact(self._client, self._base_url, deck_id, self._trace_id, revision)
