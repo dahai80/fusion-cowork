@@ -38,7 +38,7 @@ class _Mlx:
     async def list_models(self):
         return [{"id": "fallback-model"}]
 
-    async def stream_chat(self, model, messages):
+    async def stream_chat(self, model, messages, settlement=None):
         self.models_used.append(model)
         yield "ok"
 
