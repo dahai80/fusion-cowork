@@ -63,6 +63,19 @@ class DeckOrchestrator:
             await self._save(state)
         return self._build_delivery(state)
 
+    async def run_phase(self, state: DeckJobState, phase_states) -> DeckJobState:
+        active = set(phase_states)
+        while state.state in active:
+            if state.used_tokens >= state.budget.max_tokens:
+                self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
+                state.state = self._resolve_budget_cutoff_state(state)
+                await self._save(state)
+                break
+            logger.info(f"deck pipeline phase step: job={state.job_id} state={state.state.value}")
+            state.state = await self._handlers[state.state](state)
+            await self._save(state)
+        return state
+
     async def _save(self, state: DeckJobState) -> None:
         await self._store.save(state.model_copy(deep=True))
 
