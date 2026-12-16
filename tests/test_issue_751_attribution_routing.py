@@ -101,12 +101,13 @@ def _wait_terminal(tc, run_id, timeout=8.0):
     raise AssertionError("run not terminal within timeout")
 
 
-class TestSchemaV7:
+class TestSchemaV8:
     def test_fresh_db_and_pins(self, tmp_path):
         store = RunStateStore(tmp_path / "rs.db")
         cols = {r["name"] for r in store._conn.execute("PRAGMA table_info(run_summaries)").fetchall()}
         assert "attribution" in cols
-        assert SCHEMA_VERSION == 7
+        assert "trace_id" in cols
+        assert SCHEMA_VERSION == 8
         store.close()
 
     def test_v6_db_migrates_idempotent(self, tmp_path):

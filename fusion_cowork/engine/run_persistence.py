@@ -25,7 +25,8 @@ logger = logging.getLogger("fusion_cowork.run_persistence")
 # v7 (issue #751): +attribution column on run_summaries — the deterministic attribution
 #   record (attribution/v1, issue #737) persists with the terminal summary so the failure
 #   signal survives a daemon restart and stays routable (list digest + work-item intake)
-SCHEMA_VERSION = 7
+# v8 (issue #823): +trace_id on active and terminal run rows — site/deck correlation survives restart
+SCHEMA_VERSION = 8
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS run_states (
@@ -41,6 +42,7 @@ CREATE TABLE IF NOT EXISTS run_states (
     space_id TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT '',
     labels TEXT NOT NULL DEFAULT '{}',
+    trace_id TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL DEFAULT 0
 );
@@ -57,6 +59,7 @@ CREATE TABLE IF NOT EXISTS run_summaries (
     started_at REAL NOT NULL DEFAULT 0,
     finished_at REAL NOT NULL DEFAULT 0,
     space_id TEXT NOT NULL DEFAULT '',
+    trace_id TEXT NOT NULL DEFAULT '',
     attribution TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_run_summaries_finished ON run_summaries(finished_at);
@@ -129,6 +132,13 @@ class RunStateStore:
                 self._conn.execute("ALTER TABLE run_summaries ADD COLUMN attribution TEXT NOT NULL DEFAULT '{}'")
             except sqlite3.OperationalError:
                 pass
+        if version < 8:
+            # issue #823: preserve site/deck trace correlation across active-run recovery and terminal lookup
+            for table in ("run_states", "run_summaries"):
+                try:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''")
+                except sqlite3.OperationalError:
+                    pass
         if version < SCHEMA_VERSION:
             self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._conn.commit()
@@ -148,8 +158,8 @@ class RunStateStore:
                 """
                 INSERT OR REPLACE INTO run_states
                     (run_id, workflow_id, workflow_name, status, paused_reason, workflow_def,
-                     steps, directives, memory, space_id, source, labels, budget, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     steps, directives, memory, space_id, source, labels, budget, trace_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -165,6 +175,7 @@ class RunStateStore:
                     str(record.get("source") or ""),
                     json.dumps(record.get("labels") or {}, ensure_ascii=False),
                     json.dumps(record.get("budget") or {}, ensure_ascii=False),
+                    str(record.get("trace_id") or ""),
                     float(record.get("created_at") or time.time()),
                     time.time(),
                 ),
@@ -246,8 +257,8 @@ class RunStateStore:
                 """
                 INSERT OR REPLACE INTO run_summaries
                     (run_id, workflow_id, workflow_name, source, labels, status, error,
-                     steps, created_at, started_at, finished_at, space_id, workflow_def, attribution)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     steps, created_at, started_at, finished_at, space_id, workflow_def, attribution, trace_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -264,6 +275,7 @@ class RunStateStore:
                     str(record.get("space_id") or ""),
                     json.dumps(record.get("workflow_def") or {}, ensure_ascii=False),
                     json.dumps(record.get("attribution_record") or {}, ensure_ascii=False),
+                    str(record.get("trace_id") or ""),
                 ),
             )
             self._conn.commit()

@@ -991,6 +991,7 @@ class RunRegistry:
                         "review": None,
                         "source": str(row.get("source", "")),
                         "labels": row.get("labels") or {},
+                        "trace_id": row.get("trace_id") or "",
                         "space_id": row_space,
                         "summary_row": True,
                     }
@@ -1032,6 +1033,7 @@ class RunRegistry:
             "space_id": "",
             "source": row.get("source", ""),
             "labels": row.get("labels") or {},
+            "trace_id": row.get("trace_id") or "",
             "summary_row": True,
         }
         # issue #751: the attribution record persists with the summary (schema v7) —
@@ -1059,6 +1061,7 @@ class RunRegistry:
         concurrency: int = 0,
         workflow_version: int = 0,
         workflow_digest: str = "",
+        trace_id: str = "",
     ) -> Dict[str, Any]:
         from ..engine import Workflow
 
@@ -1099,6 +1102,8 @@ class RunRegistry:
             # issue #207: source/labels (caller attribution), default empty
             "source": str(source or ""),
             "labels": dict(labels or {}),
+            # issue #823: trace across site, run, deck, and upstream services
+            "trace_id": str(trace_id or ""),
             # issue #223: run's owning workspace (Space) — home page filters/aggregates by directory
             "space_id": str(space_id or ""),
             # issue #249: ancestor run rolling summary (resume chain) — summary rows enter the run record, whole-chain step bodies stay out of context
@@ -1126,7 +1131,7 @@ class RunRegistry:
             f"workflow run started: {run_id} ({record['workflow_name']}) memory={record['memory']} "
             f"source={record['source'] or '-'} labels={len(record['labels'])} status={record['status']}"
         )
-        return {"run_id": run_id, "status": record["status"]}
+        return {"run_id": run_id, "status": record["status"], "trace_id": record["trace_id"]}
 
     async def _execute(
         self,
@@ -3195,6 +3200,12 @@ def create_web_app(
             from ..auth.identity_propagation import extract_identity_token
 
             identity_token = extract_identity_token({k.lower(): v for k, v in request.headers.items()})
+            # issue #823: accept a bounded safe trace id; generate locally for old site callers or invalid headers
+            inbound_trace = request.headers.get("x-trace-id", "")
+            trace_id = inbound_trace if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", inbound_trace) else uuid.uuid4().hex
+            message_input = dict(inputs_obj or {})
+            message_input["trace_id"] = trace_id
+            logger.info(f"run request trace assigned: trace_id={trace_id} source={source or '-'}")
             # issue #668: optional lead binding — spawning a run for a demand lead
             # records run_id on the lead (validated before the run starts, so a
             # bad reference never leaves an orphan run)
@@ -3220,8 +3231,9 @@ def create_web_app(
                 workflow_id=workflow_id,
                 workflow_name=workflow_name,
                 memory=memory,
-                message_input=inputs_obj,
+                message_input=message_input,
                 source=source,
+                trace_id=trace_id,
                 labels=labels,
                 space_id=space_id,
                 hitl_pause=hitl_pause,

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json as _json
+import re
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -272,7 +273,9 @@ async def test_deck_research_node_closes_research_and_gate(tmp_path, monkeypatch
         node = NodeRegistry.create("deck_research")
         assert node is not None
         with (
-            patch.object(StudioHttpAdapter, "run_researcher", new_callable=AsyncMock, return_value=(dossier, 17)) as research,
+            patch.object(
+                StudioHttpAdapter, "run_researcher", new_callable=AsyncMock, return_value=(dossier, 17)
+            ) as research,
             patch.object(
                 HarnessLocalAdapter,
                 "eval_research",
@@ -322,7 +325,9 @@ async def test_deck_plan_compile_node_builds_ast_and_compiles(tmp_path, monkeypa
         assert node is not None
         with (
             patch.object(StudioHttpAdapter, "plan_ast_chunked", new_callable=AsyncMock, return_value=(ast, 23)) as plan,
-            patch.object(OfficeHttpAdapter, "compile_deck", new_callable=AsyncMock, return_value=compiled) as compile_deck,
+            patch.object(
+                OfficeHttpAdapter, "compile_deck", new_callable=AsyncMock, return_value=compiled
+            ) as compile_deck,
         ):
             result = await node.execute({"deck_state": state.model_dump(mode="json"), "run_id": "r-plan"})
         assert result.status.value == "success"
@@ -422,11 +427,24 @@ async def test_deck_static_patch_node_closes_static_retry_loop(tmp_path, monkeyp
                 StudioHttpAdapter,
                 "generate_slide_patches",
                 new_callable=AsyncMock,
-                return_value=([{"op": "replace_slide", "slide_id": "s1", "slide": {"slide_id": "s1", "title": "fixed"}}], 31),
+                return_value=(
+                    [{"op": "replace_slide", "slide_id": "s1", "slide": {"slide_id": "s1", "title": "fixed"}}],
+                    31,
+                ),
             ),
             patch.object(OfficeHttpAdapter, "patch_slide", new_callable=AsyncMock, return_value=patched) as patch_slide,
-            patch.object(OfficeHttpAdapter, "get_manifest", new_callable=AsyncMock, return_value=(2, [{"slide_id": "s1", "content_hash": "h2"}])),
-            patch.object(OfficeHttpAdapter, "render_preview", new_callable=AsyncMock, return_value={"renders": [{"slide_id": "s1"}]}),
+            patch.object(
+                OfficeHttpAdapter,
+                "get_manifest",
+                new_callable=AsyncMock,
+                return_value=(2, [{"slide_id": "s1", "content_hash": "h2"}]),
+            ),
+            patch.object(
+                OfficeHttpAdapter,
+                "render_preview",
+                new_callable=AsyncMock,
+                return_value={"renders": [{"slide_id": "s1"}]},
+            ),
         ):
             result = await node.execute({"deck_state": state.model_dump(mode="json"), "run_id": "r-static"})
         assert result.status.value == "success"
@@ -478,7 +496,9 @@ async def test_deck_visual_patch_node_closes_visual_retry_loop(tmp_path, monkeyp
         node = NodeRegistry.create("deck_visual_patch")
         assert node is not None
         with (
-            patch.object(StudioHttpAdapter, "run_visual_qa", new_callable=AsyncMock, return_value=({"overall_score": 0.95}, 19)),
+            patch.object(
+                StudioHttpAdapter, "run_visual_qa", new_callable=AsyncMock, return_value=({"overall_score": 0.95}, 19)
+            ),
             patch.object(
                 HarnessLocalAdapter,
                 "eval_visual",
@@ -492,11 +512,24 @@ async def test_deck_visual_patch_node_closes_visual_retry_loop(tmp_path, monkeyp
                 StudioHttpAdapter,
                 "generate_slide_patches",
                 new_callable=AsyncMock,
-                return_value=([{"op": "replace_slide", "slide_id": "s1", "slide": {"slide_id": "s1", "title": "visual fixed"}}], 29),
+                return_value=(
+                    [{"op": "replace_slide", "slide_id": "s1", "slide": {"slide_id": "s1", "title": "visual fixed"}}],
+                    29,
+                ),
             ),
             patch.object(OfficeHttpAdapter, "patch_slide", new_callable=AsyncMock, return_value=patched) as patch_slide,
-            patch.object(OfficeHttpAdapter, "get_manifest", new_callable=AsyncMock, return_value=(2, [{"slide_id": "s1", "content_hash": "h2"}])),
-            patch.object(HarnessLocalAdapter, "eval_static", new_callable=AsyncMock, return_value=StaticGateResult(passed=True, static_score=0.9)),
+            patch.object(
+                OfficeHttpAdapter,
+                "get_manifest",
+                new_callable=AsyncMock,
+                return_value=(2, [{"slide_id": "s1", "content_hash": "h2"}]),
+            ),
+            patch.object(
+                HarnessLocalAdapter,
+                "eval_static",
+                new_callable=AsyncMock,
+                return_value=StaticGateResult(passed=True, static_score=0.9),
+            ),
         ):
             result = await node.execute({"deck_state": state.model_dump(mode="json"), "run_id": "r-visual"})
         assert result.status.value == "success"
@@ -594,7 +627,9 @@ async def test_deliver_restores_pruned_best_revision_with_supported_slide_ops(mo
 
     async def download(self, deck_id, revision=None):
         if revision == 2:
-            raise httpx.HTTPStatusError("pruned", request=httpx.Request("GET", "http://office.test"), response=httpx.Response(404))
+            raise httpx.HTTPStatusError(
+                "pruned", request=httpx.Request("GET", "http://office.test"), response=httpx.Response(404)
+            )
         return b"PK\x03\x04restored-pptx"
 
     async def restore(self, job_id, deck_id, expected_revision, operations, **kwargs):
@@ -609,11 +644,15 @@ async def test_deliver_restores_pruned_best_revision_with_supported_slide_ops(mo
             patch.object(OfficeHttpAdapter, "download_artifact", new=download),
             patch.object(OfficeHttpAdapter, "patch_slide", new=restore),
         ):
-            result = await node.execute({"deck_state": state.model_dump(mode="json"), "run_id": "r-restore", "task_title": "Deck"})
+            result = await node.execute(
+                {"deck_state": state.model_dump(mode="json"), "run_id": "r-restore", "task_title": "Deck"}
+            )
         assert result.status.value == "success"
         assert captured["expected_revision"] == 8
         assert captured["operations"][0] == {
-            "op": "replace_slide", "slide_id": "s1", "slide": {"slide_id": "s1", "title": "best"}
+            "op": "replace_slide",
+            "slide_id": "s1",
+            "slide": {"slide_id": "s1", "title": "best"},
         }
         assert captured["operations"][-1] == {"op": "reorder_slides", "slide_ids": ["s1"]}
         assert result.data["revision"] == 9
@@ -638,7 +677,9 @@ async def test_deliver_failed_safe_writes_fallback_and_fails_visibly(monkeypatch
     try:
         node = NodeRegistry.create("deck_deliver")
         assert node is not None
-        result = await node.execute({"deck_state": state.model_dump(mode="json"), "run_id": "r-failed", "task_title": "Deck"})
+        result = await node.execute(
+            {"deck_state": state.model_dump(mode="json"), "run_id": "r-failed", "task_title": "Deck"}
+        )
         assert result.status.value == "failed"
         assert result.data["delivered"] is False
         assert result.data["file_path"].endswith("artifacts/Deck.md")
@@ -646,3 +687,82 @@ async def test_deliver_failed_safe_writes_fallback_and_fails_visibly(monkeypatch
     finally:
         run_workspace_var.reset(token)
         NodeRegistry.restore(snap)
+
+
+@pytest.fixture
+def runs_client(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from fusion_cowork.server import web_api
+
+    monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "test-key-823")
+    monkeypatch.delenv("FUSION_MEMORY_API_KEY", raising=False)
+    monkeypatch.setattr(web_api, "_module_key", lambda: "")
+    monkeypatch.setattr(web_api, "_WEB_DIR", tmp_path / "web")
+    app = web_api.create_web_app(
+        dist_dir=tmp_path / "no-dist",
+        store_root=tmp_path / "workflows",
+        space_data_dir=tmp_path / "spaces",
+    )
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("header", [None, "bad trace!!"])
+def test_runs_create_generates_safe_trace_id(runs_client, header):
+    headers = {"Authorization": "Bearer test-key-823"}
+    if header is not None:
+        headers["x-trace-id"] = header
+    response = runs_client.post("/api/runs", json={"workflow": {"nodes": [], "edges": []}}, headers=headers)
+    assert response.status_code == 202, response.text
+    run_id = response.json()["run_id"]
+    detail = runs_client.get(f"/api/runs/{run_id}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    trace_id = detail.json()["trace_id"]
+    assert re.fullmatch(r"[0-9a-f]{32}", trace_id)
+    assert trace_id != header
+
+
+def test_runs_create_propagates_valid_trace_to_first_node(runs_client):
+    headers = {"Authorization": "Bearer test-key-823", "x-trace-id": "site.Trace_823-1"}
+    workflow = {
+        "name": "trace-probe",
+        "nodes": [{"id": "n1", "name": "python_repl", "config": {"code": "result = inputs.get('trace_id', '')"}}],
+        "edges": [],
+    }
+    response = runs_client.post("/api/runs", json={"workflow": workflow, "memory": False}, headers=headers)
+    assert response.status_code == 202, response.text
+    run_id = response.json()["run_id"]
+    for _ in range(100):
+        detail = runs_client.get(f"/api/runs/{run_id}", headers=headers).json()
+        if detail.get("status") not in ("queued", "running"):
+            break
+    assert detail["trace_id"] == "site.Trace_823-1"
+    steps = detail["steps"]
+    assert steps[0]["input_data"]["trace_id"] == "site.Trace_823-1"
+    assert response.json()["trace_id"] == "site.Trace_823-1"
+
+
+def test_trace_id_survives_terminal_summary_restart(runs_client, tmp_path):
+    from fusion_cowork.engine.run_persistence import RunStateStore
+    from fusion_cowork.server.web_api import RunRegistry
+
+    store = RunStateStore(tmp_path / "restart" / "run_states.db")
+    trace_id = "restart.Trace_823-1"
+    record = {
+        "run_id": "run_trace_restart",
+        "workflow_id": "wf_trace",
+        "workflow_name": "trace workflow",
+        "source": "fusion-site-office",
+        "labels": {},
+        "status": "completed",
+        "error": None,
+        "steps": [],
+        "created_at": 1.0,
+        "started_at": 1.0,
+        "finished_at": 2.0,
+        "space_id": "",
+        "trace_id": trace_id,
+    }
+    store.save_summary(record)
+    restarted = RunRegistry(None, run_store=store)
+    assert restarted.get("run_trace_restart")["trace_id"] == trace_id

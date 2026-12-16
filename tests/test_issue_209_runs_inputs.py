@@ -106,13 +106,15 @@ class TestRunsCreateInputs:
         started = self._capture_start(monkeypatch, client)
         r = client.post("/api/runs", json={"workflow": _wf_def(), "inputs": {"ticket": "T-1"}}, headers=_auth())
         assert r.status_code == 202, r.text
-        assert started[0]["message_input"] == {"ticket": "T-1"}
+        assert {k: v for k, v in started[0]["message_input"].items() if k != "trace_id"} == {"ticket": "T-1"}
+        assert started[0]["message_input"]["trace_id"]
 
     def test_initial_input_alias(self, monkeypatch, client):
         started = self._capture_start(monkeypatch, client)
         r = client.post("/api/runs", json={"workflow": _wf_def(), "initial_input": {"ticket": "T-2"}}, headers=_auth())
         assert r.status_code == 202, r.text
-        assert started[0]["message_input"] == {"ticket": "T-2"}
+        assert {k: v for k, v in started[0]["message_input"].items() if k != "trace_id"} == {"ticket": "T-2"}
+        assert started[0]["message_input"]["trace_id"]
 
     def test_inputs_win_over_alias(self, monkeypatch, client):
         started = self._capture_start(monkeypatch, client)
@@ -122,12 +124,14 @@ class TestRunsCreateInputs:
             headers=_auth(),
         )
         assert r.status_code == 202, r.text
-        assert started[0]["message_input"] == {"a": "1"}
+        assert {k: v for k, v in started[0]["message_input"].items() if k != "trace_id"} == {"a": "1"}
+        assert started[0]["message_input"]["trace_id"]
 
-    def test_omitted_inputs_none(self, monkeypatch, client):
+    def test_omitted_inputs_only_trace_id(self, monkeypatch, client):
         started = self._capture_start(monkeypatch, client)
         client.post("/api/runs", json={"workflow": _wf_def()}, headers=_auth())
-        assert started[0]["message_input"] is None
+        assert set(started[0]["message_input"]) == {"trace_id"}
+        assert started[0]["message_input"]["trace_id"]
 
     @pytest.mark.parametrize("bad", [["x"], "text", 3, True])
     def test_non_object_inputs_400(self, monkeypatch, client, bad):
