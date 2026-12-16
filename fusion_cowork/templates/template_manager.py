@@ -1321,6 +1321,171 @@ BUILTIN_TEMPLATES = [
             ],
         },
     },
+    {
+        "id": "office_research_deck",
+        "name": "Office research deck",
+        "description": "Research, author, review, and deliver a PowerPoint deck through fusion-office",
+        "category": "office",
+        "tags": ["office", "deck", "research", "pptx"],
+        "icon": "deck",
+        "difficulty": "advanced",
+        "estimated_time": "15 minutes",
+        "needs_ai": True,
+        "web_aliases": ["office-research-deck"],
+        "params": {
+            "type": "object",
+            "properties": {
+                "gates_human": {"type": "boolean", "default": False},
+                "task_title": {"type": "string", "default": ""},
+                "task_prompt": {"type": "string", "default": ""},
+                "route_mode": {
+                    "type": "string",
+                    "enum": ["deep_research", "direct_authoring"],
+                    "default": "deep_research",
+                },
+                "trace_id": {"type": "string", "default": ""},
+            },
+        },
+        "workflow": {
+            "name": "Office research deck",
+            "description": "Real fusion-office deck pipeline with optional human approvals",
+            "verification_policy": "strict",
+            "delivery_required": True,
+            "nodes": [
+                {
+                    "id": "triage",
+                    "name": "deck_triage",
+                    "config": {
+                        "params": {
+                            "task_title": "${param.task_title}",
+                            "task_prompt": "${param.task_prompt}",
+                            "route_mode": "${param.route_mode}",
+                            "gates_human": "${param.gates_human}",
+                            "trace_id": "${param.trace_id}",
+                        }
+                    },
+                },
+                {
+                    "id": "research",
+                    "name": "deck_research",
+                    "config": {"skip_if": [{"source": "triage", "path": "route_mode", "equals": "direct_authoring"}]},
+                },
+                {
+                    "id": "gate_research",
+                    "name": "approval_gate",
+                    "config": {
+                        "skip_if": [{"source": "triage", "path": "route_mode", "equals": "direct_authoring"}],
+                        "params": {
+                            "prompt": "Approve research dossier before deck authoring",
+                            "require_review": "${param.gates_human}",
+                        },
+                    },
+                },
+                {"id": "plan_compile", "name": "deck_plan_compile", "config": {}},
+                {
+                    "id": "gate_static",
+                    "name": "approval_gate",
+                    "config": {
+                        "params": {
+                            "prompt": "Approve statically validated deck before patch and visual review",
+                            "require_review": "${param.gates_human}",
+                        }
+                    },
+                },
+                {"id": "static_patch", "name": "deck_static_patch", "config": {}},
+                {"id": "visual_patch", "name": "deck_visual_patch", "config": {}},
+                {
+                    "id": "gate_visual",
+                    "name": "approval_gate",
+                    "config": {
+                        "params": {
+                            "prompt": "Approve final visual review before delivery",
+                            "require_review": "${param.gates_human}",
+                        }
+                    },
+                },
+                {
+                    "id": "verify_objective",
+                    "name": "verify_objective",
+                    "config": {
+                        "params": {
+                            "objective": "Deliver a real PPTX or fail safely",
+                            "strategy": "deck_artifact",
+                            "rubric": ["pptx_exists"],
+                            "on_fail": "fail",
+                        }
+                    },
+                },
+                {
+                    "id": "deliver",
+                    "name": "deck_deliver",
+                    "config": {"params": {"task_title": "${param.task_title}"}},
+                },
+            ],
+            "edges": [
+                {
+                    "source_id": "triage",
+                    "target_id": "research",
+                    "source_output": "deck_state",
+                    "target_input": "deck_state",
+                },
+                {
+                    "source_id": "research",
+                    "target_id": "gate_research",
+                    "source_output": "deck_state",
+                    "target_input": "payload",
+                },
+                {
+                    "source_id": "triage",
+                    "target_id": "plan_compile",
+                    "source_output": "deck_state",
+                    "target_input": "deck_state",
+                },
+                {
+                    "source_id": "gate_research",
+                    "target_id": "plan_compile",
+                    "source_output": "payload",
+                    "target_input": "deck_state",
+                },
+                {
+                    "source_id": "plan_compile",
+                    "target_id": "gate_static",
+                    "source_output": "deck_state",
+                    "target_input": "payload",
+                },
+                {
+                    "source_id": "gate_static",
+                    "target_id": "static_patch",
+                    "source_output": "payload",
+                    "target_input": "deck_state",
+                },
+                {
+                    "source_id": "static_patch",
+                    "target_id": "visual_patch",
+                    "source_output": "deck_state",
+                    "target_input": "deck_state",
+                },
+                {
+                    "source_id": "visual_patch",
+                    "target_id": "gate_visual",
+                    "source_output": "deck_state",
+                    "target_input": "payload",
+                },
+                {
+                    "source_id": "gate_visual",
+                    "target_id": "verify_objective",
+                    "source_output": "payload",
+                    "target_input": "deck_state",
+                },
+                {
+                    "source_id": "verify_objective",
+                    "target_id": "deliver",
+                    "source_output": "deck_state",
+                    "target_input": "deck_state",
+                },
+            ],
+        },
+    },
 ]
 
 

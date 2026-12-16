@@ -766,3 +766,171 @@ def test_trace_id_survives_terminal_summary_restart(runs_client, tmp_path):
     store.save_summary(record)
     restarted = RunRegistry(None, run_store=store)
     assert restarted.get("run_trace_restart")["trace_id"] == trace_id
+
+
+def test_seed_registers_office_research_deck(tmp_path):
+    from fusion_cowork.server.web_api import WorkflowDefStore, _seed_template_workflows
+
+    store = WorkflowDefStore(root=tmp_path)
+    seeded = _seed_template_workflows(store)
+    assert "office_research_deck" in seeded
+    assert "office-research-deck" in seeded
+    rec = store.get("office_research_deck")
+    assert rec is not None
+    assert rec["source"] == "template_seed"
+    assert list(rec["workflow"]["nodes"]) == [
+        "triage",
+        "research",
+        "gate_research",
+        "plan_compile",
+        "gate_static",
+        "static_patch",
+        "visual_patch",
+        "gate_visual",
+        "verify_objective",
+        "deliver",
+    ]
+    assert rec["workflow"]["nodes"]["research"]["config"]["skip_if"] == [
+        {"source": "triage", "path": "route_mode", "equals": "direct_authoring"}
+    ]
+    assert rec["workflow"]["nodes"]["gate_research"]["config"]["skip_if"] == [
+        {"source": "triage", "path": "route_mode", "equals": "direct_authoring"}
+    ]
+
+
+def test_template_substitutes_gates_human_param():
+    from fusion_cowork.templates import TemplateManager
+
+    tm = TemplateManager()
+    wf = tm.template_to_workflow(
+        "office_research_deck",
+        param_values={"gates_human": True, "task_prompt": "p"},
+    )
+    assert wf is not None
+    gate_nodes = [n for n in wf.nodes.values() if n.name == "approval_gate"]
+    assert len(gate_nodes) == 3
+    for n in gate_nodes:
+        assert n.config.params["require_review"] is True
+
+
+@pytest.mark.parametrize(
+    ("deck_state", "expected_status"),
+    [
+        (
+            {
+                "job_id": "j",
+                "user_prompt": "p",
+                "state": "DELIVERED",
+                "deck_id": "d",
+                "best_revision": {"revision": 1, "pptx_uri": "/tmp/d_r1.pptx", "harness_score": 0.9},
+            },
+            "success",
+        ),
+        (
+            {
+                "job_id": "j",
+                "user_prompt": "p",
+                "state": "DELIVERED_DEGRADED",
+                "deck_id": "d",
+                "best_revision": {"revision": 2, "pptx_uri": "/tmp/d_r2.pptx", "harness_score": 0.5},
+            },
+            "success",
+        ),
+        (
+            {"job_id": "j", "user_prompt": "p", "state": "FAILED_SAFE"},
+            "failed",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_verify_deck_artifact_policy(deck_state, expected_status):
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    node = NodeRegistry.create("verify_objective")
+    assert node is not None
+    node.config.params = {
+        "objective": "Deliver a real PPTX or fail safely",
+        "strategy": "deck_artifact",
+        "rubric": ["pptx_exists"],
+    }
+    result = await node.execute({"deck_state": deck_state})
+    assert result.status.value == expected_status
+    if expected_status == "failed":
+        assert result.data["passed"] is False
+
+
+@pytest.mark.parametrize(
+    ("route_mode", "research_skipped", "expected_dossier"),
+    [
+        ("direct_authoring", True, None),
+        ("deep_research", False, {"sections": [{"title": "latest", "content": "research result"}]}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_template_routes_deck_state_through_requested_path(
+    monkeypatch, tmp_path, route_mode, research_skipped, expected_dossier
+):
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.deck_pipeline.state import BestRevision, DeckJobState, JobState
+    from fusion_cowork.engine.node import NodeResult, NodeStatus
+    from fusion_cowork.engine.workflow import WorkflowEngine
+    from fusion_cowork.nodes import import_all_nodes
+    from fusion_cowork.nodes.deck._base import DeckPhaseNode
+    from fusion_cowork.nodes.deck.deliver_node import DeckDeliverNode
+    from fusion_cowork.templates import TemplateManager
+
+    import_all_nodes()
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    captured = {}
+
+    async def execute_phase(self, inputs, allowed_states):
+        state = DeckJobState(**inputs["deck_state"])
+        captured[self.name] = state.model_dump(mode="json")
+        if self.name == "deck_research":
+            state.research_dossier = expected_dossier
+            state.state = JobState.PLANNING_AST
+        elif self.name == "deck_plan_compile":
+            state.state = JobState.GATE_STATIC
+            state.deck_id = "d-route"
+            state.current_revision = 1
+            state.current_pptx_uri = "/tmp/d-route.pptx"
+            state.best_revision = BestRevision(revision=1, pptx_uri="/tmp/d-route.pptx", harness_score=1.0)
+        elif self.name == "deck_static_patch":
+            state.state = JobState.RENDERING_PREVIEW
+        elif self.name == "deck_visual_patch":
+            state.state = JobState.DELIVERED
+        return NodeResult(status=NodeStatus.SUCCESS, data={"deck_state": state.model_dump(mode="json")})
+
+    async def deliver(self, inputs):
+        captured["deliver"] = inputs["deck_state"]
+        return NodeResult(status=NodeStatus.SUCCESS, data={"delivered": True, "deck_state": inputs["deck_state"]})
+
+    workflow = TemplateManager().template_to_workflow(
+        "office_research_deck",
+        param_values={
+            "route_mode": route_mode,
+            "task_prompt": "route test",
+            "task_title": "Route test",
+            "gates_human": False,
+            "trace_id": "route.Trace_823",
+        },
+    )
+    assert workflow is not None
+    with (
+        patch.object(OfficeHttpAdapter, "get_deck_schema", new_callable=AsyncMock, return_value={"slides": []}),
+        patch.object(DeckPhaseNode, "_execute_phase", new=execute_phase),
+        patch.object(DeckDeliverNode, "execute", new=deliver),
+    ):
+        execution = await WorkflowEngine().execute(workflow, execution_id="route-823")
+
+    steps = {step.node_id: step for step in execution.steps}
+    assert execution.status.value == "success"
+    assert (steps["research"].status.value == "skipped") is research_skipped
+    assert (steps["gate_research"].status.value == "skipped") is research_skipped
+    assert captured["deck_plan_compile"]["research_dossier"] == expected_dossier
+    if research_skipped:
+        assert captured["deck_plan_compile"]["job_id"] == steps["triage"].output_data["deck_state"]["job_id"]
+        assert captured["deck_plan_compile"]["trace_id"] == "route.Trace_823"
+    assert captured["deliver"]["deck_id"] == "d-route"
