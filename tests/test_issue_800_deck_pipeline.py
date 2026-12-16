@@ -300,3 +300,31 @@ async def test_global_token_budget_stops_without_valid_artifact():
     assert result.status == JobState.FAILED_SAFE
     assert "L3_GLOBAL_BUDGET_EXHAUSTED" in result.degradation_flags
     assert store.saved[-1].state == JobState.FAILED_SAFE
+
+
+def test_deck_pipeline_models_come_from_fusion_contracts():
+    # Pin the issue #800 migration: deck_pipeline Pydantic models must be the
+    # canonical fusion-contracts classes, not local re-definitions.
+    import fusion_contracts as fc
+
+    from fusion_cowork.deck_pipeline import ports as dp_ports
+    from fusion_cowork.deck_pipeline import state as dp_state
+
+    assert dp_state.BestRevision is fc.BestRevision
+    assert dp_state.BudgetConfig is fc.BudgetConfig
+    assert dp_state.DeckJobState is fc.DeckJobState
+    assert dp_state.DeliveryResult is fc.DeliveryResult
+    assert dp_state.JobState is fc.JobState
+    assert dp_state.RetryCounters is fc.RetryCounters
+    assert dp_state.SlidePatchHistory is fc.SlidePatchHistory
+    assert dp_ports.ResearchGateResult is fc.ResearchGateResult
+    assert dp_ports.StaticGateResult is fc.StaticGateResult
+    assert dp_ports.VisualGateResult is fc.VisualGateResult
+
+    # Local-only symbols stay defined in this repo.
+    assert issubclass(dp_state.RevisionMismatchError, Exception)
+    assert issubclass(dp_state.RenderPoolUnavailableError, Exception)
+    assert (
+        frozenset({fc.JobState.DELIVERED, fc.JobState.DELIVERED_DEGRADED, fc.JobState.FAILED_SAFE})
+        == dp_state.TERMINAL_STATES
+    )
