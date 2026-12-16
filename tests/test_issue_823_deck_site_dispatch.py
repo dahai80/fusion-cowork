@@ -206,3 +206,28 @@ async def test_studio_adapter_run_visual_qa_returns_report_and_tokens():
         result, tokens = await adapter.run_visual_qa("j5", renders=[{"slide_id": "s1"}])
     assert result == report
     assert tokens == 200
+
+
+@pytest.mark.asyncio
+async def test_run_state_store_round_trips_deck_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    from fusion_cowork.deck_pipeline.adapters.run_state_store import CoworkRunStateStore
+    from fusion_cowork.deck_pipeline.state import DeckJobState
+
+    store = CoworkRunStateStore(run_id="r1")
+    s = DeckJobState(job_id="j1", user_prompt="p", trace_id="t-1", gates_human=True)
+    await store.save(s)
+    loaded = await store.load("j1")
+    assert loaded is not None
+    assert loaded.trace_id == "t-1"
+    assert loaded.gates_human is True
+
+
+@pytest.mark.asyncio
+async def test_run_state_store_load_returns_none_for_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    from fusion_cowork.deck_pipeline.adapters.run_state_store import CoworkRunStateStore
+
+    store = CoworkRunStateStore(run_id="r2")
+    loaded = await store.load("nonexistent")
+    assert loaded is None
