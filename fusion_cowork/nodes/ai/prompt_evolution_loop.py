@@ -54,6 +54,13 @@ _PROPOSER_SYSTEM = (
 )
 
 
+def _parse_json_exact(text: str) -> Any:
+    def reject_nonfinite(value):
+        raise ValueError(f"non-finite JSON number: {value}")
+
+    return json.loads(text, parse_constant=reject_nonfinite)
+
+
 @register_node
 class AIPromptEvolutionLoopNode(BaseNode):
     """Multi-round prompt-evolution loop — proposer, deterministic gate and
@@ -136,46 +143,77 @@ class AIPromptEvolutionLoopNode(BaseNode):
                 },
                 "proposer": {
                     "type": "string",
-                    "enum": ["llm", "local"],
-                    "description": "提议者：llm（本地模型生成 JSON 候选）/ local（确定性改写，无需模型）",  # i18n: user-facing
+                    "enum": ["llm", "local", "local_memory"],
+                    "description": "提议者：llm（模型生成）/ local（固定改写）/ local_memory（根因记忆切换策略）",  # i18n: user-facing
                     "default": "llm",
+                },
+                "temperature": {
+                    "type": "number",
+                    "description": "提议与执行的采样温度（0=贪心）",  # i18n: user-facing
+                    "default": 0.2,
+                    "minimum": 0.0,
+                    "maximum": 2.0,
+                },
+                "seed": {
+                    "type": "integer",
+                    "description": "传给本地推理与配对检验的随机种子",  # i18n: user-facing
+                },
+                "scorer_retries": {
+                    "type": "integer",
+                    "description": "评分基础设施故障重试次数；持续失败的 fixture 排除并报告",  # i18n: user-facing
+                    "default": 0,
+                    "minimum": 0,
+                },
+                "scorer": {
+                    "type": "string",
+                    "enum": ["marker_rule", "json_exact"],
+                    "description": "评分器：marker_rule / json_exact（严格 JSON 语义相等）",  # i18n: user-facing
+                    "default": "marker_rule",
                 },
             },
             "required": ["model"],
         }
 
-    async def _proposer_chat(self, model: str, system: str, user: str, temperature: float) -> str:
+    async def _proposer_chat(
+        self, model: str, system: str, user: str, temperature: float, seed: int | None = None
+    ) -> str:
         from ...ai.mlx_client import FusionMLXClient
 
         client = FusionMLXClient()
         try:
+            kwargs = {"temperature": temperature, "max_tokens": 512}
+            if seed is not None:
+                kwargs["seed"] = seed
             resp = await client.chat(
                 model,
                 [
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
-                temperature=temperature,
-                max_tokens=512,
+                **kwargs,
             )
             return str(resp.content).strip()
         finally:
             await client.close()
 
-    async def _compact_once(self, model: str, prompt: str, fixture: Dict[str, Any], temperature: float) -> str:
+    async def _compact_once(
+        self, model: str, prompt: str, fixture: Dict[str, Any], temperature: float, seed: int | None = None
+    ) -> str:
         from ...ai.mlx_client import FusionMLXClient
 
         transcript = "\n".join("{}: {}".format(m.get("role"), m.get("content")) for m in fixture["messages"])
         client = FusionMLXClient()
         try:
+            kwargs = {"temperature": temperature, "max_tokens": 1024}
+            if seed is not None:
+                kwargs["seed"] = seed
             resp = await client.chat(
                 model,
                 [
                     {"role": "system", "content": prompt},
                     {"role": "user", "content": transcript},
                 ],
-                temperature=temperature,
-                max_tokens=1024,
+                **kwargs,
             )
             return str(resp.content).strip()
         finally:
@@ -185,14 +223,22 @@ class AIPromptEvolutionLoopNode(BaseNode):
         # seed consumption order: initial_candidates feed rounds first,
         # generated proposals fill the tail
         seeds: List[Dict[str, Any]] = list(spec.get("initial_candidates") or [])
-        state = {"idx": 0}
+        state = {"idx": 0, "saw_rollback": False}
 
         def propose(incumbent: str, failures: List[str], lessons: str) -> Dict[str, Any]:
+            if spec["proposer"] == "local_memory" and "rollback|" in lessons:
+                state["saw_rollback"] = True
             if state["idx"] < len(seeds):
                 state["idx"] += 1
                 return seeds[state["idx"] - 1]
             state["idx"] += 1
-            if spec["proposer"] == "local":
+            if spec["proposer"] in ("local", "local_memory"):
+                if state["saw_rollback"]:
+                    return {
+                        "prompt": incumbent,
+                        "rationale": "local memory policy: stop repeating mutation after grouped rollback",
+                        "predicted_outcomes": ["avoid repeated refused mutation"],
+                    }
                 cand = incumbent if _VERBATIM_CLAUSE in incumbent else incumbent + " " + _VERBATIM_CLAUSE
                 return {
                     "prompt": cand,
@@ -205,7 +251,15 @@ class AIPromptEvolutionLoopNode(BaseNode):
                 f"Incumbent prompt:\n{incumbent}\n\nObserved failures:\n{failure_block}\n\n"
                 f"Root-cause digest of past verdicts:\n{lessons_block}"
             )
-            raw = asyncio.run(self._proposer_chat(spec["model"], _PROPOSER_SYSTEM, user_msg, spec["temperature"]))
+            raw = asyncio.run(
+                self._proposer_chat(
+                    spec["model"],
+                    _PROPOSER_SYSTEM,
+                    user_msg,
+                    spec["temperature"],
+                    spec["seed"],
+                )
+            )
             candidate = self._parse_proposal(raw)
             if candidate is None:
                 logger.warning(
@@ -234,11 +288,30 @@ class AIPromptEvolutionLoopNode(BaseNode):
         import fusion_harness.prompt_evolution as harness_pe
 
         def compact_sync(prompt: str, fixture: Dict[str, Any]) -> str:
-            return asyncio.run(self._compact_once(spec["model"], prompt, fixture, spec["temperature"]))
+            return asyncio.run(self._compact_once(spec["model"], prompt, fixture, spec["temperature"], spec["seed"]))
 
         def score_fn(prompt: str, fixture: Dict[str, Any]) -> float:
             summary = compact_sync(prompt, fixture)
+            if spec["scorer"] == "json_exact":
+                try:
+                    actual = _parse_json_exact(summary)
+                except (json.JSONDecodeError, ValueError):
+                    actual = None
+                return 1.0 if actual == fixture["expected_json"] else 0.0
             return _score_prompt(prompt, fixture, summary, containment=spec["containment"])
+
+        def failure_fn(prompt: str, fixtures: List[Dict[str, Any]]) -> List[str]:
+            failures = []
+            for fixture in fixtures:
+                try:
+                    actual = _parse_json_exact(compact_sync(prompt, fixture))
+                except (json.JSONDecodeError, ValueError):
+                    failures.append(f"{fixture.get('name', '?')}: output is not valid JSON")
+                    continue
+                if actual != fixture["expected_json"]:
+                    failures.append(f"{fixture.get('name', '?')}: JSON differs from expected object")
+            logger.info("prompt-evolution loop: JSON failure digest generated for %d fixtures", len(fixtures))
+            return failures
 
         def compact_fn(prompt: str, fixture: Dict[str, Any]) -> List[Dict[str, Any]]:
             # assistant-only message: default_failures scores the OUTPUT
@@ -262,7 +335,10 @@ class AIPromptEvolutionLoopNode(BaseNode):
             rounds=spec["rounds"],
             trials=spec["trials"],
             alpha=spec["alpha"],
-            compact_fn=compact_fn,
+            compact_fn=None if spec["scorer"] == "json_exact" else compact_fn,
+            failure_fn=failure_fn if spec["scorer"] == "json_exact" else None,
+            seed=spec["seed"] if spec["seed"] is not None else 0,
+            scorer_retries=spec["scorer_retries"],
             anchor=spec["anchor"],
             anchor_tol=spec["anchor_tol"],
             cost_ratio=spec["cost_ratio"] if spec["cost_ratio"] else None,
@@ -313,6 +389,10 @@ class AIPromptEvolutionLoopNode(BaseNode):
         anchor_tol = float(params.get("anchor_tol", 0.05))
         cost_ratio = float(params.get("cost_ratio", 0.0))
         proposer = params.get("proposer", "llm")
+        temperature = float(params.get("temperature", 0.2))
+        seed = int(params["seed"]) if "seed" in params else None
+        scorer_retries = int(params.get("scorer_retries", 0))
+        scorer = params.get("scorer", "marker_rule")
 
         if not incumbent:
             return NodeResult(status=NodeStatus.FAILED, error="incumbent_prompt is required")
@@ -327,8 +407,23 @@ class AIPromptEvolutionLoopNode(BaseNode):
             return NodeResult(status=NodeStatus.FAILED, error="containment must be one of: verbatim, fuzzy")
         if anchor not in ("none", "record", "start"):
             return NodeResult(status=NodeStatus.FAILED, error="anchor must be one of: none, record, start")
-        if proposer not in ("llm", "local"):
-            return NodeResult(status=NodeStatus.FAILED, error="proposer must be one of: llm, local")
+        if proposer not in ("llm", "local", "local_memory"):
+            return NodeResult(status=NodeStatus.FAILED, error="proposer must be one of: llm, local, local_memory")
+        if not 0.0 <= temperature <= 2.0:
+            return NodeResult(status=NodeStatus.FAILED, error="temperature must be between 0.0 and 2.0")
+        if scorer_retries < 0:
+            return NodeResult(status=NodeStatus.FAILED, error="scorer_retries must be >= 0")
+        if scorer not in ("marker_rule", "json_exact"):
+            return NodeResult(status=NodeStatus.FAILED, error="scorer must be one of: marker_rule, json_exact")
+        if scorer == "json_exact" and any("expected_json" not in fixture for fixture in fixtures):
+            return NodeResult(
+                status=NodeStatus.FAILED, error="json_exact scorer requires expected_json in every fixture"
+            )
+        if scorer == "json_exact" and any(fixture["expected_json"] is None for fixture in fixtures):
+            return NodeResult(
+                status=NodeStatus.FAILED,
+                error="json_exact scorer requires a non-null JSON value in expected_json",
+            )
         if cost_ratio < 0:
             return NodeResult(status=NodeStatus.FAILED, error="cost_ratio must be >= 0")
         if len(fixtures) < 6:
@@ -358,13 +453,16 @@ class AIPromptEvolutionLoopNode(BaseNode):
             "cost_ratio": cost_ratio,
             "proposer": proposer,
             "model": model,
-            "temperature": 0.2,
+            "temperature": temperature,
+            "seed": seed,
+            "scorer_retries": scorer_retries,
+            "scorer": scorer,
         }
 
         try:
             outcome = await asyncio.to_thread(self._run_evolution, spec)
         except ValueError as exc:
-            # harness kernel rejects invalid parameter combinations loudly
+            logger.exception("prompt-evolution loop execution failed: %s", exc)
             return NodeResult(status=NodeStatus.FAILED, error=f"prompt-evolution loop rejected parameters: {exc}")
 
         data = {
