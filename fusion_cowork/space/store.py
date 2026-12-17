@@ -427,6 +427,18 @@ class SpaceStore:
             await apply_rls(conn)
         logger.info("SpaceStore initialization complete (postgres): pool min=2 max=10")
 
+    def __del__(self) -> None:
+        # issue #839: last-resort sync cleanup — see demand/store.py.
+        try:
+            db = getattr(self, "_db", None)
+            if db is not None:
+                from .._db_cleanup import safe_close_sync
+
+                safe_close_sync(db)
+                self._db = None
+        except Exception:
+            pass
+
     async def close(self) -> None:
         if self._db:
             await self._db.close()
