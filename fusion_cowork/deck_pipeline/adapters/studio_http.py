@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Any
 
 from fusion_cowork.ai.mlx_client import FusionMLXClient
@@ -18,7 +19,13 @@ from fusion_cowork.observability.trace import trace_context
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "default"
+
+def _default_model() -> str:
+    # issue #823: gateway keys may not allow the "default" alias (403 model not
+    # allowed for this key) — prefer the deployed FUSION_MLX_MODEL, fall back
+    # to "default" for dev environments without gateway scoping.
+    return os.environ.get("FUSION_MLX_MODEL", "default").strip() or "default"
+
 
 _RESEARCHER_SYSTEM = (
     "You are a research agent. Given a topic, produce a JSON dossier with keys: "
@@ -73,11 +80,11 @@ class StudioHttpAdapter(AgentStudioPort):
         self,
         base_url: str = "",
         trace_id: str = "",
-        model: str = _DEFAULT_MODEL,
+        model: str = "",
         mlx_client: FusionMLXClient | None = None,
     ):
         self._trace_id = trace_id
-        self._model = model
+        self._model = model or _default_model()
         self._mlx = mlx_client or FusionMLXClient(base_url=base_url or None or _default_mlx_url())
         logger.info(f"StudioHttpAdapter init trace={trace_id[:12] or '-'} model={model}")
 
