@@ -23,7 +23,7 @@ import asyncio
 import logging
 import os
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 
@@ -204,6 +204,13 @@ class TeamCallNode(BaseNode):
         brief = str(params.get("brief", "") or "")
         blocked_by = self._str_list(params.get("blocked_by")) or self._str_list(inputs.get("blocked_by"))
         artifact_refs = self._str_list(params.get("artifact_refs")) or self._str_list(inputs.get("artifact_refs"))
+        # issue #827: dispatch trace context rides teams.add_task verbatim — non-dict values are ignored with a warning, never crash
+        trace_context = params.get("trace_context")
+        if trace_context is not None and not isinstance(trace_context, dict):
+            logger.warning(
+                "TeamCallNode trace_context must be an object, got %s — dropping", type(trace_context).__name__
+            )
+            trace_context = None
         timeout = float(params.get("timeout") or 1800.0)
         poll_interval = _clamp_poll_interval(float(params.get("poll_interval", _POLL_INTERVAL) or _POLL_INTERVAL))
 
@@ -255,7 +262,14 @@ class TeamCallNode(BaseNode):
 
                 if mode == "add_task":
                     created = await self._add_task(
-                        client, team, task_title, task_desc, member, blocked_by, artifact_refs
+                        client,
+                        team,
+                        task_title,
+                        task_desc,
+                        member,
+                        blocked_by,
+                        artifact_refs,
+                        trace_context=trace_context,
                     )
                     new_id = str(created.get("task_id", "") or "")
                     logger.info("TeamCallNode add_task team=%r task_id=%s", team, new_id)
@@ -275,7 +289,14 @@ class TeamCallNode(BaseNode):
                     target_id = task_id
                 else:
                     created = await self._add_task(
-                        client, team, task_title, task_desc, member, blocked_by, artifact_refs
+                        client,
+                        team,
+                        task_title,
+                        task_desc,
+                        member,
+                        blocked_by,
+                        artifact_refs,
+                        trace_context=trace_context,
                     )
                     target_id = str(created.get("task_id", "") or "")
                     if not target_id:
@@ -343,6 +364,7 @@ class TeamCallNode(BaseNode):
         member: str,
         blocked_by: List[str],
         artifact_refs: List[str],
+        trace_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {"team": team, "title": title}
         if desc:
@@ -354,6 +376,9 @@ class TeamCallNode(BaseNode):
             payload["blocked_by"] = blocked_by
         if artifact_refs:
             payload["artifact_refs"] = artifact_refs
+        # issue #827: dispatch trace context passthrough (work_item_id / dispatch_id / brain_mode)
+        if trace_context:
+            payload["trace_context"] = trace_context
         result = await _rpc_call(client, "teams.add_task", payload)
         return result if isinstance(result, dict) else {}
 
