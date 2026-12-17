@@ -15,6 +15,7 @@ from typing import Any
 from fusion_cowork.ai.mlx_client import FusionMLXClient
 from fusion_cowork.ai.nl_parser import extract_json_object
 from fusion_cowork.deck_pipeline.ports import AgentStudioPort
+from fusion_cowork.deck_pipeline.sanitize import REFUSAL_RULE
 from fusion_cowork.observability.trace import trace_context
 
 logger = logging.getLogger(__name__)
@@ -31,13 +32,13 @@ _RESEARCHER_SYSTEM = (
     "You are a research agent. Given a topic, produce a JSON dossier with keys: "
     "facets_required (int), facets_satisfied (int), citations (list of URL strings), "
     "inline_refs (list of strings), quant_metrics (int), gap_queries (list of strings). "
-    "Respond ONLY with valid JSON, no markdown fences."
+    "Respond ONLY with valid JSON, no markdown fences. " + REFUSAL_RULE
 )
 
 _EDITOR_SYSTEM = (
     "You are a presentation editor agent. Given a user prompt, deck schema, and research "
     "dossier, produce a JSON DeckAST with key 'slides' (list of slide objects). "
-    "Each slide has slide_id, layout, and content. Respond ONLY with valid JSON."
+    "Each slide has slide_id, layout, and content. Respond ONLY with valid JSON. " + REFUSAL_RULE
 )
 
 _PATCH_SYSTEM = (
