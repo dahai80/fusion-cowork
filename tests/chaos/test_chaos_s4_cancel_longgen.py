@@ -2,6 +2,11 @@
 
 Source defect: gw#577 — caller cancel during a long generation must not
 open the repo's route breaker.
+
+Issue #811 update: caller cancellation now propagates to the upstream
+agent-studio run (best-effort POST /v1/runs/{id}/cancel) so no orphan
+generation keeps consuming GPU. The breaker invariant from #386 still
+holds: the cancel attempt must be best-effort and never open the breaker.
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ def _studio_mock(hits: dict):
             return httpx.Response(200, json={"run_id": "run-x", "status": "pending"})
         if request.method == "GET" and request.url.path == "/v1/runs/run-x":
             return httpx.Response(200, json={"run_id": "run-x", "status": "running"})
+        if request.method == "POST" and request.url.path == "/v1/runs/run-x/cancel":
+            return httpx.Response(200, json={"run_id": "run-x", "status": "canceled"})
         return httpx.Response(404, json={"error": "unexpected"})
 
     return handler
@@ -49,7 +56,8 @@ def _make_node() -> StudioRunNode:
 
 
 @pytest.mark.asyncio
-async def test_cancel_does_not_cancel_upstream_or_open_breaker():
+async def test_cancel_propagates_upstream_and_keeps_breaker_closed(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_COWORK_STUDIO_CANCEL_INTENTS_PATH", str(tmp_path / "intents.jsonl"))
     hits = {"requests": []}
     transport = httpx.MockTransport(_studio_mock(hits))
     node = _make_node()
@@ -64,14 +72,13 @@ async def test_cancel_does_not_cancel_upstream_or_open_breaker():
         assert not task.done(), "poll loop should still be waiting on the long generation"
 
         task.cancel()
-        try:
+        with pytest.raises(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass
 
-        assert not any(m == "DELETE" or "cancel" in p for m, p in hits["requests"]), (
-            "caller cancel must not cancel the upstream run"
-        )
+        # issue #811: caller cancel propagates upstream exactly once, best-effort
+        cancel_hits = [(m, p) for m, p in hits["requests"] if m == "POST" and p.endswith("/cancel")]
+        assert cancel_hits == [("POST", "/v1/runs/run-x/cancel")]
+        assert not (tmp_path / "intents.jsonl").exists(), "successful cancel must not persist an intent"
         assert breaker.is_open() is False
 
     assert ("GET", "/v1/runs/run-x") in hits["requests"]
