@@ -2429,7 +2429,6 @@ class DeskRPCServer:
 
         from ..engine import Workflow
         from ..templates import TemplateManager
-        from .web_api import _events_url
 
         workflow_id = str(params.get("workflow_id", ""))
         tpl_params = params.get("params")
@@ -2441,11 +2440,16 @@ class DeskRPCServer:
         if trace_context is not None and not isinstance(trace_context, dict):
             return {"error": "trace_context must be a JSON object", "code": "bad_request"}
         trace_context = dict(trace_context or {})
+        if len(json.dumps(trace_context, ensure_ascii=False)) > 8192:
+            return {"error": "trace_context exceeds the 8KB cap", "code": "bad_request"}
+        if tpl_params.get("trace_context") is not None and not isinstance(tpl_params["trace_context"], dict):
+            return {"error": "params.trace_context must be a JSON object", "code": "bad_request"}
         tpl = TemplateManager().get_template(workflow_id)
         if tpl is None or not tpl.get("workflow"):
             return {"error": f"workflow_id not registered: {workflow_id}", "code": "unknown_workflow"}
         param_values = dict(tpl_params)
-        param_values.setdefault("trace_context", trace_context)
+        if trace_context:
+            param_values["trace_context"] = trace_context
         try:
             wf = TemplateManager().template_to_workflow(workflow_id, param_values=param_values)
             errors = wf.validate()
@@ -2473,7 +2477,10 @@ class DeskRPCServer:
             trace_id=trace_id,
             trace_context=trace_context,
         )
-        started["events_url"] = _events_url(started.get("run_id", ""))
+        # issue #827 review: the desk process owns its own RunRegistry — the web plane's SSE endpoint
+        # would never emit frames for a desk-local run, so we do NOT return a dead events_url here.
+        # Desk consumers poll cowork.run.status (self-consistent surface, spec R1).
+        started["status_method"] = "cowork.run.status"
         logger.info(f"cowork.dispatch: workflow_id={workflow_id} run_id={started.get('run_id')} trace_id={trace_id}")
         return started
 
@@ -2505,7 +2512,12 @@ class DeskRPCServer:
         )
         deck_dir = base / "deck_states"
         try:
-            candidates = sorted(deck_dir.glob(f"{run_id}_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+            # issue #827 review: prefix filter instead of f-string glob — run_id with glob metachars must not match other runs' state files
+            candidates = sorted(
+                (p for p in deck_dir.glob("*.json") if p.name.startswith(run_id + "_")),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
         except OSError:
             return ""
         if not candidates:

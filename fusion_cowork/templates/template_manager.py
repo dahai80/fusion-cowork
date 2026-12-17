@@ -1335,7 +1335,7 @@ BUILTIN_TEMPLATES = [
         "params": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "default": ""},
+                "query": {"type": "string"},
                 "max_results": {"type": "integer", "default": 5},
             },
         },
@@ -1384,9 +1384,9 @@ BUILTIN_TEMPLATES = [
         "params": {
             "type": "object",
             "properties": {
-                "team": {"type": "string", "default": ""},
-                "member": {"type": "string", "default": ""},
-                "task_title": {"type": "string", "default": ""},
+                "team": {"type": "string"},
+                "member": {"type": "string"},
+                "task_title": {"type": "string"},
                 "task_desc": {"type": "string", "default": ""},
                 "brief": {"type": "string", "default": ""},
                 "mode": {"type": "string", "enum": ["run", "add_task", "run_member"], "default": "run"},

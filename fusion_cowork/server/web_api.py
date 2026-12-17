@@ -2813,6 +2813,7 @@ def create_web_app(
         if key_info.get("key_id") == "identity-service":
             _svc_ok = (
                 request.url.path.startswith("/api/runs")
+                or request.url.path == "/api/dispatch"
                 or request.url.path.startswith("/api/delivery/invites")
                 or request.url.path.startswith("/api/permissions")
                 or request.url.path.startswith("/api/demand/leads")
@@ -2829,6 +2830,7 @@ def create_web_app(
             return await call_next(request)
         _svc_ok = (
             request.url.path.startswith("/api/runs")
+            or request.url.path == "/api/dispatch"
             or request.url.path.startswith("/api/delivery/invites")
             or _delivery_read_ok()
         )
@@ -3099,6 +3101,18 @@ def create_web_app(
                 detail={"code": "bad_request", "message": "trace_context 须为 JSON 对象"},  # i18n: user-facing
             )
         trace_context = dict(trace_context or {})
+        # issue #827 review: bounded trace_context — a multi-MB object would land in the run record, run detail, and cowork.run.status
+        if len(json.dumps(trace_context, ensure_ascii=False)) > 8192:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "trace_context 超过 8KB 上限"},  # i18n: user-facing
+            )
+        # issue #827 review: params-level trace_context must be a dict too, and the body-level value is authoritative for both record and substitution
+        if params.get("trace_context") is not None and not isinstance(params["trace_context"], dict):
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "params.trace_context 须为 JSON 对象"},  # i18n: user-facing
+            )
         tpl = _tpl_manager().get_template(workflow_id)
         if tpl is None or not tpl.get("workflow"):
             raise HTTPException(
@@ -3109,9 +3123,17 @@ def create_web_app(
                 },
             )
         param_values = dict(params)
-        param_values.setdefault("trace_context", trace_context)
-        wf = _tpl_manager().template_to_workflow(workflow_id, param_values=param_values)
-        _errors = wf.validate()
+        if trace_context:
+            param_values["trace_context"] = trace_context
+        try:
+            wf = _tpl_manager().template_to_workflow(workflow_id, param_values=param_values)
+            _errors = wf.validate()
+        except ValueError as exc:
+            # malformed custom template bodies (bad edge shapes, cycles) raise ValueError — 400 invalid_workflow, never a raw 500
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_workflow", "message": str(exc)},  # i18n: user-facing
+            ) from exc
         if _errors:
             raise HTTPException(status_code=400, detail={"code": "invalid_workflow", "message": "; ".join(_errors)})
         assembled = wf.to_dict()

@@ -1,5 +1,5 @@
 ---
-doc_id: fusion-cowork/guide
+doc_id: fusion-cowork/cowork-dispatch-827-plan
 product: fusion-cowork
 class: platform
 entry: developer

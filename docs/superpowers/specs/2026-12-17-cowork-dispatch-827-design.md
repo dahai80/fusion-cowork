@@ -1,5 +1,5 @@
 ---
-doc_id: fusion-cowork/guide
+doc_id: fusion-cowork/cowork-dispatch-827-design
 product: fusion-cowork
 class: platform
 entry: developer
@@ -62,6 +62,14 @@ upstream. Issue #823 shipped the first registered workflow
 - R5: dispatch params flow through the existing template param machinery
   (`${param.*}` substitution, `params_missing` 400 when placeholders remain),
   same as `POST /api/runs`.
+
+## Review rulings (post-implementation)
+
+- Desk `cowork.dispatch` returns `status_method: "cowork.run.status"` instead of `events_url`: the desk process owns its own RunRegistry, so the web plane SSE endpoint would never emit frames for a desk-local run — a dead URL is a silent lie. Desk consumers poll. HTTP `/api/dispatch` (web plane, the site/console path) keeps a live `events_url` for the same-run SSE stream.
+- `trace_context` is capped at 8KB serialized (400 beyond); the body-level value is authoritative for both the run record and `${param.trace_context}` substitution; `params.trace_context` must also be a dict.
+- First-batch templates declare required params without empty-string defaults (`query`, `team`, `member`, `task_title`) so a dispatch missing them fails 400 `params_missing` at dispatch time instead of failing mid-run.
+- Desk `cowork.run.status` sees only desk-dispatched runs (registry is process-local, R1); `deck_state` is read from `FUSION_COWORK_WEB_DIR/deck_states` with a prefix-filtered scan (glob-metachar run_id cannot read another run's state files).
+- Desk dispatch accepts a caller `trace_id` RPC param; the HTTP route takes `x-trace-id` headers — different transports, documented asymmetry.
 
 ## Acceptance criteria (from the issue)
 

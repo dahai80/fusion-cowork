@@ -312,7 +312,7 @@ async def test_desk_dispatch_starts_background_run():
             }
         )
     assert out["run_id"].startswith("run_")
-    assert out["events_url"].endswith(f"/api/runs/{out['run_id']}/events")
+    assert out["status_method"] == "cowork.run.status"
     record = await rpc._handle_cowork_run_status({"run_id": out["run_id"]})
     assert record["run_id"] == out["run_id"]
     assert record["trace_context"] == {"work_item_id": "wi-1"}
@@ -363,3 +363,131 @@ async def test_desk_run_status_unknown_run():
     rpc = DeskRPCServer()
     out = await rpc._handle_cowork_run_status({"run_id": "run_missing0001"})
     assert out["code"] == "run_not_found"
+
+
+def test_dispatch_malformed_custom_template_returns_400_invalid_workflow(dispatch_client, tmp_path):
+    templates_dir = tmp_path / "templates"
+    (templates_dir / "bad_edges_tpl.json").write_text(
+        json.dumps(
+            {
+                "id": "bad_edges_tpl",
+                "name": "Bad edges",
+                "description": "custom template with malformed edge",
+                "category": "test",
+                "params": {"type": "object", "properties": {}},
+                "workflow": {
+                    "name": "Bad edges",
+                    "nodes": [{"id": "n1", "name": "file_output", "config": {}}],
+                    "edges": [{"source_id": "n1"}],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    response = dispatch_client.post(
+        "/api/dispatch", headers=DISPATCH_HEADERS, json={"workflow_id": "bad_edges_tpl", "params": {}}
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "invalid_workflow"
+
+
+def test_dispatch_service_key_in_scope(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from fusion_cowork.server import web_api
+
+    monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "static-key-827")
+    monkeypatch.setenv("FUSION_COWORK_SERVICE_KEY", "svc-key-827")
+    monkeypatch.delenv("FUSION_MEMORY_API_KEY", raising=False)
+    monkeypatch.setattr(web_api, "_module_key", lambda: "")
+    monkeypatch.setattr(web_api, "_WEB_DIR", tmp_path / "web")
+    app = web_api.create_web_app(
+        dist_dir=tmp_path / "no-dist", store_root=tmp_path / "workflows", space_data_dir=tmp_path / "spaces"
+    )
+    client = TestClient(app)
+    response = client.post(
+        "/api/dispatch",
+        headers={"Authorization": "Bearer svc-key-827"},
+        json={"workflow_id": "multi_step_research", "params": {"query": "q", "max_results": 5}},
+    )
+    assert response.status_code == 202, response.text
+
+
+def test_dispatch_without_required_params_rejected(dispatch_client):
+    response = dispatch_client.post(
+        "/api/dispatch", headers=DISPATCH_HEADERS, json={"workflow_id": "multi_step_research", "params": {}}
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "params_missing"
+
+
+def test_dispatch_oversized_trace_context_rejected(dispatch_client):
+    response = dispatch_client.post(
+        "/api/dispatch",
+        headers=DISPATCH_HEADERS,
+        json={
+            "workflow_id": "multi_step_research",
+            "params": {"query": "q", "max_results": 5},
+            "trace_context": {"blob": "x" * 10000},
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "bad_request"
+
+
+def test_dispatch_params_trace_context_non_dict_rejected(dispatch_client):
+    response = dispatch_client.post(
+        "/api/dispatch",
+        headers=DISPATCH_HEADERS,
+        json={"workflow_id": "agent_team_dispatch", "params": {"trace_context": "wi-1"}},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "bad_request"
+
+
+def test_dispatch_body_trace_context_authoritative(dispatch_client):
+    response = dispatch_client.post(
+        "/api/dispatch",
+        headers=DISPATCH_HEADERS,
+        json={
+            "workflow_id": "agent_team_dispatch",
+            "params": {
+                "team": "t",
+                "member": "m",
+                "task_title": "T",
+                "trace_context": {"stale": True},
+            },
+            "trace_context": {"work_item_id": "wi-9"},
+        },
+    )
+    assert response.status_code == 202, response.text
+    run_id = response.json()["run_id"]
+    detail = dispatch_client.get(f"/api/runs/{run_id}", headers=DISPATCH_HEADERS).json()
+    assert detail["trace_context"] == {"work_item_id": "wi-9"}
+
+
+@pytest.mark.asyncio
+async def test_desk_run_status_glob_safe():
+    from fusion_cowork.server.desk_rpc import DeskRPCServer
+
+    rpc = DeskRPCServer()
+    out = await rpc._handle_cowork_run_status({"run_id": "*"})
+    assert out.get("code") == "run_not_found"
+    assert "deck_state" not in out
+
+
+@pytest.mark.asyncio
+async def test_desk_dispatch_has_no_dead_events_url():
+    from unittest.mock import AsyncMock, patch
+
+    from fusion_cowork.server.desk_rpc import DeskRPCServer
+    from fusion_cowork.server.web_api import RunRegistry
+
+    rpc = DeskRPCServer()
+    rpc._dispatch_registry = None
+    with patch.object(RunRegistry, "_execute", new_callable=AsyncMock):
+        out = await rpc._handle_cowork_dispatch(
+            {"workflow_id": "multi_step_research", "params": {"query": "q", "max_results": 5}}
+        )
+    assert "events_url" not in out
+    assert out["status_method"] == "cowork.run.status"
