@@ -63,6 +63,20 @@ def _safe_json(resp: httpx.Response) -> Any:
         return resp.text
 
 
+def _no_choices_error(data: dict) -> RuntimeError:
+    # issue #844: some gateway auth failures come back as HTTP 200 with an error
+    # body and no choices — surface the outbound-key hint instead of hiding the
+    # auth cause behind the generic "no choices" message.
+    detail = data.get("error", data)
+    hint = ""
+    if "api key" in json.dumps(detail, default=str).lower():
+        hint = (
+            " (hint: FUSION_CLIENT_KEY must be a fusion-gateway auth.api_keys[] "
+            "client key, not the cowork web plane key FUSION_COWORK_WEB_API_KEY)"
+        )
+    return RuntimeError(f"模型响应无 choices: {detail}{hint}")  # i18n: user-facing
+
+
 def _client_api_key() -> str:
     # issue #204: single-point config resolution via fusion_core.config.client_key (canonical
     # name FUSION_CLIENT_KEY, legacy alias chain + prod missing RuntimeError all converge inside
@@ -218,7 +232,7 @@ class FusionMLXClient:
                 choices = data.get("choices") or []
                 if not choices:
                     logger.error(f"chat() response has no choices (model={model}, keys={list(data.keys())})")
-                    raise RuntimeError(f"模型响应无 choices: {data.get('error', data)}")  # i18n: user-facing
+                    raise _no_choices_error(data)
                 choice = choices[0]
                 message = choice.get("message", {})
                 if self._breaker is not None:
@@ -303,7 +317,7 @@ class FusionMLXClient:
         choices = data.get("choices") or []
         if not choices:
             logger.error(f"chat() response has no choices (model={model}, keys={list(data.keys())})")
-            raise RuntimeError(f"模型响应无 choices: {data.get('error', data)}")  # i18n: user-facing
+            raise _no_choices_error(data)
         choice = choices[0]
         message = choice.get("message", {})
         if self._breaker is not None:
