@@ -15,8 +15,12 @@ import pytest
 
 def test_harness_dependency_includes_deck_gates():
     project = tomllib.loads(Path(__file__).parents[1].joinpath("pyproject.toml").read_text())
-
-    assert "fusion-harness>=0.55.0" in project["project"]["optional-dependencies"]["plugins"]
+    plugins = project["project"]["optional-dependencies"]["plugins"]
+    harness_pins = [p for p in plugins if p.startswith("fusion-harness>=")]
+    assert harness_pins, "fusion-harness pin missing from plugins"
+    version = harness_pins[0].split(">=")[1]
+    parts = tuple(int(x) for x in version.split("."))
+    assert parts >= (0, 55, 0), f"fusion-harness {version} < 0.55.0 required for deck gates"
 
 
 def test_deck_job_state_carries_trace_id_and_gates_human():
