@@ -39,11 +39,13 @@ class FactoryLineRunner:
         order_store: Any = None,
         station_executor: Optional[StationExecutor] = None,
         lease_backend: Any = None,
+        op_journal: Any = None,
     ):
         self.config = config
         self.store = order_store
         self.executor = station_executor or _default_station_executor
         self.lease = lease_backend or make_lease_backend(config.lease)
+        self.journal = op_journal
         self._lease_revoked = False
         self._station_paused = False
 
@@ -229,7 +231,38 @@ class FactoryLineRunner:
                 return {**ctx, "line_state": LINE_PAUSED_BY_LEASE, "paused_station": station, "reason": "lease_revoked"}
             handler = self._STATIONS[station]
             try:
-                result = await handler(self, ctx)  # type: ignore[arg-type]
+                if self.journal is not None and order_no:
+                    # issue #808: journal-first execution — STEP_INTENT before the station
+                    # effect, STEP_COMPLETED after; a completed operation key replays its
+                    # recorded result (zero duplicate effects), a same-key/different-payload
+                    # request fails visibly instead of silently double-executing
+                    from .op_journal import DuplicateOperationKey
+
+                    logical_step_id = str((ctx.get("_logical_steps") or {}).get(station) or station)
+                    request_payload = {k: v for k, v in ctx.items() if not str(k).startswith("_")}
+                    try:
+                        entry = await self.journal.record_intent(order_no, station, logical_step_id, request_payload)
+                    except DuplicateOperationKey as e:
+                        logger.error(f"factory station {station} duplicate operation key: {e}")
+                        if self.store is not None:
+                            await self.store.settle_line(order_no, LINE_FAILED)
+                        return {
+                            **ctx,
+                            "line_state": LINE_FAILED,
+                            "failed_station": station,
+                            "detail": {"error": f"duplicate_operation_key: {e}"},
+                        }
+                    if entry.get("replay"):
+                        logger.info(f"factory station {station} replayed from journal (idempotent hit)")
+                        ctx.update(entry.get("ctx_delta") or {})
+                        result = entry.get("result")
+                    else:
+                        pre_keys = set(ctx.keys())
+                        result = await handler(self, ctx)  # type: ignore[arg-type]
+                        ctx_delta = {k: ctx[k] for k in ctx.keys() - pre_keys}
+                        await self.journal.record_completed(entry["operation_key"], result, ctx_delta)
+                else:
+                    result = await handler(self, ctx)  # type: ignore[arg-type]
             except LeaseError as e:
                 logger.error(f"factory station {station} lease error: {e}")
                 if self.store is not None and order_no:
