@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
 
 FIRST_BATCH = {"office_research_deck", "multi_step_research", "agent_team_dispatch"}
@@ -187,3 +188,94 @@ def test_dispatch_missing_template_params_rejected(dispatch_client):
     )
     assert response.status_code == 400
     assert response.json()["detail"]["code"] == "params_missing"
+
+
+class _FakeTeamBoard827:
+    def __init__(self):
+        self.tasks: dict = {}
+        self.next_id = 1
+        self.add_task_calls: list = []
+
+    def rpc(self, method: str, params: dict):
+        if method == "teams.status":
+            return {"state": "active", "tasks": {tid: dict(t) for tid, t in self.tasks.items()}}, None
+        if method == "teams.add_task":
+            self.add_task_calls.append(dict(params))
+            tid = f"task-{self.next_id}"
+            self.next_id += 1
+            self.tasks[tid] = {"status": "todo", "summary": "", "artifact_refs": []}
+            return {"task_id": tid, "status": "todo"}, None
+        if method == "teams.run_member":
+            tid = str(params.get("task_id", ""))
+            self.tasks[tid]["status"] = "in_progress"
+            return {"ok": True}, None
+        return None, {"code": -32601, "message": f"method not found: {method}"}
+
+
+def _board_handler827(board):
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        result, error = board.rpc(str(body.get("method")), body.get("params") or {})
+        payload: dict = {"jsonrpc": "2.0", "id": body.get("id")}
+        if error is not None:
+            payload["error"] = error
+        else:
+            payload["result"] = result
+        return httpx.Response(200, json=payload)
+
+    return handler
+
+
+def _patch_transport827(monkeypatch, handler):
+    transport = httpx.MockTransport(handler)
+    orig_init = httpx.AsyncClient.__init__
+
+    def patched_init(self, *args, **kwargs):
+        kwargs.pop("transport", None)
+        orig_init(self, *args, transport=transport, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
+
+
+@pytest.mark.asyncio
+async def test_team_call_add_task_carries_trace_context(monkeypatch):
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+
+    board = _FakeTeamBoard827()
+    _patch_transport827(monkeypatch, _board_handler827(board))
+    from fusion_cowork.engine.node import NodeRegistry
+
+    node = NodeRegistry.create("team_call", node_id="nt")
+    node.config.params = {
+        "team": "alpha",
+        "member": "ba",
+        "mode": "add_task",
+        "task_title": "T",
+        "trace_context": {"work_item_id": "wi-1", "dispatch_id": "d-1", "brain_mode": "fast"},
+    }
+    res = await node.execute({})
+    assert res.status.value == "success"
+    assert board.add_task_calls[0]["trace_context"] == {
+        "work_item_id": "wi-1",
+        "dispatch_id": "d-1",
+        "brain_mode": "fast",
+    }
+
+
+@pytest.mark.asyncio
+async def test_team_call_add_task_without_trace_context_leaves_payload_unchanged(monkeypatch):
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+
+    board = _FakeTeamBoard827()
+    _patch_transport827(monkeypatch, _board_handler827(board))
+    from fusion_cowork.engine.node import NodeRegistry
+
+    node = NodeRegistry.create("team_call", node_id="nt")
+    node.config.params = {"team": "alpha", "member": "ba", "mode": "add_task", "task_title": "T"}
+    res = await node.execute({})
+    assert res.status.value == "success"
+    assert "trace_context" not in board.add_task_calls[0]
