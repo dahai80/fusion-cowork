@@ -12,6 +12,8 @@ import asyncio
 import logging
 from typing import Any, Dict
 
+from ..runtime_controls import TokenBudgetExceededError, TokenBudgetGuard
+
 logger = logging.getLogger(__name__)
 
 
@@ -105,8 +107,13 @@ class MLXExecutor:
     # A-3: default model name, fallback when list_models is unreachable (consistent with agent_loop._resolve_model)
     _FALLBACK_MODEL = "qwen3.5-9b"
 
-    def __init__(self, mode: str = "chat"):
+    def __init__(self, mode: str = "chat", budget_ctx: Any = None, lease_client: Any = None, store: Any = None):
         self._mode = mode
+        # issue #835: optional TokenBudgetGuard wiring — when budget_ctx is set,
+        # every inference attempt is hard-cutoff enforced and usage-settled.
+        self._budget_ctx = budget_ctx
+        self._lease_client = lease_client
+        self._store = store
 
     async def _resolve_model(self, client: Any) -> str:
         model = None
@@ -143,13 +150,23 @@ class MLXExecutor:
         # A-3: with-context ensures the httpx client closes (A-10: per-instance leak root cause)
         try:
             from ..ai import FusionMLXClient, get_budget_tracker
+            from ..ai.usage_settlement import UsageSettlement
+
+            if self._budget_ctx is not None:
+                TokenBudgetGuard.check_before_call(self._budget_ctx)
 
             budget = get_budget_tracker()
             async with FusionMLXClient() as client:
                 model = input_data.get("model") or await self._resolve_model(client)
                 # A-3: chat(model, messages) — the old chat(prompt) lacked model + passed a string -> 400
                 messages = [{"role": "user", "content": self._build_prompt(task_type, prompt, input_data)}]
-                result = await client.chat(model, messages)
+                settlement = UsageSettlement() if self._budget_ctx is not None else None
+                result = await client.chat(model, messages, settlement=settlement)
+
+                if settlement is not None:
+                    # issue #835: exactly-once settlement into the hard-cutoff guard
+                    outcome = settlement.settle(self._budget_ctx)
+                    logger.info(f"MLXExecutor usage outcome: {outcome.to_dict()}")
 
                 usage = getattr(result, "usage", None) or {}
                 if usage:
@@ -166,6 +183,13 @@ class MLXExecutor:
                     "status": "completed",
                     "data": {"content": result.content, "usage": usage, "model": model, "task_type": task_type},
                 }
+        except TokenBudgetExceededError as e:
+            # issue #835: hard-cutoff path — release lease, FAILED, persist, alert.
+            logger.error(f"MLXExecutor budget breach: {e}")
+            if self._budget_ctx is not None and self._store is not None:
+                alert = TokenBudgetGuard.abort_on_breach(self._budget_ctx, self._lease_client, self._store)
+                return {"status": "failed", "error": str(e), "budget_alert": vars(alert)}
+            return {"status": "failed", "error": str(e)}
         except Exception as e:
             logger.error(f"MLXExecutor error: {e}")
             return {"error": str(e)}

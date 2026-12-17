@@ -12,9 +12,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, AsyncIterator, List, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, List, Optional
 
 from ..ai.mlx_client import FusionMLXClient
+from ..ai.usage_settlement import UsageSettlement
 from ..engine.compactor import CompactionConfig, Compactor
 from ..engine.events import EventEmitter, WorkflowEvent
 from ..engine.funnels import LLMFunnel
@@ -41,12 +42,16 @@ class SpaceChatService:
         event_emitter: Optional[EventEmitter] = None,
         kb_service: Optional[SpaceKBService] = None,
         plane: Optional[SpaceKernelPlane] = None,
+        budget_ctx: Optional[Any] = None,
     ):
         self._store = store
         self._mlx = mlx_client
         self._perm = permission
         self._events = event_emitter or EventEmitter()
         self._kb_svc = kb_service
+        # issue #835: optional TokenBudgetGuard ctx — when set, streaming
+        # attempts settle exact usage into the hard-cutoff guard exactly once.
+        self._budget_ctx = budget_ctx
         # issue #496: message plane on the kernel TeamMessage runtime —
         # in-process TeamRuntime (roster = space members + agents). Own
         # message storage retired; legacy rows stay readable (dual-read).
@@ -162,19 +167,24 @@ class SpaceChatService:
         messages = prepared
 
         full_response = []
+        settlement = UsageSettlement()
         try:
             async for chunk in self._mlx.stream_chat(
                 model=model,
                 messages=messages,
+                settlement=settlement,
             ):
                 full_response.append(chunk)
                 await self._emit(space_id, "stream", {"chunk": chunk})
                 yield chunk
+            outcome = settlement.settle(self._budget_ctx) if self._budget_ctx is not None else settlement.outcome()
+            logger.info(f"stream_message usage outcome: {outcome.to_dict()}")
         except Exception as e:
             # v2 plan-3 (P1-4): a mid-stream model failure previously dropped the
             # partial response silently — no persistence, no error event, the
             # SSE feed just died and the agent's "answer" was untraceable.
             logger.error(f"stream_message model stream interrupted: {e}", exc_info=True)
+            settlement.mark_incomplete(f"stream interrupted: {e}")
             await self._emit(space_id, "error", {"agent_id": agent_id, "error": str(e), "partial": len(full_response)})
             partial = "".join(full_response)
             if partial:
@@ -237,9 +247,12 @@ class SpaceChatService:
             messages = prepared
 
             full_response = []
-            async for chunk in self._mlx.stream_chat(model=model, messages=messages):
+            settlement = UsageSettlement()
+            async for chunk in self._mlx.stream_chat(model=model, messages=messages, settlement=settlement):
                 full_response.append(chunk)
                 await self._emit(space_id, "stream", {"chunk": chunk})
+            outcome = settlement.settle(self._budget_ctx) if self._budget_ctx is not None else settlement.outcome()
+            logger.info(f"agent_respond usage outcome: {outcome.to_dict()}")
 
             complete = "".join(full_response)
             assistant_msg = await self._plane.send(
