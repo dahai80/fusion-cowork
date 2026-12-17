@@ -53,7 +53,8 @@ plugins = [
     # bare installs fail at import with an actionable install hint
     # (engine/_harness_guard.py) instead of at pip-resolution time.
     # #823: deck gates require fusion_harness.gates introduced in v0.55.0.
-    "fusion-harness>=0.55.0",
+    # Prompt-evolution loop uses grouped lessons, seeded selection, and scorer retries.
+    "fusion-harness>=0.60.1",
 ]
 cloud = [
     "pyjwt>=2.8",
