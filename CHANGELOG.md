@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.184
-updated: 2026-12-16
+version: 0.5.185
+updated: 2026-12-17
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,15 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.185 (office_research_deck site dispatch)
+
+- issue #823: new registered workflow `office_research_deck` turns a fusion-site deck dispatch into a real cowork run. The #800 deck FSM is expressed as a ten-node DAG (triage, research, gate_research, plan_compile, gate_static, static_patch, visual_patch, gate_visual, verify_objective, deliver). Direct authoring skips research and gate_research via `skip_if`; the three gates are `ApprovalGateNode`s so research, static, and visual approvals ride the platform HITL surface (pause cards, approval APIs, SSE) instead of a side channel.
+- issue #823: deck job state persists per run through `CoworkRunStateStore` under `FUSION_COWORK_WEB_DIR/deck_states`, keyed by job_id and intentionally separate from the run-level `RunStateStore` — the deck state is owned by the dispatch job, not the run registry. Trace IDs propagate through the office HTTP adapter so a production deck render failure can be correlated end to end.
+- issue #823: the deliver node validates the downloaded office artifact is a real PPTX zip package and HWM-delivers it as a run artifact; malformed deck state, missing task_prompt, non-PPTX bytes, unsupported AST ops, and malformed verify inputs fail the run with explicit errors instead of producing a corrupt deliverable.
+- issue #823: the triage node now coerces a string `gates_human` (`"false"`, `"0"`, `"no"`, `"off"`, `""`) the same way as the ops nodes — the site delivers template params after `${param.*}` substitution, which can turn a boolean into a string.
+
+Behavior changes this release: `office_research_deck` is a registered workflow; a site dispatch returns HTTP 202 with a real run_id and the deck executes through production upstream services (fusion-office, fusion-mlx, fusion-rag) with HITL gates. Existing workflows are unaffected; `gates_human` string coercion only changes behavior for callers that previously passed a string.
 
 ## v0.5.184 (runtime controls, red-first repair, and production quoting)
 
