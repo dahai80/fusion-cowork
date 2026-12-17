@@ -1322,6 +1322,101 @@ BUILTIN_TEMPLATES = [
         },
     },
     {
+        "id": "multi_step_research",
+        "name": "Multi-step research",
+        "description": "Web search, fetch the top result, and save research notes to a file",
+        "category": "research",
+        "tags": ["research", "search", "notes"],
+        "icon": "search",
+        "difficulty": "beginner",
+        "estimated_time": "2 minutes",
+        "needs_ai": False,
+        "web_aliases": ["multi-step-research"],
+        "params": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "default": ""},
+                "max_results": {"type": "integer", "default": 5},
+            },
+        },
+        "workflow": {
+            "name": "Multi-step research",
+            "description": "Search the web, fetch the top result, save notes",
+            "nodes": [
+                {
+                    "id": "search",
+                    "name": "web_search",
+                    "config": {"params": {"query": "${param.query}", "max_results": "${param.max_results}"}},
+                },
+                {
+                    "id": "page",
+                    "name": "fetch_url",
+                    "config": {"params": {"url": "${step.search.results.0.url}"}},
+                },
+                {
+                    "id": "notes",
+                    "name": "file_output",
+                    "config": {"params": {"file_name": "research_notes", "format": "markdown"}},
+                },
+            ],
+            "edges": [
+                {"source_id": "search", "target_id": "page"},
+                {
+                    "source_id": "page",
+                    "target_id": "notes",
+                    "source_output": "content",
+                    "target_input": "data",
+                },
+            ],
+        },
+    },
+    {
+        "id": "agent_team_dispatch",
+        "name": "Agent team dispatch",
+        "description": "Dispatch a task to an agent-studio team member and run it to completion",
+        "category": "collaboration",
+        "tags": ["team", "agent-studio", "dispatch"],
+        "icon": "team",
+        "difficulty": "intermediate",
+        "estimated_time": "5 minutes",
+        "needs_ai": False,
+        "web_aliases": ["agent-team-dispatch"],
+        "params": {
+            "type": "object",
+            "properties": {
+                "team": {"type": "string", "default": ""},
+                "member": {"type": "string", "default": ""},
+                "task_title": {"type": "string", "default": ""},
+                "task_desc": {"type": "string", "default": ""},
+                "brief": {"type": "string", "default": ""},
+                "mode": {"type": "string", "enum": ["run", "add_task", "run_member"], "default": "run"},
+                "trace_context": {"type": "object", "default": {}},
+            },
+        },
+        "workflow": {
+            "name": "Agent team dispatch",
+            "description": "Hand a task to an agent-studio team via team_call",
+            "nodes": [
+                {
+                    "id": "dispatch",
+                    "name": "team_call",
+                    "config": {
+                        "params": {
+                            "team": "${param.team}",
+                            "member": "${param.member}",
+                            "mode": "${param.mode}",
+                            "task_title": "${param.task_title}",
+                            "task_desc": "${param.task_desc}",
+                            "brief": "${param.brief}",
+                            "trace_context": "${param.trace_context}",
+                        }
+                    },
+                },
+            ],
+            "edges": [],
+        },
+    },
+    {
         "id": "office_research_deck",
         "name": "Office research deck",
         "description": "Research, author, review, and deliver a PowerPoint deck through fusion-office",
