@@ -55,6 +55,13 @@ def _service_key() -> str:
     return os.environ.get("FUSION_COWORK_SERVICE_KEY", "")
 
 
+def _events_url(run_id: str) -> str:
+    # issue #827: SSE events URL returned by dispatch surfaces (HTTP + desk RPC) —
+    # base is FUSION_COWORK_WEB_URL with a 11461 default; trailing slash never doubles
+    base = os.environ.get("FUSION_COWORK_WEB_URL", "http://127.0.0.1:11461").strip().rstrip("/")
+    return f"{base}/api/runs/{run_id}/events"
+
+
 def _accepted_keys() -> List[str]:
     # Dual-active window: env static key and gateway-issued key are both valid (24h grace, aligned with gateway K1).
     keys = [k for k in (_api_key(), _module_key(), _service_key()) if k]
@@ -1063,6 +1070,7 @@ class RunRegistry:
         workflow_version: int = 0,
         workflow_digest: str = "",
         trace_id: str = "",
+        trace_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         from ..engine import Workflow
 
@@ -1105,6 +1113,8 @@ class RunRegistry:
             "labels": dict(labels or {}),
             # issue #823: trace across site, run, deck, and upstream services
             "trace_id": str(trace_id or ""),
+            # issue #827: dispatch trace context (work_item_id / dispatch_id / brain_mode) — stored verbatim, echoed by run detail and cowork.run.status
+            "trace_context": dict(trace_context or {}),
             # issue #223: run's owning workspace (Space) — home page filters/aggregates by directory
             "space_id": str(space_id or ""),
             # issue #249: ancestor run rolling summary (resume chain) — summary rows enter the run record, whole-chain step bodies stay out of context
@@ -3067,6 +3077,70 @@ def create_web_app(
 
         woken = get_event_bus().emit(name, payload)
         return {"event": name, "woken": woken}
+
+    @app.post("/api/dispatch", status_code=202)
+    async def dispatch_create(request: Request, body: Dict[str, Any]):
+        # issue #827: generic workflow dispatch by registry workflow_id — console/site
+        # consumers start a run without uploading a workflow body; trace_context rides
+        # the run record verbatim and merges into template params for ${param.trace_context}
+        workflow_id = str(body.get("workflow_id", ""))
+        params = body.get("params")
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "params 须为 JSON 对象"},  # i18n: user-facing
+            )
+        trace_context = body.get("trace_context")
+        if trace_context is not None and not isinstance(trace_context, dict):
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "trace_context 须为 JSON 对象"},  # i18n: user-facing
+            )
+        trace_context = dict(trace_context or {})
+        tpl = _tpl_manager().get_template(workflow_id)
+        if tpl is None or not tpl.get("workflow"):
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "code": "unknown_workflow",
+                    "message": f"workflow_id 未注册: {workflow_id}",  # i18n: user-facing
+                },
+            )
+        param_values = dict(params)
+        param_values.setdefault("trace_context", trace_context)
+        wf = _tpl_manager().template_to_workflow(workflow_id, param_values=param_values)
+        _errors = wf.validate()
+        if _errors:
+            raise HTTPException(status_code=400, detail={"code": "invalid_workflow", "message": "; ".join(_errors)})
+        assembled = wf.to_dict()
+        if "${param." in json.dumps(assembled, ensure_ascii=False):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "params_missing",
+                    "message": "必填模板参数缺失 (${param.*} 未替换)",
+                },  # i18n: user-facing
+            )
+        inbound_trace = request.headers.get("x-trace-id", "")
+        trace_id = inbound_trace if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", inbound_trace) else uuid.uuid4().hex
+        message_input = {"trace_id": trace_id}
+        if trace_context:
+            message_input["trace_context"] = trace_context
+        started = runs.start(
+            assembled,
+            workflow_id=workflow_id,
+            workflow_name=str(tpl.get("name", workflow_id)),
+            message_input=message_input,
+            source="cowork-dispatch",
+            labels={"kind": workflow_id},
+            trace_id=trace_id,
+            trace_context=trace_context,
+        )
+        started["events_url"] = _events_url(started.get("run_id", ""))
+        logger.info(f"dispatch request: workflow_id={workflow_id} run_id={started.get('run_id')} trace_id={trace_id}")
+        return started
 
     @app.post("/api/runs", status_code=202)
     async def runs_create(request: Request, body: Dict[str, Any]):
