@@ -30,6 +30,17 @@ class MCPToolRegistry:
         self._permission_manager = permission_manager
         self._hook_manager = hook_manager
 
+    def _retrieval_private_client(self):
+        # issue #829: private source = fusion-rag KB when reachable; None keeps
+        # the searcher private-empty (public-only deploys never fabricate hits)
+        try:
+            from ..ai.mlx_client import KBClient
+
+            return KBClient()
+        except Exception as exc:
+            logger.warning(f"retrieval private client unavailable: {exc}")
+            return None
+
     def register_tools(self) -> None:
         """Register all Fusion-Cowork tools."""
         self._tools = {
@@ -175,6 +186,32 @@ class MCPToolRegistry:
                     "required": ["template"],
                 },
             },
+            "fusion_retrieval_search": {
+                "name": "fusion_retrieval_search",
+                "description": "Dual-source retrieval (public web/arXiv + local KB) with attachment privacy fence and offline degradation",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Search query"},
+                        "mode": {
+                            "type": "string",
+                            "enum": ["public", "private", "both"],
+                            "description": "Source selection; tenant/internal_only/attachments force private",
+                        },
+                        "tenant_id": {"type": "string", "description": "Tenant scope; presence forces private-only"},
+                        "internal_only": {
+                            "type": "boolean",
+                            "description": "When true, zero outbound public HTTP",
+                        },
+                        "attachments": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Attachment texts; never leaked into public queries",
+                        },
+                    },
+                    "required": ["query"],
+                },
+            },
             "skill_list": {
                 "name": "skill_list",
                 "description": "列出所有可用技能",  # i18n: user-facing
@@ -265,6 +302,22 @@ class MCPToolRegistry:
 
     async def _execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a tool: map to a NodeRegistry node / SkillRegistry skill."""
+        # issue #829: dual-source retrieval with privacy fence — never a raw
+        # passthrough to web_search; attachment text stays out of public queries
+        if tool_name == "fusion_retrieval_search":
+            from ..retrieval.search import Searcher
+
+            if not str(args.get("query", "")).strip():
+                raise ValueError("query is required")
+            searcher = Searcher(private_client=self._retrieval_private_client())
+            return await searcher.search(
+                str(args.get("query", "")),
+                mode=str(args.get("mode", "both")),
+                tenant_id=str(args.get("tenant_id", "") or ""),
+                internal_only=bool(args.get("internal_only", False)),
+                attachments=[str(a) for a in (args.get("attachments") or [])],
+            )
+
         if tool_name == "skill_list":
             from ..skills import SkillRegistry, register_builtin_skills
 
