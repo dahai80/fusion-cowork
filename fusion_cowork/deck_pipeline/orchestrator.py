@@ -53,6 +53,9 @@ class DeckOrchestrator:
     async def run(self, state: DeckJobState) -> DeliveryResult:
         if not state.started_monotonic:
             state.started_monotonic = time.monotonic()
+        from .ast_migration import migrate_state
+
+        migrate_state(state)
         while state.state not in TERMINAL_STATES:
             if self._is_global_budget_exhausted(state, self._elapsed(state)):
                 self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
@@ -69,6 +72,9 @@ class DeckOrchestrator:
     async def run_phase(self, state: DeckJobState, phase_states) -> DeckJobState:
         if not state.started_monotonic:
             state.started_monotonic = time.monotonic()
+        from .ast_migration import migrate_state
+
+        migrate_state(state)
         active = set(phase_states)
         while state.state in active:
             if self._is_global_budget_exhausted(state, self._elapsed(state)):

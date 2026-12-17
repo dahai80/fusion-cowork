@@ -11,7 +11,7 @@ from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
 from fusion_cowork.deck_pipeline.adapters.run_state_store import CoworkRunStateStore
 from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
 from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
-from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
+from fusion_cowork.deck_pipeline.state import TERMINAL_STATES, DeckJobState, JobState
 from fusion_cowork.engine.node import BaseNode, NodeResult, NodeStatus
 
 logger = logging.getLogger(__name__)
@@ -38,6 +38,21 @@ class DeckPhaseNode(BaseNode):
         studio = StudioHttpAdapter(trace_id=state.trace_id)
         harness = HarnessLocalAdapter()
         store = CoworkRunStateStore(run_id=run_id)
+        # issue #831: checkpointed resume — the store is the source of truth
+        # after a crash. If a non-terminal checkpoint exists for this job,
+        # resume from it (never rewind to INIT_TRIAGE, never clobber
+        # accumulated context with the freshly passed state).
+        try:
+            checkpoint = await store.load(state.job_id)
+        except Exception as exc:
+            logger.warning(f"deck checkpoint load failed: job={state.job_id} error={exc}")
+            checkpoint = None
+        if checkpoint is not None and checkpoint.state not in TERMINAL_STATES:
+            logger.info(
+                f"deck resume from checkpoint: job={state.job_id} checkpoint={checkpoint.state.value}"
+                f" passed={state.state.value}"
+            )
+            state = checkpoint
         orchestrator = DeckOrchestrator(office=office, studio=studio, harness=harness, store=store)
         try:
             await orchestrator.run_phase(state, phase_states)
