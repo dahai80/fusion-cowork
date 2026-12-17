@@ -15,10 +15,12 @@ References: fusion-agent-studio/agent_runtime/api_server.py (/v1/runs,
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
-from typing import Any, Dict
+from pathlib import Path
+from typing import Any, Dict, List
 
 import httpx
 
@@ -100,6 +102,96 @@ def _clamp_poll_interval(value: float) -> float:
     if value > _POLL_INTERVAL_MAX:
         return _POLL_INTERVAL_MAX
     return value
+
+
+# issue #811: cowork cancel reconciliation — when cowork budget/lease control fires
+# mid-run, the cancel is propagated to agent-studio's documented cancel endpoint; if
+# the RPC fails, a durable cancel intent is persisted and retried on a later execute.
+_CANCEL_INTENTS_ENV = "FUSION_COWORK_STUDIO_CANCEL_INTENTS_PATH"
+
+
+def _cancel_intents_path() -> Path:
+    env = os.environ.get(_CANCEL_INTENTS_ENV, "").strip()
+    return Path(env).expanduser() if env else Path.home() / ".fusion-cowork" / "studio_cancel_intents.jsonl"
+
+
+def _persist_cancel_intent(run_id: str, reason: str) -> None:
+    path = _cancel_intents_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = {"run_id": run_id, "reason": reason, "ts": time.time()}
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    logger.warning("studio cancel intent persisted: run=%s reason=%s", run_id, reason)
+
+
+def _load_cancel_intents() -> List[str]:
+    path = _cancel_intents_path()
+    if not path.exists():
+        return []
+    ids: List[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            logger.warning("studio cancel intents: skipping malformed line")
+            continue
+        rid = str(row.get("run_id") or "").strip()
+        if rid and rid not in ids:
+            ids.append(rid)
+    return ids
+
+
+def _drop_cancel_intents(done_ids: List[str]) -> None:
+    path = _cancel_intents_path()
+    if not path.exists():
+        return
+    done = set(done_ids)
+    kept: List[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            kept.append(line)
+            continue
+        if str(row.get("run_id") or "") in done:
+            continue
+        kept.append(line)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+    tmp.replace(path)
+
+
+async def _cancel_run(client: httpx.AsyncClient, run_id: str) -> Dict[str, Any]:
+    resp = await client.post(f"/v1/runs/{run_id}/cancel", json={})
+    resp.raise_for_status()
+    return resp.json()
+
+
+async def _reconcile_cancel_intents() -> Dict[str, Any]:
+    # short-circuit before touching the network when there is nothing to reconcile
+    pending = _load_cancel_intents()
+    if not pending:
+        return {"canceled": [], "pending": []}
+    canceled: List[str] = []
+    still_pending: List[str] = []
+    async with httpx.AsyncClient(base_url=_get_base_url(), headers=_build_headers(), timeout=5.0) as client:
+        for rid in pending:
+            try:
+                await _cancel_run(client, rid)
+                canceled.append(rid)
+                logger.info("studio cancel intent reconciled: run=%s", rid)
+            except Exception as e:
+                still_pending.append(rid)
+                logger.warning("studio cancel intent reconcile failed (kept for retry): run=%s err=%s", rid, e)
+    if canceled:
+        _drop_cancel_intents(canceled)
+    return {"canceled": canceled, "pending": still_pending}
 
 
 # issue #373: budget exhaustion marker from agent-studio terminal failures —
@@ -257,6 +349,14 @@ class StudioRunNode(BaseNode):
                 # i18n: user-facing
                 summary="参数不完整",
             )
+        # issue #811: reconcile durable cancel intents from earlier failed cancel RPCs —
+        # best-effort, a reconciliation failure never fails the current run
+        try:
+            reconcile = await _reconcile_cancel_intents()
+            if reconcile["canceled"]:
+                logger.info("studio cancel intents reconciled on execute: %s", reconcile["canceled"])
+        except Exception as e:
+            logger.warning("studio cancel-intent reconciliation failed (ignored): %s", e)
 
         headers = _build_headers()
         logger.info(
@@ -405,31 +505,56 @@ class StudioRunNode(BaseNode):
         poll_interval: float,
     ) -> NodeResult:
         deadline = time.monotonic() + max(timeout, 0.0)
-        while True:
-            run = await _get_run(client, run_id)
-            status = str(run.get("status", ""))
-            if status in _TERMINAL_STATUSES:
-                break
-            if time.monotonic() >= deadline:
-                # issue #351: no cancel on timeout — canceling would discard artifacts a healthy run
-                # has already produced (its generation duration was merely jittery); keep the run
-                # executing upstream, results queryable/reclaimable via run_id
-                logger.warning(
-                    "StudioRunNode run %s terminal-state wait timed out (%.0fs), not canceling (run kept executing upstream)",
-                    run_id,
-                    timeout,
-                )
-                return NodeResult(
-                    status=NodeStatus.FAILED,
-                    # i18n: user-facing
-                    error=(
-                        f"等待 run {run_id} 终态超时 ({timeout:.0f}s), run 已保留在上游继续执行 (未取消), "  # i18n: user-facing
-                        "可凭 run_id 在 agent-studio 查询/回收结果"  # i18n: user-facing
-                    ),
-                    data={"run_id": run_id, "status": status or "unknown", "result": {}, "detached": True},
-                    summary="等待终态超时 (run 保留, 未取消)",  # i18n: user-facing
-                )
-            await asyncio.sleep(poll_interval)
+        try:
+            while True:
+                run = await _get_run(client, run_id)
+                status = str(run.get("status", ""))
+                # issue #811: explicit status mapping — outcome_unknown is never equated with
+                # success; cancel_requested/paused are in-flight upstream states, not terminal
+                if status == "outcome_unknown":
+                    logger.error("studio run %s reported outcome_unknown; failing visibly", run_id)
+                    return NodeResult(
+                        status=NodeStatus.FAILED,
+                        error=f"run {run_id} outcome_unknown (upstream could not determine the result)",
+                        data={"run_id": run_id, "status": "outcome_unknown", "result": {}, "outcome_unknown": True},
+                        summary="run 结果未知 (outcome_unknown)",  # i18n: user-facing
+                    )
+                if status in _TERMINAL_STATUSES:
+                    break
+                if time.monotonic() >= deadline:
+                    # issue #351: no cancel on timeout — canceling would discard artifacts a healthy run
+                    # has already produced (its generation duration was merely jittery); keep the run
+                    # executing upstream, results queryable/reclaimable via run_id
+                    logger.warning(
+                        "StudioRunNode run %s terminal-state wait timed out (%.0fs), not canceling (run kept executing upstream)",
+                        run_id,
+                        timeout,
+                    )
+                    return NodeResult(
+                        status=NodeStatus.FAILED,
+                        # i18n: user-facing
+                        error=(
+                            f"等待 run {run_id} 终态超时 ({timeout:.0f}s), run 已保留在上游继续执行 (未取消), "  # i18n: user-facing
+                            "可凭 run_id 在 agent-studio 查询/回收结果"  # i18n: user-facing
+                        ),
+                        data={"run_id": run_id, "status": status or "unknown", "result": {}, "detached": True},
+                        summary="等待终态超时 (run 保留, 未取消)",  # i18n: user-facing
+                    )
+                await asyncio.sleep(poll_interval)
+        except asyncio.CancelledError:
+            # issue #811: cowork budget/lease control fired — propagate the cancel to
+            # agent-studio best-effort; RPC failure leaves a durable cancel intent for
+            # retry/reconciliation (a canceled cowork run never leaves the upstream
+            # silently executing)
+            try:
+                await _cancel_run(client, run_id)
+                logger.info("studio run %s canceled after cowork cancellation", run_id)
+            except Exception as cancel_err:
+                try:
+                    _persist_cancel_intent(run_id, f"cowork-cancel: {cancel_err}")
+                except Exception as persist_err:
+                    logger.error("studio cancel intent persist failed: %s", persist_err)
+            raise
         logger.info("StudioRunNode run %s terminal: %s", run_id, status)
         result = await _get_run_result(client, run_id)
         artifacts = result.get("artifacts", []) if isinstance(result, dict) else []
