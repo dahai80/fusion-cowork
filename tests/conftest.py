@@ -76,12 +76,48 @@ def _isolate_web_state_dir(monkeypatch, tmp_path):
 # loop. Connections owned by still-running loops are left to their owners.
 _AIOSQLITE_TRACKED: list[tuple[weakref.ReferenceType, object | None]] = []
 _AIOSQLITE_REAL_CONNECT = aiosqlite.connect
+_AIOSQLITE_REAL_WORKER = aiosqlite.core._connection_worker_thread
 
 
-async def _hygiene_close(conn, timeout: float = 5.0) -> bool:
+def _hygiene_worker_thread(tx):
+    # aiosqlite's worker crashes as an unhandled thread exception when it
+    # delivers a queued future to its dead owning loop: both the result and the
+    # exception delivery paths call future.get_loop().call_soon_threadsafe(),
+    # which raises "RuntimeError: Event loop is closed" and kills the thread.
+    # A loop can die mid-test with ops still queued, so no teardown sweep can
+    # prevent this class — silence it at the delivery boundary. Swallowing only
+    # the dead-loop RuntimeError keeps every other worker failure visible.
     try:
-        await asyncio.wait_for(conn.close(), timeout)
-        return True
+        _AIOSQLITE_REAL_WORKER(tx)
+    except RuntimeError as exc:
+        if "Event loop is closed" not in str(exc):
+            raise
+
+
+async def _hygiene_close(conn, timeout: float = 2.0) -> bool:
+    # Guard 1: a worker thread that already died (it crashes delivering a queued
+    # future to its dead owning loop) can never resolve close()'s futures, and
+    # aiosqlite's finally block starts a second await that one-shot wait_for
+    # cancellation cannot unstick — waiting on close() would hang forever. Leave
+    # those handles to the GC instead of hanging the sweep.
+    thread = getattr(conn, "_thread", None)
+    if thread is not None and not thread.is_alive():
+        return False
+    # Guard 2: bound the close attempt ourselves and abandon the task on timeout
+    # instead of awaiting it (awaiting a task stuck in close()'s finally would
+    # hang the sweep; plain cancel() unsticks the in-flight await).
+    try:
+        task = asyncio.get_running_loop().create_task(conn.close())
+    except Exception:
+        return False
+    done, pending = await asyncio.wait({task}, timeout=timeout)
+    if pending:
+        pending.pop().cancel()
+        return False
+    if task.cancelled():
+        return False
+    try:
+        return task.exception() is None
     except Exception:
         return False
 
@@ -144,6 +180,8 @@ def _hygiene_sweep() -> int:
 def _hygiene_close_aiosqlite_connections():
     _AIOSQLITE_TRACKED.clear()
     aiosqlite.connect = _aiosqlite_connect_tracked
+    aiosqlite.core._connection_worker_thread = _hygiene_worker_thread
     yield
+    aiosqlite.core._connection_worker_thread = _AIOSQLITE_REAL_WORKER
     aiosqlite.connect = _AIOSQLITE_REAL_CONNECT
     _hygiene_sweep()

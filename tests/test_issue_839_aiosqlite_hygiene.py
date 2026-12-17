@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
 import weakref
 
 import aiosqlite
@@ -76,3 +77,73 @@ def test_survivor_decision_skips_alive_loop_and_closed_conns():
         assert conftest._aiosqlite_survivors(tracked_already_closed) == []
     finally:
         alive_loop.close()
+
+
+def test_hygiene_close_skips_connection_with_dead_worker_thread(tmp_path):
+    from tests import conftest
+
+    def run_and_leak():
+        async def make():
+            return await aiosqlite.connect(str(tmp_path / "deadworker.db"))
+
+        return asyncio.run(make())
+
+    conn = run_and_leak()
+    assert conn._connection is not None, "test setup failed to leak a connection"
+    dead_thread = threading.Thread(target=lambda: None, name="aiosqlite-dead-sim")
+    dead_thread.start()
+    dead_thread.join()
+    conn._thread = dead_thread
+    closed = asyncio.run(conftest._hygiene_close(conn))
+    assert closed is False, "hygiene close must not attempt a dead-worker connection"
+    assert conn._connection is not None, "dead-worker connection handle was mutated"
+
+
+def test_hygiene_close_closes_connection_with_live_worker(tmp_path):
+    from tests import conftest
+
+    def run_and_leak():
+        async def make():
+            return await aiosqlite.connect(str(tmp_path / "liveworker.db"))
+
+        return asyncio.run(make())
+
+    conn = run_and_leak()
+    assert conn._connection is not None, "test setup failed to leak a connection"
+    closed = asyncio.run(conftest._hygiene_close(conn))
+    assert closed is True, "hygiene close failed on a connection with a live worker"
+    assert conn._connection is None, "live-worker connection was not closed"
+
+
+def test_worker_delivery_to_dead_loop_does_not_raise_thread_exception(tmp_path):
+
+    import aiosqlite.core
+
+    hook_calls = []
+    original_hook = threading.excepthook
+
+    def _recording_hook(args):
+        hook_calls.append(args)
+
+    threading.excepthook = _recording_hook
+    try:
+        holder = []
+
+        def run_and_leak():
+            async def make():
+                conn = await aiosqlite.connect(str(tmp_path / "stale.db"))
+                holder.append(asyncio.get_running_loop().create_future())
+                return conn
+
+            return asyncio.run(make())
+
+        conn = run_and_leak()
+        assert conn is not None and conn._connection is not None, "test setup failed to leak a connection"
+        conn._tx.put_nowait((holder[0], lambda: "stale-op"))
+        conn._thread.join(timeout=5.0)
+        assert not hook_calls, (
+            "aiosqlite worker crashed delivering to a dead loop: "
+            f"{hook_calls[0].exc_type.__name__}: {hook_calls[0].exc_value}"
+        )
+    finally:
+        threading.excepthook = original_hook
