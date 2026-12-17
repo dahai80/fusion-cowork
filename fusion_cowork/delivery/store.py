@@ -107,6 +107,20 @@ class OrderStore:
                 pass
         await self._db.commit()
 
+    def __del__(self) -> None:
+        # issue #839: last-resort sync cleanup — a store GC'd after its event
+        # loop closed must not let aiosqlite's own __del__ create a Future on
+        # that loop (worker thread dies with 'Event loop is closed').
+        try:
+            db = getattr(self, "_db", None)
+            if db is not None:
+                from .._db_cleanup import safe_close_sync
+
+                safe_close_sync(db)
+                self._db = None
+        except Exception:
+            pass
+
     async def close(self) -> None:
         if self._db:
             await self._db.close()
