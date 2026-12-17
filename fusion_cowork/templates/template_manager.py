@@ -1608,6 +1608,343 @@ BUILTIN_TEMPLATES = [
 ]
 
 
+def _fsm_init_code(fsm_id: str) -> str:
+    return f"import json\nprint(json.dumps({{'execution_fsm': '{fsm_id}', 'phase': 'INIT'}}))\n"
+
+
+def _office_fsm_templates() -> List[Dict[str, Any]]:
+    # issue #802: the four universal office execution FSMs (office-agent-1215)
+    # hosted as DAG workflow templates — state ids mirror fusion-office
+    # packages/ai-client/src/fsm.js; graph legality is enforced by
+    # templates/office_fsm.py (engine-level, never prompt-level). Scenario
+    # configs reuse a flow via `execution_fsm` + params, never a new FSM.
+    return [
+        {
+            "id": "office_fsm_retrieve_synthesize",
+            "name": "Office FSM: retrieve-synthesize",
+            "description": "Read-only research FSM: INIT -> RETRIEVE -> SYNTHESIZE -> CITE_CHECK (mandatory) -> DONE",
+            "category": "office",
+            "tags": ["office", "fsm", "retrieve_synthesize", "research"],
+            "icon": "fsm",
+            "difficulty": "intermediate",
+            "estimated_time": "5 minutes",
+            "needs_ai": True,
+            "execution_fsm": "retrieve_synthesize",
+            "params": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "default": ""},
+                    "max_results": {"type": "integer", "default": 5},
+                    "synthesis_instruction": {
+                        "type": "string",
+                        "default": "Summarize the retrieved evidence; keep citation refs",
+                    },
+                    "citation_objective": {
+                        "type": "string",
+                        "default": "Every claim in the synthesis traces to a retrieved source",
+                    },
+                    "output_file": {"type": "string", "default": "retrieve_synthesize_report"},
+                },
+            },
+            "workflow": {
+                "name": "Office FSM: retrieve-synthesize",
+                "description": "retrieve_synthesize FSM: read-only synthesis with mandatory citation check",
+                "nodes": [
+                    {
+                        "id": "INIT",
+                        "name": "python_repl",
+                        "config": {"params": {"code": _fsm_init_code("retrieve_synthesize")}},
+                    },
+                    {
+                        "id": "RETRIEVE",
+                        "name": "web_search",
+                        "config": {"params": {"query": "${param.query}", "max_results": "${param.max_results}"}},
+                    },
+                    {
+                        "id": "SYNTHESIZE",
+                        "name": "ai_summarize",
+                        "config": {"params": {"instruction": "${param.synthesis_instruction}"}},
+                    },
+                    {
+                        "id": "CITE_CHECK",
+                        "name": "verify_objective",
+                        "config": {"params": {"objective": "${param.citation_objective}"}},
+                    },
+                    {
+                        "id": "DONE",
+                        "name": "file_output",
+                        "config": {"params": {"file_name": "${param.output_file}", "format": "markdown"}},
+                    },
+                ],
+                "edges": [
+                    {"source_id": "INIT", "target_id": "RETRIEVE"},
+                    {
+                        "source_id": "RETRIEVE",
+                        "target_id": "SYNTHESIZE",
+                        "source_output": "results",
+                        "target_input": "files",
+                    },
+                    {
+                        "source_id": "SYNTHESIZE",
+                        "target_id": "CITE_CHECK",
+                        "source_output": "report",
+                        "target_input": "deliverable",
+                    },
+                    {
+                        "source_id": "CITE_CHECK",
+                        "target_id": "DONE",
+                        "source_output": "summary",
+                        "target_input": "data",
+                    },
+                ],
+            },
+        },
+        {
+            "id": "office_fsm_draft_audit_loop",
+            "name": "Office FSM: draft-audit loop",
+            "description": "Producer/auditor FSM: INIT -> PLAN -> DRAFT_L1 -> AUDIT_CHECK -> [REVISE (budget-capped)] -> COMMIT_ARTIFACT",
+            "category": "office",
+            "tags": ["office", "fsm", "draft_audit_loop", "authoring"],
+            "icon": "fsm",
+            "difficulty": "intermediate",
+            "estimated_time": "8 minutes",
+            "needs_ai": False,
+            "execution_fsm": "draft_audit_loop",
+            "params": {
+                "type": "object",
+                "properties": {
+                    "plan_brief": {"type": "string", "default": ""},
+                    "draft_content": {"type": "string", "default": ""},
+                    "draft_file": {"type": "string", "default": "draft_l1"},
+                    "draft_format": {"type": "string", "default": "markdown"},
+                    "audit_rules": {
+                        "type": "string",
+                        "default": "Draft satisfies the plan brief; no fabricated facts; format valid",
+                    },
+                    "revise_content": {"type": "string", "default": ""},
+                    "max_revise_rounds": {
+                        "type": "integer",
+                        "default": 2,
+                        "description": "Budget-capped revise rounds (harness funnel companion, fusion-harness#307)",
+                    },
+                    "artifact_file": {"type": "string", "default": "committed_artifact"},
+                },
+            },
+            "workflow": {
+                "name": "Office FSM: draft-audit loop",
+                "description": "draft_audit_loop FSM: producer/auditor separation with budget-capped revise",
+                "nodes": [
+                    {
+                        "id": "INIT",
+                        "name": "python_repl",
+                        "config": {"params": {"code": _fsm_init_code("draft_audit_loop")}},
+                    },
+                    {
+                        "id": "PLAN",
+                        "name": "python_repl",
+                        "config": {"params": {"code": "print('PLAN: ' + str(plan_brief)[:500])"}},
+                    },
+                    {
+                        "id": "DRAFT_L1",
+                        "name": "file_output",
+                        "config": {
+                            "params": {"file_name": "${param.draft_file}", "format": "${param.draft_format}"},
+                        },
+                    },
+                    {
+                        "id": "AUDIT_CHECK",
+                        "name": "verify_objective",
+                        "config": {
+                            "params": {"objective": "${param.audit_rules}"},
+                        },
+                    },
+                    {
+                        "id": "REVISE",
+                        "name": "file_output",
+                        "config": {
+                            "skip_if": [{"source": "AUDIT_CHECK", "path": "passed", "equals": True}],
+                            "params": {
+                                "file_name": "draft_revised_r1",
+                                "format": "${param.draft_format}",
+                            },
+                        },
+                    },
+                    {
+                        "id": "COMMIT_ARTIFACT",
+                        "name": "file_output",
+                        "config": {
+                            "params": {"file_name": "${param.artifact_file}", "format": "${param.draft_format}"}
+                        },
+                    },
+                ],
+                "edges": [
+                    {"source_id": "INIT", "target_id": "PLAN"},
+                    {"source_id": "PLAN", "target_id": "DRAFT_L1", "source_output": "result", "target_input": "data"},
+                    {
+                        "source_id": "DRAFT_L1",
+                        "target_id": "AUDIT_CHECK",
+                        "source_output": "file_path",
+                        "target_input": "deliverable",
+                    },
+                    {"source_id": "AUDIT_CHECK", "target_id": "REVISE"},
+                    {"source_id": "AUDIT_CHECK", "target_id": "COMMIT_ARTIFACT"},
+                    {
+                        "source_id": "REVISE",
+                        "target_id": "COMMIT_ARTIFACT",
+                        "source_output": "file_path",
+                        "target_input": "data",
+                    },
+                ],
+            },
+        },
+        {
+            "id": "office_fsm_propose_gate_l2",
+            "name": "Office FSM: propose-gate L2",
+            "description": "Irreversible-action FSM: INIT -> PREPARE_PROPOSAL -> AWAIT_HUMAN_L2 (structural gate) -> EXECUTE_L2 -> AUDIT_LOG",
+            "category": "office",
+            "tags": ["office", "fsm", "propose_gate_l2", "approval"],
+            "icon": "fsm",
+            "difficulty": "intermediate",
+            "estimated_time": "3 minutes",
+            "needs_ai": False,
+            "execution_fsm": "propose_gate_l2",
+            "params": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "default": ""},
+                    "targets": {"type": "string", "default": ""},
+                    "action_params": {"type": "string", "default": "{}"},
+                    "reversible": {"type": "boolean", "default": False},
+                    "confirmation_prompt": {
+                        "type": "string",
+                        "default": "Confirm irreversible L2 action before execution",
+                    },
+                    "execute_command": {"type": "string", "default": ""},
+                },
+            },
+            "workflow": {
+                "name": "Office FSM: propose-gate L2",
+                "description": "propose_gate_l2 FSM: EXECUTE_L2 is unreachable without passing AWAIT_HUMAN_L2 (gate is graph structure)",
+                "nodes": [
+                    {
+                        "id": "INIT",
+                        "name": "python_repl",
+                        "config": {"params": {"code": _fsm_init_code("propose_gate_l2")}},
+                    },
+                    {
+                        "id": "PREPARE_PROPOSAL",
+                        "name": "python_repl",
+                        "config": {
+                            "params": {
+                                "code": (
+                                    "import json\n"
+                                    "record = {'action': action, 'targets': targets, 'params': action_params, 'reversible': reversible}\n"
+                                    "print(json.dumps({'confirmation_record': record}))\n"
+                                )
+                            }
+                        },
+                    },
+                    {
+                        "id": "AWAIT_HUMAN_L2",
+                        "name": "approval_gate",
+                        "config": {"params": {"prompt": "${param.confirmation_prompt}", "require_review": True}},
+                    },
+                    {
+                        "id": "EXECUTE_L2",
+                        "name": "shell_exec",
+                        "config": {
+                            "skip_if": [{"source": "AWAIT_HUMAN_L2", "path": "approved", "equals": False}],
+                            "params": {"command": "${param.execute_command}"},
+                        },
+                    },
+                    {
+                        "id": "AUDIT_LOG",
+                        "name": "file_output",
+                        "config": {"params": {"file_name": "l2_audit_log", "format": "json"}},
+                    },
+                ],
+                "edges": [
+                    {"source_id": "INIT", "target_id": "PREPARE_PROPOSAL"},
+                    {
+                        "source_id": "PREPARE_PROPOSAL",
+                        "target_id": "AWAIT_HUMAN_L2",
+                        "source_output": "result",
+                        "target_input": "payload",
+                    },
+                    {"source_id": "AWAIT_HUMAN_L2", "target_id": "EXECUTE_L2"},
+                    {"source_id": "EXECUTE_L2", "target_id": "AUDIT_LOG"},
+                    {
+                        "source_id": "AWAIT_HUMAN_L2",
+                        "target_id": "AUDIT_LOG",
+                        "source_output": "payload",
+                        "target_input": "data",
+                    },
+                ],
+            },
+        },
+        {
+            "id": "office_fsm_ingest_transform",
+            "name": "Office FSM: ingest-transform",
+            "description": "Deterministic pipeline FSM (no chat): INGEST -> PARSE_OR_CONVERT -> EXTRACT_STRUCT -> COMMIT_ARTIFACT",
+            "category": "office",
+            "tags": ["office", "fsm", "ingest_transform", "deterministic"],
+            "icon": "fsm",
+            "difficulty": "beginner",
+            "estimated_time": "3 minutes",
+            "needs_ai": False,
+            "execution_fsm": "ingest_transform",
+            "params": {
+                "type": "object",
+                "properties": {
+                    "source_path": {"type": "string", "default": ""},
+                    "parse_code": {"type": "string", "default": "print('PARSE_OR_CONVERT')"},
+                    "extract_code": {"type": "string", "default": "print('EXTRACT_STRUCT')"},
+                    "artifact_file": {"type": "string", "default": "ingest_artifact"},
+                    "artifact_format": {"type": "string", "default": "json"},
+                },
+            },
+            "workflow": {
+                "name": "Office FSM: ingest-transform",
+                "description": "ingest_transform FSM: deterministic parse/extract/commit, no chat",
+                "nodes": [
+                    {"id": "INGEST", "name": "file_input", "config": {"params": {"path": "${param.source_path}"}}},
+                    {
+                        "id": "PARSE_OR_CONVERT",
+                        "name": "python_repl",
+                        "config": {"params": {"code": "${param.parse_code}"}},
+                    },
+                    {
+                        "id": "EXTRACT_STRUCT",
+                        "name": "python_repl",
+                        "config": {"params": {"code": "${param.extract_code}"}},
+                    },
+                    {
+                        "id": "COMMIT_ARTIFACT",
+                        "name": "file_output",
+                        "config": {
+                            "params": {"file_name": "${param.artifact_file}", "format": "${param.artifact_format}"}
+                        },
+                    },
+                ],
+                "edges": [
+                    {"source_id": "INGEST", "target_id": "PARSE_OR_CONVERT"},
+                    {"source_id": "PARSE_OR_CONVERT", "target_id": "EXTRACT_STRUCT"},
+                    {
+                        "source_id": "EXTRACT_STRUCT",
+                        "target_id": "COMMIT_ARTIFACT",
+                        "source_output": "result",
+                        "target_input": "data",
+                    },
+                ],
+            },
+        },
+    ]
+
+
+# issue #802: host the four universal office execution FSMs as builtin templates
+BUILTIN_TEMPLATES.extend(_office_fsm_templates())
+
+
 def _substitute_params(value: Any, params: Dict[str, Any]) -> Any:
     # issue #287: recursively substitute ${param.X} placeholders in node config — unmatched
     # placeholders stay literal (WARNING logged for observability); failing assembly when a
