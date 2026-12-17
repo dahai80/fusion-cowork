@@ -40,6 +40,7 @@ class DeckJobState(CanonicalDeckJobState):
     trace_id: str = ""
     gates_human: bool = False
     started_monotonic: float = 0.0
+    ast_version: str = ""  # issue #831: empty = pre-versioning (v1-era state)
 
 
 TERMINAL_STATES = frozenset({JobState.DELIVERED, JobState.DELIVERED_DEGRADED, JobState.FAILED_SAFE})

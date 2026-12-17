@@ -343,6 +343,7 @@ def test_deck_pipeline_models_come_from_fusion_contracts():
         "trace_id",
         "gates_human",
         "started_monotonic",
+        "ast_version",  # issue #831: AST schema migration hook
     }
     assert dp_state.BudgetConfig is fc.BudgetConfig
     assert dp_state.DeliveryResult is fc.DeliveryResult
