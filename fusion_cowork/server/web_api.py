@@ -490,6 +490,7 @@ def _collect_artifacts(steps: List[Any]) -> List[Dict[str, Any]]:
                 "path": str(p),
                 "content": "",
                 "truncated": False,
+                "size": p.stat().st_size if p.is_file() else 0,
                 "citations": citations,
             }
             if suffix in _TEXT_EXTS:
@@ -991,6 +992,7 @@ class RunRegistry:
                         "review": None,
                         "source": str(row.get("source", "")),
                         "labels": row.get("labels") or {},
+                        "trace_id": row.get("trace_id") or "",
                         "space_id": row_space,
                         "summary_row": True,
                     }
@@ -1032,6 +1034,7 @@ class RunRegistry:
             "space_id": "",
             "source": row.get("source", ""),
             "labels": row.get("labels") or {},
+            "trace_id": row.get("trace_id") or "",
             "summary_row": True,
         }
         # issue #751: the attribution record persists with the summary (schema v7) —
@@ -1059,6 +1062,7 @@ class RunRegistry:
         concurrency: int = 0,
         workflow_version: int = 0,
         workflow_digest: str = "",
+        trace_id: str = "",
     ) -> Dict[str, Any]:
         from ..engine import Workflow
 
@@ -1099,6 +1103,8 @@ class RunRegistry:
             # issue #207: source/labels (caller attribution), default empty
             "source": str(source or ""),
             "labels": dict(labels or {}),
+            # issue #823: trace across site, run, deck, and upstream services
+            "trace_id": str(trace_id or ""),
             # issue #223: run's owning workspace (Space) — home page filters/aggregates by directory
             "space_id": str(space_id or ""),
             # issue #249: ancestor run rolling summary (resume chain) — summary rows enter the run record, whole-chain step bodies stay out of context
@@ -1126,7 +1132,7 @@ class RunRegistry:
             f"workflow run started: {run_id} ({record['workflow_name']}) memory={record['memory']} "
             f"source={record['source'] or '-'} labels={len(record['labels'])} status={record['status']}"
         )
-        return {"run_id": run_id, "status": record["status"]}
+        return {"run_id": run_id, "status": record["status"], "trace_id": record["trace_id"]}
 
     async def _execute(
         self,
@@ -1908,6 +1914,7 @@ class RunRegistry:
                 "directives": [],
                 # issue #223: recovery keeps workspace ownership (v1 rows lack the column → empty string, meaning unbound)
                 "space_id": str(row.get("space_id") or ""),
+                "trace_id": str(row.get("trace_id") or ""),
             }
             self._runs[run_id] = record
             # Stop-rule persistence: restore the budget tracker snapshot (cap + spent)
@@ -3195,6 +3202,12 @@ def create_web_app(
             from ..auth.identity_propagation import extract_identity_token
 
             identity_token = extract_identity_token({k.lower(): v for k, v in request.headers.items()})
+            # issue #823: accept a bounded safe trace id; generate locally for old site callers or invalid headers
+            inbound_trace = request.headers.get("x-trace-id", "")
+            trace_id = inbound_trace if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", inbound_trace) else uuid.uuid4().hex
+            message_input = dict(inputs_obj or {})
+            message_input["trace_id"] = trace_id
+            logger.info(f"run request trace assigned: trace_id={trace_id} source={source or '-'}")
             # issue #668: optional lead binding — spawning a run for a demand lead
             # records run_id on the lead (validated before the run starts, so a
             # bad reference never leaves an orphan run)
@@ -3220,8 +3233,9 @@ def create_web_app(
                 workflow_id=workflow_id,
                 workflow_name=workflow_name,
                 memory=memory,
-                message_input=inputs_obj,
+                message_input=message_input,
                 source=source,
+                trace_id=trace_id,
                 labels=labels,
                 space_id=space_id,
                 hitl_pause=hitl_pause,
@@ -3520,6 +3534,31 @@ def create_web_app(
             )  # i18n: user-facing
         artifacts = record.get("artifacts") or []
         return {"artifacts": artifacts, "count": len(artifacts), "review": record.get("review")}
+
+    @app.get("/api/runs/{run_id}/artifacts/{artifact_id}/content")
+    async def runs_artifact_content(run_id: str, artifact_id: str):
+        from ..engine.workspace import safe_resolve, workspace_dir
+
+        record = runs.get(run_id)
+        if not record:
+            raise HTTPException(status_code=404, detail={"code": "not_found", "message": "run not found"})
+        artifact = next(
+            (item for item in record.get("artifacts") or [] if item.get("artifact_id") == artifact_id), None
+        )
+        if artifact is None or not artifact.get("path"):
+            raise HTTPException(status_code=404, detail={"code": "no_artifact", "message": "artifact not found"})
+        try:
+            relpath = Path(str(artifact["path"])).expanduser().resolve().relative_to(workspace_dir(run_id).resolve())
+            target = safe_resolve(run_id, str(relpath))
+        except (ValueError, OSError) as exc:
+            logger.warning("artifact download rejected: run=%s artifact=%s error=%s", run_id, artifact_id, exc)
+            raise HTTPException(
+                status_code=404, detail={"code": "no_artifact", "message": "artifact not found"}
+            ) from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail={"code": "no_artifact", "message": "artifact not found"})
+        logger.info("artifact download: run=%s artifact=%s bytes=%s", run_id, artifact_id, target.stat().st_size)
+        return FileResponse(target, filename=target.name, media_type="application/octet-stream")
 
     # ── issue #650 per-stage evidence — fingerprinted artifacts grouped by node stage ──
     @app.get("/api/runs/{run_id}/evidence")

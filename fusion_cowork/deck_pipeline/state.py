@@ -1,18 +1,20 @@
-# issue #800: persisted intelligent-office deck job contract.
-# Canonical Pydantic models now live in the fusion-contracts package; this module
-# re-exports them and keeps the cowork-local exceptions and TERMINAL_STATES set.
+# issue #800: canonical models plus cowork-local runtime state.
 from __future__ import annotations
 
 from typing import Any
 
 from fusion_contracts import (
-    BestRevision,
+    BestRevision as CanonicalBestRevision,
+)
+from fusion_contracts import (
     BudgetConfig,
-    DeckJobState,
     DeliveryResult,
     JobState,
     RetryCounters,
     SlidePatchHistory,
+)
+from fusion_contracts import (
+    DeckJobState as CanonicalDeckJobState,
 )
 
 __all__ = [
@@ -27,6 +29,17 @@ __all__ = [
     "RevisionMismatchError",
     "SlidePatchHistory",
 ]
+
+
+class BestRevision(CanonicalBestRevision):
+    ast: dict[str, Any] | None = None
+
+
+class DeckJobState(CanonicalDeckJobState):
+    best_revision: BestRevision | None = None
+    trace_id: str = ""
+    gates_human: bool = False
+    started_monotonic: float = 0.0
 
 
 TERMINAL_STATES = frozenset({JobState.DELIVERED, JobState.DELIVERED_DEGRADED, JobState.FAILED_SAFE})

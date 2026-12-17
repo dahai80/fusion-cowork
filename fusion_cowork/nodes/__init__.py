@@ -44,6 +44,12 @@ _NODE_MODULES = (
     "fusion_cowork.nodes.demand.demand_nodes",
     "fusion_cowork.nodes.office.office_nodes",
     "fusion_cowork.nodes.office.deck_nodes",
+    "fusion_cowork.nodes.deck.triage_node",
+    "fusion_cowork.nodes.deck.research_node",
+    "fusion_cowork.nodes.deck.plan_compile_node",
+    "fusion_cowork.nodes.deck.static_patch_node",
+    "fusion_cowork.nodes.deck.visual_patch_node",
+    "fusion_cowork.nodes.deck.deliver_node",
     "fusion_cowork.delivery.nodes",
 )
 

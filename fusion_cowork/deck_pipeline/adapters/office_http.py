@@ -1,0 +1,177 @@
+# issue #823: OfficeMCPPort adapter over fusion-office office-api /v1/decks/*.
+# The httpx bodies are the same ones the existing OfficeDeckNode uses
+# (issue #798); both callers go through this module so transport details
+# (timeouts, headers, error mapping) live in exactly one place.
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import httpx
+
+from fusion_cowork.deck_pipeline.ports import OfficeMCPPort
+
+logger = logging.getLogger(__name__)
+
+_DECK_TIMEOUT = 120.0
+
+
+def _headers(trace_id: str) -> dict[str, str]:
+    if trace_id:
+        return {"x-trace-id": trace_id}
+    return {}
+
+
+async def _compile(
+    client: httpx.AsyncClient,
+    base_url: str,
+    ast: dict[str, Any],
+    strict_mode: bool,
+    trace_id: str = "",
+) -> dict[str, Any]:
+    body = {"ast": ast, "options": {"strict_mode": strict_mode}}
+    resp = await client.post(f"{base_url}/v1/decks/compile", json=body, headers=_headers(trace_id))
+    resp.raise_for_status()
+    return resp.json()
+
+
+async def _patch(
+    client: httpx.AsyncClient,
+    base_url: str,
+    deck_id: str,
+    expected_revision: int,
+    operations: list[dict[str, Any]],
+    rerender_affected: bool,
+    preview_dpi: int,
+    trace_id: str = "",
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "expected_revision": expected_revision,
+        "operations": operations,
+        "rerender_affected": rerender_affected,
+        "preview_dpi": preview_dpi,
+    }
+    resp = await client.patch(f"{base_url}/v1/decks/{deck_id}/slides", json=body, headers=_headers(trace_id))
+    if resp.status_code == 409:
+        from fusion_cowork.deck_pipeline.state import RevisionMismatchError
+
+        data = resp.json() if "json" in resp.headers.get("content-type", "") else {}
+        manifest = data.get("manifest") or data.get("live_manifest") or {}
+        raise RevisionMismatchError(
+            latest_revision=int(manifest.get("latest_revision") or data.get("latest_revision") or 0),
+            slide_manifest=manifest.get("slides") or data.get("slide_manifest") or [],
+        )
+    resp.raise_for_status()
+    return resp.json()
+
+
+async def _preview(
+    client: httpx.AsyncClient,
+    base_url: str,
+    deck_id: str,
+    revision: int,
+    slide_ids: list[str],
+    dpi: int,
+    trace_id: str = "",
+) -> dict[str, Any]:
+    body = {"revision": revision, "slide_ids": slide_ids, "dpi": dpi}
+    resp = await client.post(f"{base_url}/v1/decks/{deck_id}/preview", json=body, headers=_headers(trace_id))
+    if resp.status_code == 503:
+        from fusion_cowork.deck_pipeline.state import RenderPoolUnavailableError
+
+        raise RenderPoolUnavailableError(f"render pool unavailable: {resp.text[:200]}")
+    resp.raise_for_status()
+    return resp.json()
+
+
+async def _schema(
+    client: httpx.AsyncClient,
+    base_url: str,
+    theme_id: str,
+    trace_id: str = "",
+) -> dict[str, Any]:
+    resp = await client.get(f"{base_url}/v1/decks/schema", params={"theme_id": theme_id}, headers=_headers(trace_id))
+    resp.raise_for_status()
+    return resp.json()
+
+
+async def _manifest(
+    client: httpx.AsyncClient,
+    base_url: str,
+    deck_id: str,
+    trace_id: str = "",
+) -> tuple[int, list[dict[str, Any]]]:
+    resp = await client.get(f"{base_url}/v1/decks/{deck_id}/manifest", headers=_headers(trace_id))
+    resp.raise_for_status()
+    body = resp.json()
+    latest = int(body.get("latest_revision") or 0)
+    slides = body.get("slides") or []
+    return latest, slides
+
+
+async def _artifact(
+    client: httpx.AsyncClient,
+    base_url: str,
+    deck_id: str,
+    trace_id: str = "",
+    revision: int | None = None,
+) -> bytes:
+    params = {"revision": revision} if revision is not None else None
+    resp = await client.get(f"{base_url}/v1/decks/{deck_id}/artifact", params=params, headers=_headers(trace_id))
+    resp.raise_for_status()
+    return resp.content
+
+
+class OfficeHttpAdapter(OfficeMCPPort):
+    def __init__(self, base_url: str, trace_id: str = "", timeout: float = _DECK_TIMEOUT):
+        self._base_url = base_url.rstrip("/")
+        self._trace_id = trace_id
+        self._client = httpx.AsyncClient(timeout=timeout)
+        logger.info(f"OfficeHttpAdapter init base={self._base_url} trace={trace_id[:12] or '-'}")
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def get_deck_schema(self, job_id: str, theme_id: str = "tech_dark") -> dict[str, Any]:
+        logger.info(f"office.get_deck_schema job={job_id} theme={theme_id}")
+        return await _schema(self._client, self._base_url, theme_id, self._trace_id)
+
+    async def compile_deck(self, job_id: str, ast: dict[str, Any], strict_mode: bool = False) -> dict[str, Any]:
+        logger.info(f"office.compile_deck job={job_id} strict={strict_mode} slides={len(ast.get('slides', []))}")
+        return await _compile(self._client, self._base_url, ast, strict_mode, self._trace_id)
+
+    async def render_preview(
+        self, job_id: str, deck_id: str, revision: int, slide_ids: list[str], dpi: int = 150
+    ) -> dict[str, Any]:
+        logger.info(f"office.render_preview job={job_id} deck={deck_id} rev={revision} dpi={dpi}")
+        return await _preview(self._client, self._base_url, deck_id, revision, slide_ids, dpi, self._trace_id)
+
+    async def patch_slide(
+        self,
+        job_id: str,
+        deck_id: str,
+        expected_revision: int,
+        operations: list[dict[str, Any]],
+        rerender_affected: bool = False,
+        preview_dpi: int = 150,
+    ) -> dict[str, Any]:
+        logger.info(f"office.patch_slide job={job_id} deck={deck_id} rev={expected_revision} ops={len(operations)}")
+        return await _patch(
+            self._client,
+            self._base_url,
+            deck_id,
+            expected_revision,
+            operations,
+            rerender_affected,
+            preview_dpi,
+            self._trace_id,
+        )
+
+    async def get_manifest(self, job_id: str, deck_id: str) -> tuple[int, list[dict[str, Any]]]:
+        logger.info(f"office.get_manifest job={job_id} deck={deck_id}")
+        return await _manifest(self._client, self._base_url, deck_id, self._trace_id)
+
+    async def download_artifact(self, deck_id: str, revision: int | None = None) -> bytes:
+        logger.info(f"office.download_artifact deck={deck_id} revision={revision or 'latest'}")
+        return await _artifact(self._client, self._base_url, deck_id, self._trace_id, revision)

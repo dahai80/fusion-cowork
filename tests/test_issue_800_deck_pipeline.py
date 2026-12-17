@@ -302,17 +302,49 @@ async def test_global_token_budget_stops_without_valid_artifact():
     assert store.saved[-1].state == JobState.FAILED_SAFE
 
 
+def test_cowork_runtime_state_survives_json_round_trip():
+    from fusion_cowork.deck_pipeline.state import BestRevision
+
+    state = DeckJobState(
+        job_id="job-round-trip",
+        user_prompt="Build a deck",
+        trace_id="trace-823",
+        gates_human=True,
+        started_monotonic=17.5,
+        best_revision=BestRevision(
+            revision=3,
+            pptx_uri="pptx://rev-3",
+            harness_score=0.91,
+            ast={"slides": [{"slide_id": "s1", "title": "Retained"}]},
+        ),
+    )
+
+    restored = DeckJobState.model_validate(state.model_dump(mode="json"))
+
+    assert restored.trace_id == "trace-823"
+    assert restored.gates_human is True
+    assert restored.started_monotonic == 17.5
+    assert isinstance(restored.best_revision, BestRevision)
+    assert restored.best_revision.ast == {"slides": [{"slide_id": "s1", "title": "Retained"}]}
+
+
 def test_deck_pipeline_models_come_from_fusion_contracts():
-    # Pin the issue #800 migration: deck_pipeline Pydantic models must be the
-    # canonical fusion-contracts classes, not local re-definitions.
+    # Pin the issue #800 migration: shared deck models use canonical contracts.
+    # Cowork subclasses only where its persisted runtime extends the schema.
     import fusion_contracts as fc
 
     from fusion_cowork.deck_pipeline import ports as dp_ports
     from fusion_cowork.deck_pipeline import state as dp_state
 
-    assert dp_state.BestRevision is fc.BestRevision
+    assert issubclass(dp_state.BestRevision, fc.BestRevision)
+    assert issubclass(dp_state.DeckJobState, fc.DeckJobState)
+    assert set(dp_state.BestRevision.model_fields) - set(fc.BestRevision.model_fields) == {"ast"}
+    assert set(dp_state.DeckJobState.model_fields) - set(fc.DeckJobState.model_fields) == {
+        "trace_id",
+        "gates_human",
+        "started_monotonic",
+    }
     assert dp_state.BudgetConfig is fc.BudgetConfig
-    assert dp_state.DeckJobState is fc.DeckJobState
     assert dp_state.DeliveryResult is fc.DeliveryResult
     assert dp_state.JobState is fc.JobState
     assert dp_state.RetryCounters is fc.RetryCounters

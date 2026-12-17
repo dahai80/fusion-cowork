@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
-from ...engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus
+from ...engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +108,7 @@ def _run_pytest(workspace: str, repro: str, timeout_s: float) -> subprocess.Comp
     )
 
 
+@register_node
 class RedFirstRepairNode(BaseNode):
     name = "red_first_repair"
     category = NodeCategory.AI_PROCESSING
@@ -188,9 +189,15 @@ class RedFirstRepairNode(BaseNode):
         except subprocess.TimeoutExpired:
             _restore_snapshots(workspace, snapshots)
             return self._failure(1, -1, repro_sha, "green_test_timeout")
-        accepted = green.returncode == 0 and hash_file(repro) == repro_sha
+        try:
+            repro_unchanged = hash_file(repro) == repro_sha
+        except OSError as exc:
+            logger.warning("red-first: repro unreadable after green test: %s", exc)
+            repro_unchanged = False
+        accepted = green.returncode == 0 and repro_unchanged
         if not accepted:
             _restore_snapshots(workspace, snapshots)
+        refusal = "" if accepted else "green_not_zero" if green.returncode != 0 else "repro_changed_or_missing"
         logger.info(f"red-first verification completed: accepted={accepted} green_exit={green.returncode}")
         return NodeResult(
             status=NodeStatus.SUCCESS if accepted else NodeStatus.FAILED,
@@ -200,7 +207,7 @@ class RedFirstRepairNode(BaseNode):
                 "green_exit_code": green.returncode,
                 "repro_sha256": repro_sha,
                 "repro_locked": True,
-                "refusal": "" if accepted else "green_not_zero",
+                "refusal": refusal,
             },
         )
 

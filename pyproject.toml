@@ -52,7 +52,8 @@ plugins = [
     # #196/#3: fusion-harness is now on PyPI, but stays in the plugins extra —
     # bare installs fail at import with an actionable install hint
     # (engine/_harness_guard.py) instead of at pip-resolution time.
-    "fusion-harness>=0.2.0",
+    # #823: deck gates require fusion_harness.gates introduced in v0.55.0.
+    "fusion-harness>=0.55.0",
 ]
 cloud = [
     "pyjwt>=2.8",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -49,9 +50,10 @@ class DeckOrchestrator:
         }
 
     async def run(self, state: DeckJobState) -> DeliveryResult:
-        started_at = time.monotonic()
+        if not state.started_monotonic:
+            state.started_monotonic = time.monotonic()
         while state.state not in TERMINAL_STATES:
-            if self._is_global_budget_exhausted(state, time.monotonic() - started_at):
+            if self._is_global_budget_exhausted(state, self._elapsed(state)):
                 self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
                 state.state = self._resolve_budget_cutoff_state(state)
                 await self._save(state)
@@ -62,6 +64,21 @@ class DeckOrchestrator:
             state.state = next_state
             await self._save(state)
         return self._build_delivery(state)
+
+    async def run_phase(self, state: DeckJobState, phase_states) -> DeckJobState:
+        if not state.started_monotonic:
+            state.started_monotonic = time.monotonic()
+        active = set(phase_states)
+        while state.state in active:
+            if self._is_global_budget_exhausted(state, self._elapsed(state)):
+                self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
+                state.state = self._resolve_budget_cutoff_state(state)
+                await self._save(state)
+                break
+            logger.info(f"deck pipeline phase step: job={state.job_id} state={state.state.value}")
+            state.state = await self._handlers[state.state](state)
+            await self._save(state)
+        return state
 
     async def _save(self, state: DeckJobState) -> None:
         await self._store.save(state.model_copy(deep=True))
@@ -236,6 +253,7 @@ class DeckOrchestrator:
             self._flag(state, "L3_REVISION_CONFLICT_ABORT")
             return JobState.DELIVERED_DEGRADED if state.best_revision is not None else JobState.FAILED_SAFE
         state.retries.total_patch_calls += 1
+        state.current_ast = self.apply_ast_operations(state.current_ast, ops)
         state.current_revision = int(resp["new_revision"])
         state.current_pptx_uri = resp.get("artifact", {}).get("pptx_uri")
         state.last_diagnostics = list(resp.get("diagnostics", []))
@@ -307,6 +325,32 @@ class DeckOrchestrator:
         return not mutable
 
     @staticmethod
+    def apply_ast_operations(ast: dict[str, Any], operations: list[dict[str, Any]]) -> dict[str, Any]:
+        updated = copy.deepcopy(ast)
+        slides = list(updated.get("slides", []))
+        for operation in operations:
+            kind = operation.get("op")
+            if kind == "replace_slide":
+                if "slide" not in operation:
+                    continue
+                index = next(i for i, slide in enumerate(slides) if slide.get("slide_id") == operation["slide_id"])
+                slides[index] = copy.deepcopy(operation["slide"])
+            elif kind == "delete_slide":
+                slides = [slide for slide in slides if slide.get("slide_id") != operation["slide_id"]]
+            elif kind == "insert_after":
+                index = next(
+                    i for i, slide in enumerate(slides) if slide.get("slide_id") == operation["target_slide_id"]
+                )
+                slides.insert(index + 1, copy.deepcopy(operation["slide"]))
+            elif kind == "reorder_slides":
+                by_id = {slide.get("slide_id"): slide for slide in slides}
+                slides = [by_id[slide_id] for slide_id in operation["slide_ids"]]
+            else:
+                raise ValueError(f"unsupported deck AST patch op: {kind}")
+        updated["slides"] = slides
+        return updated
+
+    @staticmethod
     def _record_slide_hashes(state: DeckJobState, touched_ids: list[str]) -> None:
         hash_index = {str(s["slide_id"]): str(s.get("content_hash") or "") for s in state.slide_manifest}
         for slide_id in touched_ids:
@@ -332,7 +376,12 @@ class DeckOrchestrator:
                 harness_score=round(score, 4),
                 remaining_warnings=warning_count,
                 diagnostics_snapshot=list(state.last_diagnostics),
+                ast=copy.deepcopy(state.current_ast),
             )
+
+    @staticmethod
+    def _elapsed(state: DeckJobState) -> float:
+        return max(0.0, time.monotonic() - state.started_monotonic)
 
     @staticmethod
     def _is_global_budget_exhausted(state: DeckJobState, elapsed_sec: float) -> bool:
@@ -363,22 +412,45 @@ class DeckOrchestrator:
         )
 
     @staticmethod
-    def _merge_dossier(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
-        if not old:
-            return new
-        merged = dict(old)
-        merged["sections"] = list(old.get("sections", [])) + list(new.get("sections", []))
-        citations = list(old.get("citations", [])) + list(new.get("citations", []))
-        merged["citations"] = list({str(c["ref_id"]): c for c in citations}.values())
+    def _normalize_citations(citations: list[Any]) -> list[dict[str, Any]]:
+        normalized: dict[str, dict[str, Any]] = {}
+        for index, citation in enumerate(citations, start=1):
+            if isinstance(citation, str):
+                url = citation.strip()
+                if not url:
+                    continue
+                item = {"ref_id": f"url-{url}", "url": url, "title": url}
+            elif isinstance(citation, dict):
+                item = dict(citation)
+                item.setdefault("ref_id", str(item.get("url") or f"citation-{index}"))
+            else:
+                logger.warning(f"deck citation ignored: unsupported type={type(citation).__name__}")
+                continue
+            normalized[str(item["ref_id"])] = item
+        return list(normalized.values())
+
+    @classmethod
+    def _merge_dossier(cls, old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(new)
+        if old:
+            merged = dict(old)
+            merged.update({key: value for key, value in new.items() if key not in ("sections", "citations")})
+            merged["sections"] = list(old.get("sections", [])) + list(new.get("sections", []))
+        citations = list((old or {}).get("citations", [])) + list(new.get("citations", []))
+        merged["citations"] = cls._normalize_citations(citations)
         return merged
 
     @staticmethod
     def _render_l4_fallback_markdown(state: DeckJobState) -> str:
         dossier = state.research_dossier or {}
         lines = [f"# {state.user_prompt} (safe fallback dossier)", ""]
+        if state.degradation_flags:
+            lines.extend(["## Degradation flags", ""])
+            lines.extend(f"- {flag}" for flag in state.degradation_flags)
+            lines.append("")
         for section in dossier.get("sections", []):
             lines.extend([f"## {section.get('title', 'Untitled section')}", str(section.get("content", "")), ""])
-        for citation in dossier.get("citations", []):
+        for citation in DeckOrchestrator._normalize_citations(list(dossier.get("citations", []))):
             lines.append(f"- [{citation.get('ref_id')}] {citation.get('title', citation.get('url', ''))}")
         lines.extend(["", "## Slide outline"])
         for index, slide in enumerate((state.current_ast or {}).get("slides", []), start=1):

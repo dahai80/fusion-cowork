@@ -50,6 +50,26 @@ def _keyword_check(deliverable: str, rubric: List[str]) -> List[Dict[str, Any]]:
     return out
 
 
+def _deck_artifact_check(deck_state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    state = str(deck_state.get("state") or "")
+    best = deck_state.get("best_revision") or {}
+    uri = str(best.get("pptx_uri") or "") if isinstance(best, dict) else ""
+    revision = best.get("revision") if isinstance(best, dict) else None
+    passed = (
+        state in ("DELIVERED", "DELIVERED_DEGRADED")
+        and bool(deck_state.get("deck_id"))
+        and isinstance(revision, int)
+        and revision > 0
+        and uri.lower().endswith(".pptx")
+    )
+    evidence = (
+        f"deck={deck_state.get('deck_id')} revision={revision} artifact={uri}"
+        if passed
+        else f"state={state or 'missing'}; a delivered deck requires a positive retained revision and .pptx URI"
+    )
+    return [{"item": "pptx_exists", "passed": passed, "evidence": evidence}]
+
+
 def _extract_json_block(text: str) -> str:
     m = re.search(r"\{.*\}", text, re.DOTALL)
     return m.group(0) if m else text
@@ -99,7 +119,7 @@ class VerifyObjectiveNode(BaseNode):
                 "rubric": {"type": "array", "description": "校验项清单 (字符串列表)", "items": {"type": "string"}},
                 "strategy": {
                     "type": "string",
-                    "enum": ["keyword", "llm"],
+                    "enum": ["keyword", "llm", "deck_artifact"],
                     "description": "keyword = 确定性子串包含 (零 LLM, 缺省); llm = chat judge 逐项判",  # i18n: user-facing
                     "default": "keyword",
                 },
@@ -126,7 +146,12 @@ class VerifyObjectiveNode(BaseNode):
     async def execute(self, inputs: Dict[str, Any]) -> NodeResult:
         params = getattr(self.config, "params", {}) or {}
         objective = str(params.get("objective") or inputs.get("objective") or "").strip()
-        deliverable = str(params.get("deliverable") or inputs.get("deliverable") or inputs.get("data") or "").strip()
+        deliverable_value = params.get("deliverable") or inputs.get("deliverable") or inputs.get("data") or ""
+        if isinstance(deliverable_value, dict):
+            import json as _json
+
+            deliverable_value = _json.dumps(deliverable_value, ensure_ascii=False)
+        deliverable = str(deliverable_value).strip()
         rubric_raw = params.get("rubric")
         if not isinstance(rubric_raw, list) or not rubric_raw:
             # i18n: user-facing
@@ -140,7 +165,8 @@ class VerifyObjectiveNode(BaseNode):
                 status=NodeStatus.FAILED,
                 error="verify_objective 缺 objective — 顶层目标对照基准必填 (params.objective 或上游输入)",  # i18n: user-facing
             )
-        if not deliverable:
+        strategy = str(params.get("strategy") or "keyword").strip().lower()
+        if not deliverable and strategy != "deck_artifact":
             return NodeResult(
                 status=NodeStatus.FAILED,
                 error="verify_objective 缺 deliverable — 待验交付物必填 (params.deliverable 或上游输入)",  # i18n: user-facing
@@ -156,8 +182,13 @@ class VerifyObjectiveNode(BaseNode):
             f"verify_objective start: strategy={strategy} rubric={len(rubric)} items "
             f"deliverable={len(deliverable)} chars objective={objective[:60]!r}"
         )
+        deck_state = {}
+        if strategy == "deck_artifact":
+            deck_state = inputs.get("deck_state") or inputs.get("failed_safe_deck_state") or {}
         if strategy == "llm":
             rubric_results = await self._llm_judge(objective, deliverable, rubric, str(params.get("llm_model") or ""))
+        elif strategy == "deck_artifact":
+            rubric_results = _deck_artifact_check(deck_state)
         else:
             rubric_results = _keyword_check(deliverable, rubric)
 
@@ -182,6 +213,8 @@ class VerifyObjectiveNode(BaseNode):
             "min_ratio": min_ratio,
             "summary": summary,
         }
+        if strategy == "deck_artifact" and deck_state:
+            data["deck_state"] = deck_state
         if not overall and on_fail != "flag":
             failed_items = [r["item"] for r in rubric_results if not r["passed"]]
             logger.warning(f"{summary}; failed items: {failed_items}")
