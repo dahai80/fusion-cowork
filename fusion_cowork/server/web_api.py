@@ -709,6 +709,12 @@ class RunRegistry:
         from ..engine.run_gate import RunGate
 
         self._gate = RunGate.from_env()
+        # issue #809: bounded run-record retention (env unset/0 = unbounded, zero behavior change)
+        try:
+            self._record_cap = max(0, int(os.environ.get("FUSION_COWORK_RUN_RECORD_CAP", "0") or "0"))
+        except ValueError:
+            logger.warning("FUSION_COWORK_RUN_RECORD_CAP invalid, pruning disabled")
+            self._record_cap = 0
         # issue #805: interrupt resolve wakes a paused record without an explicit resume()
         # (hasattr guard so mock engines without the attribute don't raise AttributeError)
         if self._engine is not None and hasattr(self._engine, "interrupt_status_listener"):
@@ -1051,6 +1057,27 @@ class RunRegistry:
             out["attribution_record"] = _attr_record
         return out
 
+    def _prune_terminal_records(self) -> None:
+        # issue #809: bounded _runs/_tasks retention — when the record cap is set,
+        # the oldest terminal records are evicted (running/queued records stay);
+        # cap 0 = unbounded, zero behavior change
+        cap = int(getattr(self, "_record_cap", 0) or 0)
+        if cap <= 0:
+            return
+        excess = len(self._runs) - cap
+        if excess <= 0:
+            return
+        terminal = sorted(
+            ((float(r.get("finished_at") or 0.0), rid) for rid, r in self._runs.items() if r.get("finished_at")),
+        )
+        evicted = [rid for _, rid in terminal[:excess]]
+        for rid in evicted:
+            self._runs.pop(rid, None)
+            self._tasks.pop(rid, None)
+            self._last_event.pop(rid, None)
+        if evicted:
+            logger.info(f"run records pruned (cap={cap}): {len(evicted)} evicted")
+
     def start(
         self,
         workflow_def: Dict[str, Any],
@@ -1086,6 +1113,17 @@ class RunRegistry:
         # while an earlier same-key run is pending its _execute
         gate_key = str(concurrency_key or "default")
         gate_reserved = bool(self._gate.enabled and self._gate.try_reserve(gate_key))
+        # issue #809: bounded pending admission — a saturated pending queue rejects the run
+        # outright (429 + Retry-After upstream) instead of queueing without bound
+        gate_pending_ticket = ""
+        from ..engine.run_gate import RunAdmissionRejected
+
+        if self._gate.enabled and not gate_reserved:
+            admission = self._gate.admit_pending(gate_key)
+            if not admission.get("admitted"):
+                logger.warning(f"run admission rejected: key={gate_key} reason={admission.get('reason')}")
+                raise RunAdmissionRejected(str(admission.get("reason") or "pending_saturated"))
+            gate_pending_ticket = str(admission.get("ticket") or "")
         record: Dict[str, Any] = {
             "run_id": run_id,
             "workflow_id": workflow_id,
@@ -1095,6 +1133,7 @@ class RunRegistry:
             # issue #594: reservation flag — _execute skips re-acquire when held
             "gate_reserved": gate_reserved,
             "gate_key": gate_key,
+            "gate_pending_ticket": gate_pending_ticket,
             "created_at": time.time(),
             "started_at": time.time(),
             "finished_at": None,
@@ -1163,22 +1202,25 @@ class RunRegistry:
         # issue #461: cross-run concurrency gate — mark the run record queued while waiting; flip to running once a slot is acquired
         gate_key = str(record.get("concurrency_key") or record.get("gate_key") or "default")
         gate_acquired = False
-        if self._gate.enabled:
-            if record.get("gate_reserved"):
-                # issue #594: slot already reserved at admission — no re-acquire
-                gate_acquired = True
-            else:
-                record["status"] = "queued"
-                record["queued_at"] = time.time()
-                self._persist(run_id)
-                logger.info(f"[{run_id}] run queued waiting for concurrency gate key={gate_key}")
-                await self._gate.acquire(gate_key)
-                gate_acquired = True
-            record["status"] = "running"
-            record["started_at"] = time.time()
-            self._persist(run_id)
-            logger.info(f"[{run_id}] run acquired concurrency gate key={gate_key}")
         try:
+            if self._gate.enabled:
+                if record.get("gate_reserved"):
+                    # issue #594: slot already reserved at admission — no re-acquire
+                    gate_acquired = True
+                else:
+                    record["status"] = "queued"
+                    record["queued_at"] = time.time()
+                    self._persist(run_id)
+                    logger.info(f"[{run_id}] run queued waiting for concurrency gate key={gate_key}")
+                    # issue #809: pending ticket — bounded queue with a monotonic deadline;
+                    # expiry raises TimeoutError, caught by the handler below (run fails
+                    # visibly with terminal persistence, never waits forever)
+                    await self._gate.acquire_reserved(gate_key, ticket=str(record.get("gate_pending_ticket") or ""))
+                    gate_acquired = True
+                record["status"] = "running"
+                record["started_at"] = time.time()
+                self._persist(run_id)
+                logger.info(f"[{run_id}] run acquired concurrency gate key={gate_key}")
             # issue #157: run-level memory integration — startup recall injected into the first node / end-of-run trajectory write-back.
             # Bridge unavailable (no key configured) or switch off → behavior identical to the old version; bridge failure has zero impact on the run.
             bridge = None
@@ -1301,6 +1343,11 @@ class RunRegistry:
             record["failure_tags"] = [classify_failure(str(e))]
         finally:
             record["finished_at"] = time.time()
+            # issue #809: bounded record retention — trim oldest terminal records + task refs
+            try:
+                self._prune_terminal_records()
+            except Exception as e:
+                logger.warning(f"run record pruning failed (ignored) {run_id}: {e}")
             # issue #461: release the concurrency gate slot (cancel while queued never acquired the gate, nothing to release)
             if gate_acquired:
                 try:
@@ -3166,6 +3213,8 @@ def create_web_app(
 
     @app.post("/api/runs", status_code=202)
     async def runs_create(request: Request, body: Dict[str, Any]):
+        from ..engine.run_gate import RunAdmissionRejected
+
         workflow_def = body.get("workflow") or {}
         workflow_id = body.get("workflow_id", "")
         workflow_version = 0
@@ -3351,6 +3400,13 @@ def create_web_app(
                 except Exception as bind_err:
                     logger.warning(f"[demand] lead {lead_id} run binding failed (run still started): {bind_err}")
             return started
+        except RunAdmissionRejected as exc:
+            # issue #809: bounded admission — overload is a 429 with Retry-After, never an unbounded queue
+            raise HTTPException(
+                status_code=429,
+                detail={"code": "admission_rejected", "message": str(exc)},
+                headers={"Retry-After": str(exc.retry_after)},
+            ) from exc
         except ValueError as exc:
             # issue #135 F-2: bad edge shapes/cycles and other workflow definition errors → 400 with a readable message, not 500
             raise HTTPException(

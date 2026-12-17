@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from typing import Any, Dict
 
 logger = logging.getLogger(__name__)
@@ -34,10 +35,43 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+def _float_env(name: str, default: float) -> float:
+    raw = os.environ.get(name, "")
+    try:
+        return float(raw) if raw.strip() else default
+    except ValueError:
+        logger.warning(f"{name} invalid: {raw!r}, using {default}")
+        return default
+
+
+class RunAdmissionRejected(RuntimeError):
+    # issue #809: bounded pending queue — admission rejection carries a bounded
+    # reason and a Retry-After hint for the HTTP surface (mapped to 429 there)
+    def __init__(self, reason: str):
+        super().__init__(f"run admission rejected: {reason}")
+        self.reason = reason
+        self.retry_after = 5
+
+
 class RunGate:
-    def __init__(self, max_running: int = 0, max_per_key: int = 0):
+    def __init__(
+        self,
+        max_running: int = 0,
+        max_per_key: int = 0,
+        max_pending: int = 0,
+        max_pending_per_key: int = 0,
+        pending_ttl: float = 0.0,
+    ):
         self._max_running = max(0, int(max_running))
         self._max_per_key = max(0, int(max_per_key))
+        # issue #809: bounded pending workload — caps on queued waiters, monotonic
+        # queue deadlines, and explicit cleanup so overload can never exceed the
+        # running + pending envelope (UMA safety)
+        self._max_pending = max(0, int(max_pending))
+        self._max_pending_per_key = max(0, int(max_pending_per_key))
+        self._pending_ttl = max(0.0, float(pending_ttl))
+        self._pending: Dict[str, Dict[str, Any]] = {}
+        self._pending_seq = 0
         self._global_running = 0
         self._key_running: Dict[str, int] = {}
 
@@ -46,6 +80,9 @@ class RunGate:
         return cls(
             max_running=_int_env("FUSION_COWORK_MAX_RUNNING_RUNS", 0),
             max_per_key=_int_env("FUSION_COWORK_MAX_RUNNING_PER_KEY", 0),
+            max_pending=_int_env("FUSION_COWORK_MAX_PENDING_RUNS", 0),
+            max_pending_per_key=_int_env("FUSION_COWORK_MAX_PENDING_PER_KEY", 0),
+            pending_ttl=_float_env("FUSION_COWORK_PENDING_TTL_SECONDS", 0.0),
         )
 
     @property
@@ -69,13 +106,24 @@ class RunGate:
         self._key_running[key] = self._key_running.get(key, 0) + 1
         return True
 
-    async def acquire_reserved(self, key: str) -> None:
+    async def acquire_reserved(self, key: str, ticket: str = "") -> None:
         # wait until a slot frees up, then reserve it (queued-run path);
-        # disabled gate = unlimited slots, no-op
+        # disabled gate = unlimited slots, no-op.
+        # issue #809: a pending ticket past its monotonic queue deadline raises
+        # TimeoutError and cleans itself up — a queued run can never wait forever
         if not self.enabled:
             return
-        while not self.try_reserve(key):
-            await asyncio.sleep(_POLL_INTERVAL)
+        try:
+            while not self.try_reserve(key):
+                if ticket and self._pending_expired(ticket):
+                    self.cancel_pending(ticket)
+                    raise TimeoutError(f"run gate pending deadline exceeded key={key}")
+                await asyncio.sleep(_POLL_INTERVAL)
+        finally:
+            if ticket:
+                # promoted (slot acquired) or expired-and-cleaned — either way the
+                # pending entry must not leak
+                self.promote_pending(ticket)
 
     async def acquire(self, key: str) -> None:
         # back-compat entry: reserve now or wait for a slot
@@ -86,10 +134,49 @@ class RunGate:
         self._key_running[key] = max(0, self._key_running.get(key, 0) - 1)
         logger.debug(f"run gate released key={key} running={dict(self._key_running)}")
 
+    # ── issue #809: bounded pending admission ──────────────────────────────
+
+    def _pending_expired(self, ticket: str) -> bool:
+        entry = self._pending.get(ticket)
+        if not entry:
+            return False
+        deadline = entry.get("deadline")
+        return deadline is not None and time.monotonic() > deadline
+
+    def admit_pending(self, key: str) -> Dict[str, Any]:
+        if not self.enabled:
+            return {"admitted": False, "reason": "gate_disabled"}
+        if self._max_pending > 0 and len(self._pending) >= self._max_pending:
+            return {"admitted": False, "reason": "global_pending_saturated"}
+        if self._max_pending_per_key > 0 and self._pending_by_key().get(key, 0) >= self._max_pending_per_key:
+            return {"admitted": False, "reason": "key_pending_saturated"}
+        self._pending_seq += 1
+        ticket = f"pg-{self._pending_seq}"
+        deadline = (time.monotonic() + self._pending_ttl) if self._pending_ttl > 0 else None
+        self._pending[ticket] = {"key": key, "deadline": deadline}
+        return {"admitted": True, "ticket": ticket, "deadline": deadline}
+
+    def promote_pending(self, ticket: str) -> None:
+        self._pending.pop(ticket, None)
+
+    def cancel_pending(self, ticket: str) -> None:
+        self._pending.pop(ticket, None)
+
+    def _pending_by_key(self) -> Dict[str, int]:
+        counts: Dict[str, int] = {}
+        for entry in self._pending.values():
+            k = str(entry.get("key") or "default")
+            counts[k] = counts.get(k, 0) + 1
+        return counts
+
     def status(self) -> Dict[str, Any]:
         return {
             "enabled": self.enabled,
             "max_running": self._max_running,
             "max_per_key": self._max_per_key,
+            "max_pending": self._max_pending,
+            "max_pending_per_key": self._max_pending_per_key,
+            "pending_ttl": self._pending_ttl,
             "running_by_key": dict(self._key_running),
+            "pending_by_key": self._pending_by_key(),
         }
