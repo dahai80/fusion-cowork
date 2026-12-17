@@ -2398,6 +2398,7 @@ def create_web_app(
     demand_db_path: Optional[str] = None,
     demand_catalog_path: Optional[str] = None,
     delivery_db_path: Optional[str] = None,
+    artifacts_dir: Optional[Path] = None,
 ):
     try:
         from fastapi import FastAPI, HTTPException, Request, WebSocket
@@ -2420,6 +2421,10 @@ def create_web_app(
     except Exception as e:
         logger.warning(f"plugin load failed (ignored): {e}")
     store = WorkflowDefStore(root=store_root)
+    # issue #833: core artifact blob store — tenant-isolated streaming blobs
+    from ..artifacts.store import ArtifactStore
+
+    artifact_store = ArtifactStore(root=artifacts_dir)
     # issue #516: workflow asset discipline — versioned saves + machine-checkable
     # acceptance gates + audit trail + golden regression suite per workflow id
     from .workflow_assets import WorkflowAssetStore, canonical_digest
@@ -2865,6 +2870,7 @@ def create_web_app(
                 or request.url.path.startswith("/api/delivery/invites")
                 or request.url.path.startswith("/api/permissions")
                 or request.url.path.startswith("/api/demand/leads")
+                or request.url.path.startswith("/v1/artifacts")  # issue #833
                 or _delivery_read_ok()
             )
             if not _svc_ok:
@@ -2881,6 +2887,7 @@ def create_web_app(
             or request.url.path == "/api/dispatch"
             or request.url.path.startswith("/api/cowork/run/")  # issue #834: team_session message dispatch
             or request.url.path.startswith("/api/delivery/invites")
+            or request.url.path.startswith("/v1/artifacts")  # issue #833
             or _delivery_read_ok()
         )
         if key_info.get("key_id") == "service" and not _svc_ok:
@@ -2899,6 +2906,105 @@ def create_web_app(
             "version": _version(),
             "shell_registration": _shell_registration_state(),
         }
+
+    # ── issue #833: Core Artifact Blob Store (tenant-isolated, streaming) ──
+    def _artifact_tenant(request: Request) -> str:
+        tenant = request.headers.get("x-tenant-id", "")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", tenant or ""):
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "bad_request", "message": "X-Tenant-Id header is required (1-64 chars [A-Za-z0-9._-])"},
+            )
+        return tenant
+
+    @app.post("/v1/artifacts", status_code=201)
+    async def artifacts_upload(request: Request):
+        from ..artifacts.store import ArtifactTooLarge
+
+        tenant = _artifact_tenant(request)
+        content_type = request.headers.get("content-type", "")
+
+        async def _stream():
+            async for chunk in request.stream():
+                yield chunk
+
+        try:
+            info = await artifact_store.put(tenant, _stream(), content_type=content_type)
+        except ArtifactTooLarge as exc:
+            raise HTTPException(status_code=413, detail={"code": "artifact_too_large", "message": str(exc)}) from exc
+        return info
+
+    @app.get("/v1/artifacts/{artifact_id}")
+    async def artifacts_download(artifact_id: str, request: Request):
+        from ..artifacts.store import ArtifactForbidden, ArtifactNotFound
+
+        tenant = _artifact_tenant(request)
+        try:
+            meta = artifact_store.meta(artifact_id, tenant)
+        except ArtifactNotFound as exc:
+            raise HTTPException(status_code=404, detail={"code": "not_found", "message": "artifact not found"}) from exc
+        except ArtifactForbidden as exc:
+            raise HTTPException(
+                status_code=403, detail={"code": "forbidden", "message": "cross-tenant artifact access denied"}
+            ) from exc
+
+        async def _iter():
+            async for chunk in artifact_store.read_chunks(artifact_id, tenant):
+                yield chunk
+
+        return StreamingResponse(
+            _iter(),
+            media_type=meta.get("content_type") or "application/octet-stream",
+            headers={
+                "Content-Length": str(meta["size"]),
+                "X-Artifact-Sha256": meta["sha256"],
+            },
+        )
+
+    @app.get("/v1/artifacts/{artifact_id}/meta")
+    async def artifacts_meta(artifact_id: str, request: Request):
+        from ..artifacts.store import ArtifactForbidden, ArtifactNotFound
+
+        tenant = _artifact_tenant(request)
+        try:
+            meta = artifact_store.meta(artifact_id, tenant)
+        except ArtifactNotFound as exc:
+            raise HTTPException(status_code=404, detail={"code": "not_found", "message": "artifact not found"}) from exc
+        except ArtifactForbidden as exc:
+            raise HTTPException(
+                status_code=403, detail={"code": "forbidden", "message": "cross-tenant artifact access denied"}
+            ) from exc
+        return meta
+
+    @app.delete("/v1/artifacts/{artifact_id}")
+    async def artifacts_delete(artifact_id: str, request: Request):
+        from ..artifacts.store import ArtifactForbidden, ArtifactNotFound
+
+        tenant = _artifact_tenant(request)
+        try:
+            return artifact_store.delete(artifact_id, tenant)
+        except ArtifactNotFound as exc:
+            raise HTTPException(status_code=404, detail={"code": "not_found", "message": "artifact not found"}) from exc
+        except ArtifactForbidden as exc:
+            raise HTTPException(
+                status_code=403, detail={"code": "forbidden", "message": "cross-tenant artifact access denied"}
+            ) from exc
+
+    @app.post("/v1/artifacts/{artifact_id}/claim")
+    async def artifacts_claim(artifact_id: str, request: Request):
+        # claim pins an artifact against the orphan TTL GC — the consumer
+        # attaches it to a durable record and calls claim right after
+        from ..artifacts.store import ArtifactForbidden, ArtifactNotFound
+
+        tenant = _artifact_tenant(request)
+        try:
+            return artifact_store.claim(artifact_id, tenant)
+        except ArtifactNotFound as exc:
+            raise HTTPException(status_code=404, detail={"code": "not_found", "message": "artifact not found"}) from exc
+        except ArtifactForbidden as exc:
+            raise HTTPException(
+                status_code=403, detail={"code": "forbidden", "message": "cross-tenant artifact access denied"}
+            ) from exc
 
     @app.get("/api/nodes")
     async def nodes_list():
