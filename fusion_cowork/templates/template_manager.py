@@ -1945,6 +1945,63 @@ def _office_fsm_templates() -> List[Dict[str, Any]]:
 BUILTIN_TEMPLATES.extend(_office_fsm_templates())
 
 
+def _team_session_template() -> List[Dict[str, Any]]:
+    # issue #834: resident team-session workflow — one team_call node per studio
+    # turn. Single Control Plane split: agent-studio owns the task store and
+    # conversation persistence; cowork owns execution. Follow-up messages are
+    # dispatched via POST /api/cowork/run/{run_id}/messages, which re-assembles
+    # this template per turn and binds the run to the session via labels.
+    return [
+        {
+            "id": "team_session",
+            "name": "Team session",
+            "description": (
+                "Resident team session: one studio turn executed as a team_call; "
+                "follow-up messages dispatch via /api/cowork/run/{run_id}/messages"
+            ),
+            "category": "team",
+            "tags": ["team", "session", "studio", "team_call"],
+            "icon": "team",
+            "difficulty": "beginner",
+            "estimated_time": "1 minute",
+            "needs_ai": True,
+            "params": {
+                "type": "object",
+                "properties": {
+                    "team_id": {"type": "string", "description": "Team id the session talks to"},
+                    "message": {"type": "string", "description": "Turn message, becomes the task description"},
+                    "member": {"type": "string", "default": ""},
+                    "task_title": {"type": "string", "default": ""},
+                    "mode": {"type": "string", "default": "run"},
+                },
+            },
+            "workflow": {
+                "name": "Team session",
+                "description": "One studio turn executed as a team_call",
+                "nodes": [
+                    {
+                        "id": "SESSION",
+                        "name": "team_call",
+                        "config": {
+                            "params": {
+                                "team": "${param.team_id}",
+                                "member": "${param.member}",
+                                "mode": "${param.mode}",
+                                "task_title": "${param.task_title}",
+                                "task_desc": "${param.message}",
+                            }
+                        },
+                    }
+                ],
+                "edges": [],
+            },
+        }
+    ]
+
+
+BUILTIN_TEMPLATES.extend(_team_session_template())
+
+
 def _substitute_params(value: Any, params: Dict[str, Any]) -> Any:
     # issue #287: recursively substitute ${param.X} placeholders in node config — unmatched
     # placeholders stay literal (WARNING logged for observability); failing assembly when a

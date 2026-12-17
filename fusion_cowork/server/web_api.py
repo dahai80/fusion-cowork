@@ -2861,6 +2861,7 @@ def create_web_app(
             _svc_ok = (
                 request.url.path.startswith("/api/runs")
                 or request.url.path == "/api/dispatch"
+                or request.url.path.startswith("/api/cowork/run/")  # issue #834: team_session message dispatch
                 or request.url.path.startswith("/api/delivery/invites")
                 or request.url.path.startswith("/api/permissions")
                 or request.url.path.startswith("/api/demand/leads")
@@ -2878,6 +2879,7 @@ def create_web_app(
         _svc_ok = (
             request.url.path.startswith("/api/runs")
             or request.url.path == "/api/dispatch"
+            or request.url.path.startswith("/api/cowork/run/")  # issue #834: team_session message dispatch
             or request.url.path.startswith("/api/delivery/invites")
             or _delivery_read_ok()
         )
@@ -3413,6 +3415,97 @@ def create_web_app(
                 status_code=400,
                 detail={"code": "bad_request", "message": f"工作流定义无效: {exc}"},  # i18n: user-facing
             ) from exc
+
+    # ── issue #834: team_session resident workflow — studio sends each conversation
+    # turn here; cowork executes it as a follow-up team_call run bound to the session
+    # via labels (studio owns persistence, cowork owns execution — Single Control Plane)
+    @app.post("/api/cowork/run/{run_id}/messages", status_code=202)
+    async def team_session_message(run_id: str, request: Request, body: Dict[str, Any]):
+        payload = body if isinstance(body, dict) else {}
+        message = str(payload.get("message") or "").strip()
+        if not message:
+            logger.warning("team session message rejected: message is required")
+            raise HTTPException(status_code=400, detail={"code": "bad_request", "message": "message is required"})
+        record = runs.get(run_id)
+        if not record:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "not_found", "message": f"运行不存在: {run_id}"},  # i18n: user-facing
+            )
+        wf_id = str(record.get("workflow_id") or "")
+        session_labels = record.get("labels") or {}
+        if wf_id != "team_session" and session_labels.get("kind") != "team_session":
+            logger.warning(f"team session message rejected: run {run_id} is not a team_session run")
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "not_a_team_session",
+                    "message": f"run {run_id} is not a team_session run",
+                },
+            )
+        # team binding: body override wins, else the resident run's assembled team param
+        team_id = str(payload.get("team_id") or "").strip()
+        if not team_id:
+            try:
+                team_id = str(
+                    (((record.get("workflow_def") or {}).get("nodes") or {}).get("SESSION") or {})
+                    .get("config", {})
+                    .get("params", {})
+                    .get("team", "")
+                ).strip()
+            except AttributeError:
+                team_id = ""
+        if not team_id:
+            logger.warning(f"team session message rejected: team_id unresolvable for run {run_id}")
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "team_id_required",
+                    "message": "team_id could not be resolved from the session run",
+                },
+            )
+        member = str(payload.get("member") or "").strip()
+        task_title = str(payload.get("task_title") or "").strip() or message[:80]
+        param_values = {
+            "team_id": team_id,
+            "message": message,
+            "member": member,
+            "task_title": task_title,
+            "mode": "run",
+        }
+        wf = _tpl_manager().template_to_workflow("team_session", param_values=param_values)
+        if wf is None:
+            raise HTTPException(
+                status_code=500,
+                detail={"code": "template_missing", "message": "team_session template missing"},
+            )
+        errors = wf.validate()
+        if errors:
+            raise HTTPException(status_code=500, detail={"code": "invalid_workflow", "message": "; ".join(errors)})
+        # issue #823: bounded safe trace id — session turns stay on the session's trace when the caller forwards it
+        inbound_trace = request.headers.get("x-trace-id", "")
+        trace_id = inbound_trace if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", inbound_trace) else uuid.uuid4().hex
+        message_input = {"message": message, "member": member, "session_run": run_id, "trace_id": trace_id}
+        from ..auth.identity_propagation import extract_identity_token
+
+        identity_token = extract_identity_token({k.lower(): v for k, v in request.headers.items()})
+        started = runs.start(
+            wf.to_dict(),
+            workflow_id="team_session",
+            workflow_name="Team session",
+            memory=True,
+            message_input=message_input,
+            source="team-session-message",
+            trace_id=trace_id,
+            labels={"kind": "team_session", "session_run": run_id},
+            identity_token=identity_token,
+        )
+        started["session_run_id"] = run_id
+        logger.info(
+            f"team session turn dispatched: session={run_id} run={started.get('run_id')} "
+            f"trace_id={trace_id} team={team_id}"
+        )
+        return started
 
     @app.get("/api/runs")
     async def runs_list(space_id: str = ""):
