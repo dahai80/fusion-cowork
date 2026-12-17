@@ -1,3 +1,20 @@
+---
+doc_id: fusion-cowork/guide
+product: fusion-cowork
+class: platform
+entry: developer
+doc_type: guide
+title: Issue #823 office_research_deck implementation plan
+audience: maintainers
+status: stable
+version: 0.5.185
+updated: 2026-12-17
+owner: @dahai80
+source_of_truth:
+  - docs/superpowers/plans/2026-12-16-deck-site-dispatch-823.md
+issue: 823
+---
+
 # Issue #823 — `office_research_deck` Workflow Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

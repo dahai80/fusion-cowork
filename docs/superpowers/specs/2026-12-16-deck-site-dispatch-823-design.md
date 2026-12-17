@@ -1,8 +1,17 @@
 ---
-doc_id: deck-site-dispatch-823-design
+doc_id: fusion-cowork/guide
 product: fusion-cowork
-status: approved
-source_of_truth: docs/superpowers/specs/2026-12-16-deck-site-dispatch-823-design.md
+class: platform
+entry: developer
+doc_type: guide
+title: Issue #823 deck-site dispatch design spec
+audience: maintainers
+status: stable
+version: 0.5.185
+updated: 2026-12-17
+owner: @dahai80
+source_of_truth:
+  - docs/superpowers/specs/2026-12-16-deck-site-dispatch-823-design.md
 issue: 823
 ---
 
