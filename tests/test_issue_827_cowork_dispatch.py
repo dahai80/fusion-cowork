@@ -279,3 +279,87 @@ async def test_team_call_add_task_without_trace_context_leaves_payload_unchanged
     res = await node.execute({})
     assert res.status.value == "success"
     assert "trace_context" not in board.add_task_calls[0]
+
+
+@pytest.mark.asyncio
+async def test_desk_workflows_lists_first_batch():
+    from fusion_cowork.server.desk_rpc import DeskRPCServer
+
+    rpc = DeskRPCServer()
+    out = await rpc._handle_cowork_workflows_list({})
+    ids = {w["workflow_id"] for w in out["workflows"]}
+    assert ids >= FIRST_BATCH
+    assert out["count"] == len(out["workflows"])
+    entry = next(w for w in out["workflows"] if w["workflow_id"] == "multi_step_research")
+    assert entry["name"]
+
+
+@pytest.mark.asyncio
+async def test_desk_dispatch_starts_background_run():
+    from unittest.mock import AsyncMock, patch
+
+    from fusion_cowork.server.desk_rpc import DeskRPCServer
+    from fusion_cowork.server.web_api import RunRegistry
+
+    rpc = DeskRPCServer()
+    rpc._dispatch_registry = None
+    with patch.object(RunRegistry, "_execute", new_callable=AsyncMock):
+        out = await rpc._handle_cowork_dispatch(
+            {
+                "workflow_id": "multi_step_research",
+                "params": {"query": "q", "max_results": 5},
+                "trace_context": {"work_item_id": "wi-1"},
+            }
+        )
+    assert out["run_id"].startswith("run_")
+    assert out["events_url"].endswith(f"/api/runs/{out['run_id']}/events")
+    record = await rpc._handle_cowork_run_status({"run_id": out["run_id"]})
+    assert record["run_id"] == out["run_id"]
+    assert record["trace_context"] == {"work_item_id": "wi-1"}
+
+
+@pytest.mark.asyncio
+async def test_desk_dispatch_unknown_workflow():
+    from fusion_cowork.server.desk_rpc import DeskRPCServer
+
+    rpc = DeskRPCServer()
+    out = await rpc._handle_cowork_dispatch({"workflow_id": "Office_Research_Deck", "params": {}})
+    assert out["code"] == "unknown_workflow"
+
+
+@pytest.mark.asyncio
+async def test_desk_run_status_returns_deck_state(monkeypatch, tmp_path):
+    from fusion_cowork.deck_pipeline.adapters.run_state_store import CoworkRunStateStore
+    from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
+    from fusion_cowork.server.desk_rpc import DeskRPCServer
+
+    monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
+    rid = "run_deckprobe01"
+    store = CoworkRunStateStore(run_id=rid)
+    await store.save(DeckJobState(job_id="j1", user_prompt="p", state=JobState.GATE_RESEARCH))
+
+    rpc = DeskRPCServer()
+    from unittest.mock import AsyncMock, patch
+
+    from fusion_cowork.server.web_api import RunRegistry
+
+    rpc._dispatch_registry = None
+    with patch.object(RunRegistry, "_execute", new_callable=AsyncMock):
+        started = await rpc._handle_cowork_dispatch(
+            {"workflow_id": "multi_step_research", "params": {"query": "q", "max_results": 5}}
+        )
+    rid = started["run_id"]
+    assert rid.startswith("run_")
+    store = CoworkRunStateStore(run_id=rid)
+    await store.save(DeckJobState(job_id="j1", user_prompt="p", state=JobState.GATE_RESEARCH))
+    status = await rpc._handle_cowork_run_status({"run_id": rid})
+    assert status["deck_state"] == "GATE_RESEARCH"
+
+
+@pytest.mark.asyncio
+async def test_desk_run_status_unknown_run():
+    from fusion_cowork.server.desk_rpc import DeskRPCServer
+
+    rpc = DeskRPCServer()
+    out = await rpc._handle_cowork_run_status({"run_id": "run_missing0001"})
+    assert out["code"] == "run_not_found"

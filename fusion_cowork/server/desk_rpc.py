@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import traceback
 from datetime import datetime
@@ -103,6 +104,8 @@ class DeskRPCServer:
         # when None, use the local static identity (local_user / default tenant).
         self._principal_resolver = principal_resolver
         self._orchestrator = None
+        # issue #827: lazily-built RunRegistry backing cowork.dispatch / cowork.run.status
+        self._dispatch_registry = None
         self._presence_manager = None
         self._collab_hub = None
         self._collab_sessions: Dict[str, Dict[str, Any]] = {}
@@ -275,6 +278,10 @@ class DeskRPCServer:
             # Cross-product integration — fusion-projects relay (ST→project-svc→cowork)
             "cowork.trigger": self._handle_cowork_trigger,
             "cowork.status": self._handle_cowork_status,
+            # issue #827: generic dispatch surface for console/site consumers
+            "cowork.workflows.list": self._handle_cowork_workflows_list,
+            "cowork.dispatch": self._handle_cowork_dispatch,
+            "cowork.run.status": self._handle_cowork_run_status,
             # Collaboration space - Artifact permissions
             "desk.space.artifact.create": self._handle_space_artifact_create,
             "desk.space.artifact.get": self._handle_space_artifact_get,
@@ -2391,6 +2398,124 @@ class DeskRPCServer:
             return {"error": "task_id 必填"}
         logger.info(f"cowork.status task={task_id}")
         return {"task_id": task_id, "status": "completed"}
+
+    # ── issue #827: generic dispatch surface ──
+
+    def _get_dispatch_registry(self):
+        if self._dispatch_registry is None:
+            from .web_api import RunRegistry
+
+            self._dispatch_registry = RunRegistry(self._get_engine(), event_emitter=self._event_emitter)
+        return self._dispatch_registry
+
+    async def _handle_cowork_workflows_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from ..templates import TemplateManager
+
+        # registry = builtin templates carrying a workflow body (dispatchable definitions)
+        workflows = [
+            {
+                "workflow_id": t.get("id", ""),
+                "name": t.get("name", ""),
+                "description": t.get("description", ""),
+                "category": t.get("category", ""),
+            }
+            for t in TemplateManager().list_templates()
+            if t.get("workflow")
+        ]
+        return {"workflows": workflows, "count": len(workflows)}
+
+    async def _handle_cowork_dispatch(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        import uuid as _uuid
+
+        from ..engine import Workflow
+        from ..templates import TemplateManager
+        from .web_api import _events_url
+
+        workflow_id = str(params.get("workflow_id", ""))
+        tpl_params = params.get("params")
+        if tpl_params is None:
+            tpl_params = {}
+        if not isinstance(tpl_params, dict):
+            return {"error": "params must be a JSON object", "code": "bad_request"}
+        trace_context = params.get("trace_context")
+        if trace_context is not None and not isinstance(trace_context, dict):
+            return {"error": "trace_context must be a JSON object", "code": "bad_request"}
+        trace_context = dict(trace_context or {})
+        tpl = TemplateManager().get_template(workflow_id)
+        if tpl is None or not tpl.get("workflow"):
+            return {"error": f"workflow_id not registered: {workflow_id}", "code": "unknown_workflow"}
+        param_values = dict(tpl_params)
+        param_values.setdefault("trace_context", trace_context)
+        try:
+            wf = TemplateManager().template_to_workflow(workflow_id, param_values=param_values)
+            errors = wf.validate()
+        except Exception as e:
+            logger.error("cowork.dispatch assembly failed workflow=%s: %s", workflow_id, e)
+            return {"error": str(e), "code": "invalid_workflow"}
+        if errors:
+            return {"error": "; ".join(errors), "code": "invalid_workflow"}
+        assembled = wf.to_dict() if isinstance(wf, Workflow) else wf
+        if "${param." in json.dumps(assembled, ensure_ascii=False):
+            return {"error": "required template params missing (${param.*} unresolved)", "code": "params_missing"}
+        trace_id = str(params.get("trace_id", "") or "")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", trace_id or ""):
+            trace_id = _uuid.uuid4().hex
+        message_input = {"trace_id": trace_id}
+        if trace_context:
+            message_input["trace_context"] = trace_context
+        started = self._get_dispatch_registry().start(
+            assembled,
+            workflow_id=workflow_id,
+            workflow_name=str(tpl.get("name", workflow_id)),
+            message_input=message_input,
+            source="cowork-dispatch",
+            labels={"kind": workflow_id},
+            trace_id=trace_id,
+            trace_context=trace_context,
+        )
+        started["events_url"] = _events_url(started.get("run_id", ""))
+        logger.info(f"cowork.dispatch: workflow_id={workflow_id} run_id={started.get('run_id')} trace_id={trace_id}")
+        return started
+
+    async def _handle_cowork_run_status(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        run_id = str(params.get("run_id", ""))
+        if not run_id:
+            return {"error": "run_id is required", "code": "bad_request"}
+        record = self._get_dispatch_registry().get(run_id)
+        if not record:
+            return {"error": f"run not found: {run_id}", "code": "run_not_found"}
+        deck_state = await self._deck_state_for_run(run_id)
+        return {
+            "run_id": run_id,
+            "status": record.get("status", ""),
+            "workflow_id": record.get("workflow_id", ""),
+            "trace_id": record.get("trace_id", ""),
+            "trace_context": dict(record.get("trace_context") or {}),
+            "deck_state": deck_state,
+        }
+
+    async def _deck_state_for_run(self, run_id: str) -> str:
+        # issue #827: deck JobState surface for deck-backed runs — latest state file for this run_id, empty when the run is not a deck pipeline
+        import pathlib
+
+        base = (
+            pathlib.Path(os.environ.get("FUSION_COWORK_WEB_DIR", ""))
+            if os.environ.get("FUSION_COWORK_WEB_DIR")
+            else pathlib.Path.home() / ".fusion-cowork" / "web"
+        )
+        deck_dir = base / "deck_states"
+        try:
+            candidates = sorted(deck_dir.glob(f"{run_id}_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            return ""
+        if not candidates:
+            return ""
+        try:
+            data = json.loads(candidates[0].read_text(encoding="utf-8"))
+            return str(data.get("state", ""))
+        except (OSError, ValueError) as e:
+            logger.warning("cowork.run.status deck_state read failed run=%s: %s", run_id, e)
+            return ""
 
     # ── Artifact permission handlers ──
 
