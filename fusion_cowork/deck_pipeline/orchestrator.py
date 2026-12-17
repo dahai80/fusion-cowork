@@ -8,6 +8,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from . import uma
 from .ports import AgentStudioPort, HarnessGatePort, OfficeMCPPort, StateStorePort
 from .state import (
     TERMINAL_STATES,
@@ -196,13 +197,29 @@ class DeckOrchestrator:
         return JobState.DELIVERED_DEGRADED
 
     async def _on_visual_review(self, state: DeckJobState) -> JobState:
+        # issue #830: UMA stagger — wait for soffice workers to exit and the
+        # free-memory floor to hold before the VLM loads; on pressure, bypass
+        # via the existing L2 degradation instead of OOM-thrashing the host.
+        lease: uma.MemoryLease | None = None
+        if uma.enabled():
+            lease = uma.MemoryLease(job_id=state.job_id)
+            try:
+                await lease.__aenter__()
+            except uma.MemoryPressureError as exc:
+                logger.warning(f"deck VLM window unavailable (uma stagger): job={state.job_id} error={exc}")
+                self._flag(state, "L2_VLM_UNAVAILABLE_BYPASSED")
+                return JobState.DELIVERED_DEGRADED
         try:
-            vlm_report, tokens = await self._studio.run_visual_qa(state.job_id, state.pending_previews)
-            state.used_tokens += tokens
-        except Exception as exc:
-            logger.warning(f"deck VLM unavailable: job={state.job_id} error={exc}")
-            self._flag(state, "L2_VLM_UNAVAILABLE_BYPASSED")
-            return JobState.DELIVERED_DEGRADED
+            try:
+                vlm_report, tokens = await self._studio.run_visual_qa(state.job_id, state.pending_previews)
+                state.used_tokens += tokens
+            except Exception as exc:
+                logger.warning(f"deck VLM unavailable: job={state.job_id} error={exc}")
+                self._flag(state, "L2_VLM_UNAVAILABLE_BYPASSED")
+                return JobState.DELIVERED_DEGRADED
+        finally:
+            if lease is not None:
+                await lease.__aexit__(None, None, None)
         gate = await self._harness.eval_visual(state.job_id, state.pending_previews, vlm_report)
         composite = round(0.5 * state.last_static_score + 0.5 * gate.visual_score, 4)
         self._maybe_update_best_revision(state, score=composite, warning_count=len(state.last_diagnostics))
