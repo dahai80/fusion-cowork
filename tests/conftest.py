@@ -1,6 +1,11 @@
+import asyncio
+import gc
 import os
 import tempfile
+import warnings
+import weakref
 
+import aiosqlite
 import pytest
 
 from fusion_cowork import config_center as _cc_mod
@@ -60,3 +65,85 @@ def _isolate_web_state_dir(monkeypatch, tmp_path):
     # approvals). Redirect the web state dir per test via the env override
     # both stores honor.
     monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path / "webstate"))
+
+
+# issue #839: aiosqlite connections a test abandons are GC'd after their owning event loop
+# already closed; Connection.__del__ + the worker thread then raise "RuntimeError: Event
+# loop is closed" and CI shows ##[error] annotations even on green runs (39 annotations
+# across the PR #825 Ubuntu shards). Suite-wide hygiene: track every connection opened
+# through aiosqlite.connect, and at each test's teardown close the survivors whose owning
+# loop is dead (or unbound) on a fresh loop, before their worker thread can hit the dead
+# loop. Connections owned by still-running loops are left to their owners.
+_AIOSQLITE_TRACKED: list[tuple[weakref.ReferenceType, object | None]] = []
+_AIOSQLITE_REAL_CONNECT = aiosqlite.connect
+
+
+async def _hygiene_close(conn, timeout: float = 5.0) -> bool:
+    try:
+        await asyncio.wait_for(conn.close(), timeout)
+        return True
+    except Exception:
+        return False
+
+
+def _aiosqlite_survivors(
+    tracked: list[tuple[weakref.ReferenceType, object | None]],
+) -> list[object]:
+    # A connection needs the finalizer only when its owning loop is gone or unbound and
+    # the sqlite handle is still open (_connection is None after a real close()).
+    survivors = []
+    for ref, loop in tracked:
+        conn = ref()
+        if conn is None:
+            continue
+        if getattr(conn, "_connection", None) is None:
+            continue
+        if loop is not None and not loop.is_closed():
+            continue
+        survivors.append(conn)
+    return survivors
+
+
+def _aiosqlite_connect_tracked(*args, **kwargs):
+    # aiosqlite.connect() returns a Connection object that is BOTH awaitable and
+    # an async context manager (async with aiosqlite.connect(...) works without
+    # await). The tracker must stay transparent: sync wrapper returning the real
+    # Connection. The owning loop is captured best-effort at call time; a call
+    # outside a running loop records None and the sweep closes it as unbound.
+    conn = _AIOSQLITE_REAL_CONNECT(*args, **kwargs)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    _AIOSQLITE_TRACKED.append((weakref.ref(conn), loop))
+    return conn
+
+
+def _hygiene_sweep() -> int:
+    # Close every tracked survivor on a fresh loop; returns the survivor count.
+    survivors = _aiosqlite_survivors(_AIOSQLITE_TRACKED)
+    _AIOSQLITE_TRACKED.clear()
+    if not survivors:
+        return 0
+
+    async def _close_all():
+        for conn in survivors:
+            await _hygiene_close(conn)
+
+    asyncio.run(_close_all())
+    gc.collect()
+    warnings.warn(
+        f"issue #839 hygiene: closed {len(survivors)} abandoned aiosqlite connection(s) at test teardown",
+        pytest.PytestWarning,
+        stacklevel=1,
+    )
+    return len(survivors)
+
+
+@pytest.fixture(autouse=True)
+def _hygiene_close_aiosqlite_connections():
+    _AIOSQLITE_TRACKED.clear()
+    aiosqlite.connect = _aiosqlite_connect_tracked
+    yield
+    aiosqlite.connect = _AIOSQLITE_REAL_CONNECT
+    _hygiene_sweep()
