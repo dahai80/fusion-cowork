@@ -1884,3 +1884,23 @@ async def test_verify_deck_artifact_rejects_malformed_best_revision():
         assert missing_deck_id.data["passed"] is False
     finally:
         NodeRegistry.restore(snap)
+
+
+async def test_studio_adapter_default_model_prefers_fusion_mlx_model(monkeypatch):
+    # issue #823: gateway keys may not allow the "default" alias (production 403
+    # "model not allowed for this key") — adapter default model must honor
+    # FUSION_MLX_MODEL before falling back to "default".
+    from fusion_cowork.deck_pipeline.adapters import studio_http
+
+    monkeypatch.delenv("FUSION_MLX_MODEL", raising=False)
+    assert studio_http._default_model() == "default"
+    monkeypatch.setenv("FUSION_MLX_MODEL", "glm-5.3-flash")
+    assert studio_http._default_model() == "glm-5.3-flash"
+    monkeypatch.setenv("FUSION_MLX_MODEL", "   ")
+    assert studio_http._default_model() == "default"
+
+    monkeypatch.setenv("FUSION_MLX_MODEL", "glm-5.3-flash")
+    adapter = studio_http.StudioHttpAdapter(mlx_client=object())
+    assert adapter._model == "glm-5.3-flash"
+    adapter_explicit = studio_http.StudioHttpAdapter(model="glm-5", mlx_client=object())
+    assert adapter_explicit._model == "glm-5"
