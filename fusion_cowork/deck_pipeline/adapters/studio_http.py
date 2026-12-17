@@ -176,4 +176,6 @@ class StudioHttpAdapter(AgentStudioPort):
 def _default_mlx_url() -> str:
     import os
 
-    return os.environ.get("FUSION_MLX_URL", "http://127.0.0.1:11432")
+    # issue #843: gateway OpenAI surface lives under /v1 — FusionMLXClient
+    # appends only /chat/completions, so a bare gateway root yields 404 "no route".
+    return os.environ.get("FUSION_MLX_URL", "http://127.0.0.1:11432/v1")

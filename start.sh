@@ -567,6 +567,15 @@ do_doctor() {
     # Check fusion-gateway (netlayer, 反代 fusion-mlx)
     if curl -sf http://127.0.0.1:11432/v1/models >/dev/null 2>&1; then
         printf "${GREEN}✓${NC} Fusion-Gateway: reachable on port 11432 (netlayer → fusion-mlx)\n"
+        # issue #844: deck pipeline LLM calls are outbound to the gateway and
+        # need FUSION_CLIENT_KEY (a gateway auth.api_keys[] entry) — distinct
+        # from the inbound web plane key FUSION_COWORK_WEB_API_KEY.
+        if [[ -z "${FUSION_CLIENT_KEY:-}" ]]; then
+            printf "${YELLOW}!${NC} FUSION_CLIENT_KEY unset: deck pipeline LLM calls (StudioHttpAdapter) will fail with Missing API key\n"
+            printf "  Set FUSION_CLIENT_KEY to a fusion-gateway auth.api_keys[] client key (NOT the cowork web key FUSION_COWORK_WEB_API_KEY)\n"
+        else
+            printf "${GREEN}✓${NC} FUSION_CLIENT_KEY set (outbound gateway auth for deck pipeline)\n"
+        fi
     else
         printf "${YELLOW}!${NC} Fusion-Gateway: not reachable on port 11432 (netlayer → fusion-mlx)\n"
     fi
