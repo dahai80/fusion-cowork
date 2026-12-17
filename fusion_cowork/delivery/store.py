@@ -12,8 +12,9 @@ import logging
 import os
 import secrets
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 import aiosqlite
 
@@ -78,6 +79,12 @@ CREATE TABLE IF NOT EXISTS delivery_audit (
     prev_hash TEXT NOT NULL DEFAULT '',
     entry_hash TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS order_journal_projection (
+    order_no TEXT PRIMARY KEY,
+    last_event_seq INTEGER NOT NULL DEFAULT 0,
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    updated_at REAL NOT NULL DEFAULT 0
+);
 """
 
 
@@ -89,6 +96,7 @@ class OrderStore:
     def __init__(self, db_path: str = ""):
         self._path = db_path or default_db_path()
         self._db: Optional[aiosqlite.Connection] = None
+        self._tx_depth = 0
 
     async def connect(self) -> None:
         self._db = await aiosqlite.connect(self._path)
@@ -138,6 +146,26 @@ class OrderStore:
             raise RuntimeError("OrderStore not connected")
         return self._db
 
+    # ── explicit transaction API (issue #859) ──
+    # BEGIN IMMEDIATE wrapper so multi-write sequences (projection + audit
+    # append) commit atomically: a crash mid-sequence rolls back BOTH.
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        db = self.db()
+        await db.execute("BEGIN IMMEDIATE")
+        self._tx_depth += 1
+        try:
+            yield
+        except BaseException:
+            self._tx_depth -= 1
+            await db.rollback()
+            raise
+        else:
+            self._tx_depth -= 1
+            if self._tx_depth == 0:
+                await db.commit()
+
     # ── audit (sha256 chain, tamper-evident) ──
 
     async def audit(self, order_no: str, action: str, detail: Dict[str, Any]) -> None:
@@ -151,7 +179,10 @@ class OrderStore:
             "INSERT INTO delivery_audit(ts, order_no, action, detail, prev_hash, entry_hash) VALUES(?,?,?,?,?,?)",
             (ts, order_no, action, json.dumps(detail, ensure_ascii=False), prev, entry),
         )
-        await self.db().commit()
+        # issue #859: inside an explicit transaction the commit belongs to the
+        # transaction() wrapper — committing here would break atomicity
+        if self._tx_depth == 0:
+            await self.db().commit()
 
     async def audit_verify(self) -> bool:
         prev = ""
@@ -172,6 +203,53 @@ class OrderStore:
                     return False
                 prev = r["entry_hash"]
         return True
+
+    # ── journal replay projection (issue #859) ──
+
+    async def apply_projection(self, order_no: str, steps: List[Dict[str, Any]], last_event_seq: int) -> bool:
+        # persist the replayed journal projection + audit append in ONE
+        # transaction; idempotent by event_seq watermark (older/equal replay
+        # is a no-op). Returns True when a new watermark was written.
+        async with self.db().execute(
+            "SELECT last_event_seq FROM order_journal_projection WHERE order_no=?", (order_no,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is not None and int(row["last_event_seq"]) >= int(last_event_seq):
+            logger.debug(f"projection replay skipped (watermark): order={order_no} seq={last_event_seq}")
+            return False
+        async with self.transaction():
+            await self.db().execute(
+                "INSERT INTO order_journal_projection(order_no, last_event_seq, steps_json, updated_at) "
+                "VALUES(?,?,?,?) ON CONFLICT(order_no) DO UPDATE SET last_event_seq=?, steps_json=?, updated_at=?",
+                (
+                    order_no,
+                    int(last_event_seq),
+                    json.dumps(steps, ensure_ascii=False, default=str),
+                    time.time(),
+                    int(last_event_seq),
+                    json.dumps(steps, ensure_ascii=False, default=str),
+                    time.time(),
+                ),
+            )
+            await self.audit(
+                order_no, "journal_projection_applied", {"last_event_seq": int(last_event_seq), "steps": len(steps)}
+            )
+        logger.info(f"journal projection applied: order={order_no} seq={last_event_seq} steps={len(steps)}")
+        return True
+
+    async def projection_state(self, order_no: str) -> Optional[Dict[str, Any]]:
+        async with self.db().execute(
+            "SELECT last_event_seq, steps_json, updated_at FROM order_journal_projection WHERE order_no=?", (order_no,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "order_no": order_no,
+            "last_event_seq": int(row["last_event_seq"]),
+            "steps": json.loads(row["steps_json"]) if row["steps_json"] else [],
+            "updated_at": float(row["updated_at"]),
+        }
 
     # ── orders ──
 
