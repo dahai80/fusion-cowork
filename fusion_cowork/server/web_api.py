@@ -2870,9 +2870,7 @@ def create_web_app(
         try:
             info = await artifact_store.put(tenant, _stream(), content_type=content_type)
         except ArtifactTooLarge as exc:
-            raise HTTPException(
-                status_code=413, detail={"code": "artifact_too_large", "message": str(exc)}
-            ) from exc
+            raise HTTPException(status_code=413, detail={"code": "artifact_too_large", "message": str(exc)}) from exc
         return info
 
     @app.get("/v1/artifacts/{artifact_id}")
@@ -2883,9 +2881,7 @@ def create_web_app(
         try:
             meta = artifact_store.meta(artifact_id, tenant)
         except ArtifactNotFound as exc:
-            raise HTTPException(
-                status_code=404, detail={"code": "not_found", "message": "artifact not found"}
-            ) from exc
+            raise HTTPException(status_code=404, detail={"code": "not_found", "message": "artifact not found"}) from exc
         except ArtifactForbidden as exc:
             raise HTTPException(
                 status_code=403, detail={"code": "forbidden", "message": "cross-tenant artifact access denied"}
@@ -2912,9 +2908,7 @@ def create_web_app(
         try:
             meta = artifact_store.meta(artifact_id, tenant)
         except ArtifactNotFound as exc:
-            raise HTTPException(
-                status_code=404, detail={"code": "not_found", "message": "artifact not found"}
-            ) from exc
+            raise HTTPException(status_code=404, detail={"code": "not_found", "message": "artifact not found"}) from exc
         except ArtifactForbidden as exc:
             raise HTTPException(
                 status_code=403, detail={"code": "forbidden", "message": "cross-tenant artifact access denied"}
@@ -2929,9 +2923,7 @@ def create_web_app(
         try:
             return artifact_store.delete(artifact_id, tenant)
         except ArtifactNotFound as exc:
-            raise HTTPException(
-                status_code=404, detail={"code": "not_found", "message": "artifact not found"}
-            ) from exc
+            raise HTTPException(status_code=404, detail={"code": "not_found", "message": "artifact not found"}) from exc
         except ArtifactForbidden as exc:
             raise HTTPException(
                 status_code=403, detail={"code": "forbidden", "message": "cross-tenant artifact access denied"}
@@ -2947,14 +2939,11 @@ def create_web_app(
         try:
             return artifact_store.claim(artifact_id, tenant)
         except ArtifactNotFound as exc:
-            raise HTTPException(
-                status_code=404, detail={"code": "not_found", "message": "artifact not found"}
-            ) from exc
+            raise HTTPException(status_code=404, detail={"code": "not_found", "message": "artifact not found"}) from exc
         except ArtifactForbidden as exc:
             raise HTTPException(
                 status_code=403, detail={"code": "forbidden", "message": "cross-tenant artifact access denied"}
             ) from exc
-
 
     @app.get("/api/nodes")
     async def nodes_list():
