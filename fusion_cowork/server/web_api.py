@@ -7129,6 +7129,16 @@ def create_web_app(
         }
 
     # ── W18 usage/quota indicator — space-domain counts + QuotaEnforcer quotas (migration doc §6 P3) ──
+    # issue #828: orchestration capability axis — per-workflow metrics from
+    # run telemetry (steps-to-goal, retry fan-out, gate latency, terminal
+    # distribution); feeds the weekly eval reports
+    @app.get("/api/metrics/orchestration")
+    async def metrics_orchestration():
+        from ..benchmark.orchestration_metrics import compute_metrics
+
+        records = list(runs._runs.values())
+        return compute_metrics(records)
+
     @app.get("/api/usage")
     async def usage_overview():
         quotas_usage = {
