@@ -709,6 +709,18 @@ class RunRegistry:
         from ..engine.run_gate import RunGate
 
         self._gate = RunGate.from_env()
+        # issue #858: budget-informed cap calibration — env override wins; absent
+        # env = calibrated caps from the spend estimate + configured budget
+        try:
+            from ..engine.gate_calibration import calibrate_gate, calibration_inputs
+
+            inputs = calibration_inputs(self._engine)
+            if inputs.get("estimable"):
+                calibrate_gate(self._gate, inputs["mean_spend_usd"], inputs["budget_usd"])
+            else:
+                logger.info(f"gate calibration skipped: {inputs.get('reason')}")
+        except Exception as e:
+            logger.warning(f"gate calibration failed (static caps kept): {type(e).__name__}: {e}")
         # issue #809: bounded run-record retention (env unset/0 = unbounded, zero behavior change)
         try:
             self._record_cap = max(0, int(os.environ.get("FUSION_COWORK_RUN_RECORD_CAP", "0") or "0"))

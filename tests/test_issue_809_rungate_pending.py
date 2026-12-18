@@ -104,6 +104,7 @@ def test_from_env_parses_pending_envs(monkeypatch):
         "max_pending": 8,
         "max_pending_per_key": 2,
         "pending_ttl": 12.5,
+        "cap_source": "static",
         "running_by_key": {},
         "pending_by_key": {},
     }

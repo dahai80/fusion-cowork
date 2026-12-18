@@ -74,6 +74,16 @@ class RunGate:
         self._pending_seq = 0
         self._global_running = 0
         self._key_running: Dict[str, int] = {}
+        # issue #858: cap provenance — "static" (env default) or "calibrated"
+        self._cap_source = "static"
+
+    def apply_caps(self, max_running: int, max_pending: int, source: str = "calibrated") -> None:
+        # issue #858: calibration path — a live gate can adopt budget-informed
+        # caps when no static env override is present
+        self._max_running = max(0, int(max_running))
+        self._max_pending = max(0, int(max_pending))
+        self._cap_source = str(source)
+        logger.info(f"run gate caps applied: max_running={self._max_running} max_pending={self._max_pending} source={source}")
 
     @classmethod
     def from_env(cls) -> RunGate:
@@ -177,6 +187,7 @@ class RunGate:
             "max_pending": self._max_pending,
             "max_pending_per_key": self._max_pending_per_key,
             "pending_ttl": self._pending_ttl,
+            "cap_source": self._cap_source,
             "running_by_key": dict(self._key_running),
             "pending_by_key": self._pending_by_key(),
         }
