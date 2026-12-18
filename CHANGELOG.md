@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.185
+version: 0.5.186
 updated: 2026-12-17
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,26 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.186 (artifact plane, orchestration resilience, and retrieval privacy)
+
+- issue #833: tenant-isolated artifact blob store — `fusion_cowork/artifacts/`. Content-addressed blobs under a per-tenant layout with SHA-256 verification, a 100 MB size cap (413), cross-tenant reads fail closed with 403, soft delete via tombstone, claim pinning against TTL garbage collection, and orphan GC past a configurable TTL. Surfaced as streaming HTTP routes `POST/GET/DELETE /v1/artifacts` (+ meta/claim) with service-key scoped access.
+- issue #822: stateless artifact ingest/render client with Markdown fallback, consuming the #833 store; ingest failures degrade to a rendered Markdown document instead of failing the run.
+- issue #828: orchestration capability metrics axis — `fusion_cowork/benchmark/orchestration_metrics.py` derives per-workflow steps-to-goal mean, retry fan-out (extra attempts per step), gate-pass latency, terminal-class distribution, and delivered rate from existing run records; exposed at `GET /api/metrics/orchestration` for weekly eval reports. No new runner or instrumentation.
+- issue #829: dual-source retrieval adapter with a privacy fence — `fusion_cowork/retrieval/search.py`. Tenant-internal/internal-only/attachment-bearing queries are fenced to the private source with zero outbound probes; public queries are redacted of attachment substrings and audit-logged; reachability probes are cached with offline degradation; results are cached. Exposed as the MCP tool `fusion_retrieval_search`.
+- issue #827: generic `cowork.dispatch` RPC with a workflow registry (studio-facing dispatch surface).
+- issue #834: `team_session` resident workflow + messages dispatch route (studio caller wiring tracked upstream in fusion-agent-studio#933).
+- issue #811: studio cancel reconciliation — `StudioRunNode` propagates caller cancel upstream with explicit status mapping, replacing the previous fire-and-forget semantics; the breaker-stays-closed invariant is preserved.
+- issue #809: bounded RunGate admission — per-key/global pending caps, queue deadlines, 429 + Retry-After, and a run-record cap; calibration against QuoteSnapshot telemetry is follow-up #858.
+- issue #808: durable operation journal for the factory line — STEP_INTENT/STEP_COMPLETED ledger with UNIQUE operation keys, canonical-hash replay dedup, visible failure on same-key/different-payload, and version-gated recovery (`RecoveryRequired` instead of silent replay against changed logic).
+- issue #859 (follow-up): `OrderStore.transaction()` — explicit BEGIN IMMEDIATE wrapper so the journal projection and audit append commit atomically (chaos-verified: a kill between the two writes leaves both or neither); the runner projects every journal-completed station through it.
+- issue #831: deck worst-day resilience — deck jobs resume from the last non-terminal checkpoint instead of restarting, and `DeckJobState.ast_version` enables versioned AST migration chains for in-flight state.
+- issues #830/#821/#818: deck hardening — UMA stagger semaphore before VISUAL_REVIEW, indirect prompt-injection sanitization for research content, and gateway `/v1` default URL with outbound client-key diagnostics.
+- issue #839: sync-safe aiosqlite cleanup when a store is garbage-collected after its event loop closed (no more `Event loop is closed` worker-thread noise).
+- issue #837: streaming usage settlement — exact token accounting into `TokenBudgetGuard`; the deck default LLM model honors `FUSION_MLX_MODEL` (#817 fix).
+- issue #836: prompt evolution loop node gains eval controls.
+
+Behavior changes this release: artifact blob routes are new surface (service-key scoped); cross-tenant artifact reads now fail closed with 403; caller cancel on a studio-backed run propagates upstream (previously swallowed); RunGate admission can reject with 429 when pending caps are hit; journal version mismatch raises instead of silently replaying; public retrieval is fenced and audited. Existing workflows that do not use these interfaces retain their previous behavior.
 
 ## v0.5.185 (office_research_deck site dispatch)
 
