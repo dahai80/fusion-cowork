@@ -65,6 +65,28 @@ class FactoryLineRunner:
 
     # ── stations ──
 
+    async def _project_station(
+        self, order_no: str, station: str, logical_step_id: str, operation_key: str, event_seq: int
+    ) -> None:
+        if self.store is None:
+            return
+        try:
+            await self.store.apply_projection(
+                order_no,
+                [
+                    {
+                        "station": station,
+                        "logical_step_id": logical_step_id,
+                        "operation_key": operation_key,
+                        "event_seq": event_seq,
+                    }
+                ],
+                last_event_seq=event_seq,
+            )
+        except Exception as e:
+            logger.error(f"factory station {station} projection failed for {order_no}: {type(e).__name__}: {e}")
+            raise
+
     async def _station_accept(self, ctx: Dict[str, Any]) -> Dict[str, Any]:
         issue_body = str(ctx.get("issue_body", "")).strip()
         task_type = str(ctx.get("task_type", "")).strip()
@@ -256,11 +278,22 @@ class FactoryLineRunner:
                         logger.info(f"factory station {station} replayed from journal (idempotent hit)")
                         ctx.update(entry.get("ctx_delta") or {})
                         result = entry.get("result")
+                        # issue #859: replayed stations project into the order store
+                        # atomically with the audit append (single transaction)
+                        if result is not None:
+                            await self._project_station(
+                                order_no, station, logical_step_id, entry["operation_key"], int(entry["event_seq"] or 0)
+                            )
                     else:
                         pre_keys = set(ctx.keys())
                         result = await handler(self, ctx)  # type: ignore[arg-type]
                         ctx_delta = {k: ctx[k] for k in ctx.keys() - pre_keys}
                         await self.journal.record_completed(entry["operation_key"], result, ctx_delta)
+                        # issue #859: project each completed station into the order store
+                        # atomically with the audit append (single transaction)
+                        await self._project_station(
+                            order_no, station, logical_step_id, entry["operation_key"], int(entry["event_seq"] or 0)
+                        )
                 else:
                     result = await handler(self, ctx)  # type: ignore[arg-type]
             except LeaseError as e:

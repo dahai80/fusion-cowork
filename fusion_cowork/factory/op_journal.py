@@ -6,10 +6,10 @@
 # RecoveryRequired instead of silently replaying against changed logic).
 #
 # Atomicity scope: each journal event commits in a single SQLite transaction.
-# Joining the journal commit with the OrderStore projection/audit write in ONE
-# transaction needs a transaction-API on OrderStore and lands as a follow-up —
-# until then the runner orders the writes journal-first so a crash never loses
-# the intent record (the safe direction: re-execution is visible and dedupable).
+# The OrderStore side (projection + audit append) commits atomically via the
+# OrderStore.transaction() API (issue #859); the runner orders the writes
+# journal-first so a crash never loses the intent record (the safe direction:
+# re-execution is visible and dedupable).
 
 from __future__ import annotations
 
