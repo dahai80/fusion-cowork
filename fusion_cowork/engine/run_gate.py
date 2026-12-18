@@ -83,7 +83,9 @@ class RunGate:
         self._max_running = max(0, int(max_running))
         self._max_pending = max(0, int(max_pending))
         self._cap_source = str(source)
-        logger.info(f"run gate caps applied: max_running={self._max_running} max_pending={self._max_pending} source={source}")
+        logger.info(
+            f"run gate caps applied: max_running={self._max_running} max_pending={self._max_pending} source={source}"
+        )
 
     @classmethod
     def from_env(cls) -> RunGate:
