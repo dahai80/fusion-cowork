@@ -81,6 +81,30 @@ jobs:
             -m "not slow and not chaos and not postgres" \
             --splits 3 --group ${{ matrix.shard }} --splitting-algorithm=least_duration
 
+  # issue #839: hidden aiosqlite worker-thread exceptions ("Event loop is closed") from
+  # connections abandoned by a test are invisible on green runs — they only surface as
+  # ##[error] annotations. The conftest hygiene finalizer closes tracked survivors; this
+  # single-leg gate turns any thread exception that still escapes into a hard CI failure.
+  test-thread-hygiene:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install --upgrade pip
+      - run: pip install fusion-harness pytest-split
+      - run: pip install -e ".[test,cloud,web,office]"
+      - name: "Test (strict: unhandled thread exceptions fail the run)"
+        run: |
+          python -m pytest tests/ -q --tb=short --timeout=600 --timeout-method=thread \
+            -m "not slow and not chaos and not postgres" \
+            -W error::pytest.PytestUnhandledThreadExceptionWarning
+
   # issue #429: coverage ran the full suite 6 extra times (one per matrix leg);
   # one dedicated leg keeps the --cov-fail-under gate at 1/7 of the cost
   coverage:

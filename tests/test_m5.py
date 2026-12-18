@@ -256,7 +256,7 @@ class TestE2EMCP:
         reg = MCPToolRegistry()
         reg.register_tools()
         tools = reg.list_tools()
-        # 17 tools since issue #829 added fusion_retrieval_search
+        # issue #829 added fusion_retrieval_search as the 17th registered tool
         assert len(tools) == 17
 
     @pytest.mark.asyncio
