@@ -51,41 +51,55 @@ class DeckOrchestrator:
         }
 
     async def run(self, state: DeckJobState) -> DeliveryResult:
-        if not state.started_monotonic:
-            state.started_monotonic = time.monotonic()
+        state.started_monotonic = time.monotonic()
         from .ast_migration import migrate_state
 
         migrate_state(state)
-        while state.state not in TERMINAL_STATES:
-            if self._is_global_budget_exhausted(state, self._elapsed(state)):
-                self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
-                state.state = self._resolve_budget_cutoff_state(state)
+        try:
+            while state.state not in TERMINAL_STATES:
+                if self._is_global_budget_exhausted(state, self._elapsed(state)):
+                    self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
+                    state.state = self._resolve_budget_cutoff_state(state)
+                    await self._save(state)
+                    break
+                handler = self._handlers[state.state]
+                logger.info(f"deck pipeline step: job={state.job_id} state={state.state.value}")
+                next_state = await handler(state)
+                state.state = next_state
                 await self._save(state)
-                break
-            handler = self._handlers[state.state]
-            logger.info(f"deck pipeline step: job={state.job_id} state={state.state.value}")
-            next_state = await handler(state)
-            state.state = next_state
-            await self._save(state)
-        return self._build_delivery(state)
+            return self._build_delivery(state)
+        finally:
+            state.active_wall_sec = self._elapsed(state)
 
     async def run_phase(self, state: DeckJobState, phase_states) -> DeckJobState:
-        if not state.started_monotonic:
-            state.started_monotonic = time.monotonic()
+        # issue #872: each workflow-node invocation is a separate active window.
+        # Re-base the clock so time spent waiting for a human gate or queued
+        # between DAG nodes is not charged to the processing wall budget.
+        state.started_monotonic = time.monotonic()
         from .ast_migration import migrate_state
 
         migrate_state(state)
         active = set(phase_states)
-        while state.state in active:
-            if self._is_global_budget_exhausted(state, self._elapsed(state)):
-                self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
-                state.state = self._resolve_budget_cutoff_state(state)
+        try:
+            while state.state in active:
+                if self._is_global_budget_exhausted(state, self._elapsed(state)):
+                    self._flag(state, "L3_GLOBAL_BUDGET_EXHAUSTED")
+                    state.state = self._resolve_budget_cutoff_state(state)
+                    await self._save(state)
+                    break
+                logger.info(f"deck pipeline phase step: job={state.job_id} state={state.state.value}")
+                state.state = await self._handlers[state.state](state)
                 await self._save(state)
-                break
-            logger.info(f"deck pipeline phase step: job={state.job_id} state={state.state.value}")
-            state.state = await self._handlers[state.state](state)
+            return state
+        finally:
+            # Persist the folded active total on every exit, including handler
+            # failure, so resume cannot resurrect an under-counted budget.
+            state.active_wall_sec = self._elapsed(state)
+            logger.info(
+                f"deck active wall: job={state.job_id} active_wall_sec={state.active_wall_sec:.3f}"
+                f" budget_sec={state.budget.max_wall_sec}"
+            )
             await self._save(state)
-        return state
 
     async def _save(self, state: DeckJobState) -> None:
         await self._store.save(state.model_copy(deep=True))
@@ -404,7 +418,9 @@ class DeckOrchestrator:
 
     @staticmethod
     def _elapsed(state: DeckJobState) -> float:
-        return max(0.0, time.monotonic() - state.started_monotonic)
+        # active_wall_sec holds completed phases; the monotonic delta covers
+        # only this invocation, so persisted timestamps never bill HITL waits.
+        return state.active_wall_sec + max(0.0, time.monotonic() - state.started_monotonic)
 
     @staticmethod
     def _is_global_budget_exhausted(state: DeckJobState, elapsed_sec: float) -> bool:

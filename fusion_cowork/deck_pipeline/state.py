@@ -41,6 +41,10 @@ class DeckJobState(CanonicalDeckJobState):
     gates_human: bool = False
     started_monotonic: float = 0.0
     ast_version: str = ""  # issue #831: empty = pre-versioning (v1-era state)
+    # issue #872: accumulated active-processing wall seconds across workflow
+    # phases (HITL gate waits between nodes excluded); budget checks add this
+    # to the current phase's elapsed time instead of counting human wait.
+    active_wall_sec: float = 0.0
 
 
 TERMINAL_STATES = frozenset({JobState.DELIVERED, JobState.DELIVERED_DEGRADED, JobState.FAILED_SAFE})

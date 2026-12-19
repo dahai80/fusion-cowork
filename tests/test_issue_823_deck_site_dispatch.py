@@ -192,30 +192,7 @@ async def test_research_retry_normalizes_string_citations_and_fallback():
 
 
 @pytest.mark.asyncio
-async def test_run_phase_enforces_persisted_wall_clock_across_nodes():
-    from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
-    from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
-
-    class Store:
-        async def save(self, state):
-            pass
-
-    state = DeckJobState(
-        job_id="j-wall",
-        user_prompt="p",
-        state=JobState.RESEARCHING,
-        started_monotonic=1.0,
-        budget={"max_wall_sec": 5},
-    )
-    orchestrator = DeckOrchestrator(office=None, studio=None, harness=None, store=Store())
-    with patch("fusion_cowork.deck_pipeline.orchestrator.time.monotonic", return_value=7.0):
-        await orchestrator.run_phase(state, [JobState.RESEARCHING])
-    assert state.state == JobState.FAILED_SAFE
-    assert "L3_GLOBAL_BUDGET_EXHAUSTED" in state.degradation_flags
-
-
-@pytest.mark.asyncio
-async def test_deck_triage_honors_budget_cutoff(tmp_path, monkeypatch):
+async def test_deck_triage_excludes_wait_before_node_entry(tmp_path, monkeypatch):
     monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
     from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
     from fusion_cowork.engine.node import NodeRegistry
@@ -238,9 +215,10 @@ async def test_deck_triage_honors_budget_cutoff(tmp_path, monkeypatch):
                 }
             )
         assert result.status.value == "success"
-        assert result.data["deck_state"]["state"] == "FAILED_SAFE"
-        assert "L3_GLOBAL_BUDGET_EXHAUSTED" in result.data["deck_state"]["degradation_flags"]
-        monotonic.assert_called_once()
+        assert result.data["deck_state"]["state"] == "PLANNING_AST"
+        assert "L3_GLOBAL_BUDGET_EXHAUSTED" not in result.data["deck_state"]["degradation_flags"]
+        assert result.data["deck_state"]["active_wall_sec"] == 0.0
+        monotonic.assert_called()
     finally:
         NodeRegistry.restore(snap)
 

@@ -60,8 +60,10 @@ x-trace-id: site.Trace_123
 The endpoint returns HTTP 202 with a real `run_id` and `trace_id`. When human
 gates are enabled, approve `gate_research`, `gate_static`, and `gate_visual`
 through the existing pending-permissions API. Direct authoring skips only the
-research phase and its gate. The wall-clock and token budget persists across
-all DAG nodes; triage is included.
+research phase and its gate. The token budget persists across all DAG nodes.
+The wall-clock budget counts cumulative active processing across nodes, including
+triage, but excludes time spent queued between nodes or waiting for HITL approval
+(#872). Each node logs its folded `active_wall_sec` total for production diagnosis.
 
 After completion, list `GET /api/runs/{run_id}/artifacts` and download the PPTX
 through its artifact-content URL. A safe failure produces Markdown diagnostics
