@@ -1005,7 +1005,7 @@ Under the unified shell the module is served at `/shell/<id>/` — origin-root `
 ### Standalone auth & gateway registration (v0.5.6, issues #96/#97)
 
 - **Runtime key seam**: in a standalone release build the API key resolves at runtime — `window.__FUSION_COWORK_WEB_API_KEY__` > `localStorage['fusion-cowork-web-api-key']` > build-time `VITE_API_KEY` (legacy). No key → headers omitted (keyless serve posture, 127.0.0.1 bind). The standalone HTTP wrapper always sets `content-type: application/json` on bodied requests (upstream fusion-web-shell#22).
-- **Gateway shell registration**: `web serve` registers `web/manifest.json` with fusion-gateway and keeps a heartbeat when both `FUSION_SHELL_GATEWAY_URL` + `FUSION_ADMIN_KEY` are set (`FUSION_SHELL_MANIFEST` overrides the manifest path; admin key resolved via `fusion_core.config.admin_key()`, issue #204). Unset → fully skipped. Mirrors agent-studio's `shell_registry`.
+- **Gateway shell registration**: `web serve` registers `web/manifest.json` with fusion-gateway and keeps a heartbeat when both `FUSION_SHELL_GATEWAY_URL` + `FUSION_ADMIN_KEY` are set (`FUSION_SHELL_MANIFEST` overrides the manifest path; admin key resolved via `fusion_core.config.admin_key()`, issue #204). Unset → fully skipped. Mirrors agent-studio's `shell_registry`. **Module-key bootstrap/recovery runbook** (gateway `upstream_token_file` 401s, issues #866/#867): `docs/shell-registration-bootstrap.md`; `/health` exposes `shell_registration.module_key.provisioned`.
 
 DAG workflow canvas in the browser — fusion-cowork joins the unified web shell (PRD N-6).
 
