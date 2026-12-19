@@ -67,6 +67,9 @@ source_of_truth:
 | `FUSION_AGENT_STUDIO_API_KEY` | unset | 以 `x-api-key` 发送给 agent-studio |
 | `FUSION_RAG_URL` | http://127.0.0.1:11436 | Extensions 知识库页使用的 fusion-rag 地址 |
 | `FUSION_BROWSER_CONFIG` | unset | `fusion_browser` 节点的托管后端配置 |
+| `FUSION_OFFICE_API_URL` | http://127.0.0.1:11492 | office 节点与 deck pipeline 的 office-api 地址 |
+| `FUSION_OFFICE_IDENTITY_HMAC_KEY` | unset | fusion-office#143 caller identity 签名密钥（≥32 字节）；设置后 deck 路由请求带 `X-Fusion-Caller` HMAC 头，未设置 = 旧行为（pre-#143 office-api） |
+| `FUSION_OFFICE_TENANT_ID` / `FUSION_OFFICE_OWNER_ID` | cowork / cowork-service | cowork 作为 peer service 签发 caller identity 的 tenant/owner claims |
 
 ## 云模式 / Cloud mode
 

@@ -16,6 +16,7 @@ from typing import Any, Dict, List
 
 import httpx
 
+from fusion_cowork.deck_pipeline.adapters.office_http import _caller_identity_header
 from fusion_cowork.engine.node import NodeResult, NodeStatus, register_node
 
 from .office_nodes import (
@@ -28,6 +29,11 @@ from .office_nodes import (
 logger = logging.getLogger(__name__)
 
 _DECK_TIMEOUT = 120.0
+
+
+def _deck_headers() -> Dict[str, str]:
+    caller = _caller_identity_header()
+    return {"X-Fusion-Caller": caller} if caller else {}
 
 
 def _parse_ast(params: Dict[str, Any]) -> Dict[str, Any]:
@@ -134,6 +140,7 @@ class OfficeDeckNode(OfficeBaseNode):
             resp = await client.post(
                 f"{_office_base(params)}/v1/decks/compile",
                 json={"ast": ast, "options": options},
+                headers=_deck_headers(),
             )
         if resp.status_code == 422:
             body = resp.json() if "json" in resp.headers.get("content-type", "") else {}
@@ -187,6 +194,7 @@ class OfficeDeckNode(OfficeBaseNode):
             resp = await client.patch(
                 f"{_office_base(params)}/v1/decks/{deck_id}/slides",
                 json={"expected_revision": params.get("expected_revision"), "operations": operations},
+                headers=_deck_headers(),
             )
         if resp.status_code == 409:
             body = resp.json() if "json" in resp.headers.get("content-type", "") else {}
@@ -226,7 +234,7 @@ class OfficeDeckNode(OfficeBaseNode):
         if not deck_id:
             return await self._fail(params, "deck_id is required", "missing deck_id")
         async with httpx.AsyncClient(timeout=_DECK_TIMEOUT) as client:
-            resp = await client.get(f"{_office_base(params)}/v1/decks/{deck_id}/artifact")
+            resp = await client.get(f"{_office_base(params)}/v1/decks/{deck_id}/artifact", headers=_deck_headers())
         if resp.status_code != 200:
             return await self._fail(
                 params, f"office-api decks artifact {resp.status_code}: {resp.text[:300]}", "artifact download failed"
@@ -247,7 +255,9 @@ class OfficeDeckNode(OfficeBaseNode):
         slide_ids = params.get("slide_ids") if isinstance(params.get("slide_ids"), list) else []
         async with httpx.AsyncClient(timeout=_DECK_TIMEOUT) as client:
             resp = await client.post(
-                f"{_office_base(params)}/v1/decks/{deck_id}/preview", json={"slide_ids": slide_ids}
+                f"{_office_base(params)}/v1/decks/{deck_id}/preview",
+                json={"slide_ids": slide_ids},
+                headers=_deck_headers(),
             )
         if resp.status_code == 503:
             return await self._fail(
@@ -281,7 +291,7 @@ class OfficeDeckNode(OfficeBaseNode):
 
     async def _op_schema(self, params: Dict[str, Any]) -> NodeResult:
         async with httpx.AsyncClient(timeout=_DECK_TIMEOUT) as client:
-            resp = await client.get(f"{_office_base(params)}/v1/decks/schema")
+            resp = await client.get(f"{_office_base(params)}/v1/decks/schema", headers=_deck_headers())
         if resp.status_code != 200:
             return await self._fail(
                 params, f"office-api decks schema {resp.status_code}: {resp.text[:300]}", "schema fetch failed"
