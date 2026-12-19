@@ -5,7 +5,13 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
 import logging
+import os
+import time
 from typing import Any
 
 import httpx
@@ -17,10 +23,32 @@ logger = logging.getLogger(__name__)
 _DECK_TIMEOUT = 120.0
 
 
+def _caller_identity_header() -> str:
+    # issue #870: fusion-office#143 requires a signed X-Fusion-Caller on every
+    # deck route. cowork is a peer service and mints its own identity from env;
+    # absent/short key = pre-#143 deployment, no header (old behavior kept).
+    secret = os.environ.get("FUSION_OFFICE_IDENTITY_HMAC_KEY", "").strip()
+    if len(secret.encode("utf-8")) < 32:
+        return ""
+    claims = {
+        "tenant_id": os.environ.get("FUSION_OFFICE_TENANT_ID", "cowork"),
+        "owner_id": os.environ.get("FUSION_OFFICE_OWNER_ID", "cowork-service"),
+        "role": "editor",
+        "exp": int(time.time()) + 300,
+    }
+    encoded = base64.urlsafe_b64encode(json.dumps(claims, separators=(",", ":")).encode()).decode().rstrip("=")
+    signature = hmac.new(secret.encode(), encoded.encode(), hashlib.sha256).hexdigest()
+    return f"{encoded}.{signature}"
+
+
 def _headers(trace_id: str) -> dict[str, str]:
+    headers: dict[str, str] = {}
     if trace_id:
-        return {"x-trace-id": trace_id}
-    return {}
+        headers["x-trace-id"] = trace_id
+    caller = _caller_identity_header()
+    if caller:
+        headers["X-Fusion-Caller"] = caller
+    return headers
 
 
 async def _compile(
