@@ -1,8 +1,17 @@
 ---
-doc_id: shell-registration-bootstrap
+doc_id: fusion-cowork/guide/shell-registration-bootstrap
 product: fusion-cowork
-status: active
-source_of_truth: true
+class: platform
+entry: service
+doc_type: guide
+title: {zh: "Shell 注册与模块密钥引导", en: "Shell registration and module key bootstrap"}
+audience: engineer
+status: draft
+version: 0.5.187
+updated: 2026-12-18
+owner: "@dahai"
+source_of_truth:
+  - docs/shell-registration-bootstrap.md
 ---
 
 # Shell Registration & Module Key Bootstrap
