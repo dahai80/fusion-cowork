@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.187
+version: 0.5.188
 updated: 2026-12-18
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,11 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.188 (deck pipeline production fixes)
+
+- issue #872: deck active-wall budget accounting — exclude HITL approval waits and inter-node queueing from the wall-clock budget. `active_wall_sec` persists completed active-processing time; every `run_phase()`/`run()` rebases `started_monotonic` so the elapsed calculation only counts actual processing, not human approval latency. Prevents false `FAILED_SAFE` when reviewers take minutes to approve gates.
+- issue #870: office-api caller identity — stamp `X-Fusion-Caller` HMAC-SHA256 caller identity header on all deck routes (`office.compile_deck`, `office.patch_deck`, `office.download_artifact`). The header carries `base64url(JSON{tenant_id,owner_id,role,exp}) + "." + hex_HMAC_SHA256(secret, payload)` where the secret comes from `FUSION_OFFICE_IDENTITY_HMAC_KEY` (min 32 bytes). Resolves the 401 that blocked deck compile/patch/download on tx-sh production.
 
 ## v0.5.187 (shell module-key provisioning observability)
 
