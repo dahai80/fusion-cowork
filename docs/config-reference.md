@@ -38,7 +38,7 @@ source_of_truth:
 | Env | Default | Meaning / 说明 |
 |---|---|---|
 | `FUSION_COWORK_WEB_API_KEY` | unset | 静态 web API key；未配置且无网关签发 key 时 `/api` 放行（仅本机绑定） |
-| `FUSION_SHELL_GATEWAY_URL` + `FUSION_ADMIN_KEY` | unset | 同时配置后向 fusion-gateway 注册 `web/manifest.json` 并心跳保活 |
+| `FUSION_SHELL_GATEWAY_URL` + `FUSION_ADMIN_KEY` | unset | 同时配置后向 fusion-gateway 注册 `web/manifest.json` 并心跳保活；网关签发 `fm-` key 落盘 `~/.fusion-cowork/web_module_key`。bootstrap/恢复见 `docs/shell-registration-bootstrap.md`（#866/#867） |
 | `FUSION_IDENTITY_ENABLED` | off | 启用 fusion-identity 作为唯一 JWT 签发方/租户注册表（默认关闭） |
 | `FUSION_IDENTITY_SERVICE_TOKEN` | unset | identity 服务间调用凭证 |
 | `FUSION_REQUIRE_JWT` | unset | 置 1 后生产模式验证失败即拒绝（fail-closed），无静态 token 回退 |

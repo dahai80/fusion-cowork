@@ -50,6 +50,28 @@ def load_module_key() -> str:
         return ""
 
 
+# issue #866/#867: operators must see WHY the gateway upstream_token_file is absent, from logs and /health,
+# instead of only observing gateway-side 401s. Bootstrap runbook: docs/shell-registration-bootstrap.md.
+BOOTSTRAP_DOC = "docs/shell-registration-bootstrap.md"
+
+
+def module_key_provisioning_health() -> Dict[str, Any]:
+    # Read-only provisioning snapshot for /health + monitoring: path + provisioned flag only, never key material.
+    return {
+        "path": str(MODULE_KEY_PATH),
+        "provisioned": bool(load_module_key()),
+    }
+
+
+def _warn_missing_module_key(context: str) -> None:
+    logger.warning(
+        f"module key file {MODULE_KEY_PATH} is not provisioned ({context}); a gateway route configured with "
+        f"upstream_token_file pointing at this file will be skipped (upstream serves 401 through the gateway). "
+        f"Bootstrap: set FUSION_SHELL_GATEWAY_URL + FUSION_ADMIN_KEY and restart the web service so registration "
+        f"issues the key, or follow the operator runbook {BOOTSTRAP_DOC}"
+    )
+
+
 def save_module_key(key: str) -> bool:
     key = (key or "").strip()
     if not key:
@@ -110,13 +132,20 @@ def shell_registration_enabled() -> bool:
     # Short-circuit when the URL is unset, without triggering admin key resolution (the prod-missing-key RuntimeError
     # is only a configuration error when registration is actually attempted)
     if not os.environ.get(GATEWAY_URL_ENV, "").strip():
+        # issue #866/#867: registration disabled with no provisioned key file = the gateway skips the route.
+        # Surface the bootstrap path at startup instead of silently skipping.
+        if not load_module_key():
+            _warn_missing_module_key("shell registration disabled")
         return False
     return bool(_gateway_admin_key().strip())
 
 
 def registration_health() -> Dict[str, Any]:
     # issue #448: read-only snapshot — consumed by /health and monitoring, never contains the admin key
-    return dict(_REGISTRATION_STATE)
+    state = dict(_REGISTRATION_STATE)
+    # issue #866/#867: expose module-key provisioning alongside registration state
+    state["module_key"] = module_key_provisioning_health()
+    return state
 
 
 def _gateway_url_valid(gateway: str) -> bool:
@@ -217,6 +246,11 @@ async def _registry_loop_body(client: Any, manifest: Dict[str, Any], interval: f
                         save_module_key(issued)
                     elif issued:
                         logger.info("Gateway-issued key matches the stored value, not rewriting the file")
+                    else:
+                        # issue #866/#867: gateway registered OK but issued no key (old gateway / static-key
+                        # deployment) — the token file is never written, gateway keeps skipping the route.
+                        if not load_module_key():
+                            _warn_missing_module_key("registration succeeded but the gateway issued no module key")
                 else:
                     # i18n: user-facing
                     raise RuntimeError(f"shell manifest 注册失败: {resp.status_code} {resp.text[:200]}")
