@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.186
-updated: 2026-12-17
+version: 0.5.187
+updated: 2026-12-18
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.187 (shell module-key provisioning observability)
+
+- issues #866/#867: gateway routes configured with `upstream_token_file=~/.fusion-cowork/web_module_key` were skipped (fail-closed) whenever the key file was absent, while the shell registry still reported the module online — every `/shell/fusion-cowork/` route served 401. The service now WARNs at startup when registration is disabled with no provisioned key, and after any registration that returns no issued key; `/health` `shell_registration` gains `module_key {path, provisioned}` (no key material). New operator runbook `docs/shell-registration-bootstrap.md` covers bootstrap, static-key alternative, and intentional route removal — no auth bypass, no self-issued credentials.
 
 ## v0.5.186 (artifact plane, orchestration resilience, and retrieval privacy)
 
