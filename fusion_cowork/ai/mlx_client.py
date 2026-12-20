@@ -227,7 +227,13 @@ class FusionMLXClient:
                     headers={**identity_auth_headers(), **trace_propagation_headers()} or None,
                 )
                 resp.raise_for_status()
-                data = resp.json()
+                # issue #886: a backend connection dropped mid-proxy surfaces as
+                # HTTP 200 + empty body — resp.json() raises JSONDecodeError, which
+                # is transient (the next attempt gets a fresh connection)
+                try:
+                    data = resp.json()
+                except ValueError as e:
+                    raise httpx.RemoteProtocolError(f"non-JSON response body: {e}") from e
                 # E-12: missing/empty choices -> defensive; old code data["choices"][0] raised bare IndexError
                 choices = data.get("choices") or []
                 if not choices:
@@ -238,7 +244,7 @@ class FusionMLXClient:
                 if self._breaker is not None:
                     self._breaker.on_success()
                 return self._build_llm_response(message, choice, data, model, settlement=settlement)
-            except (httpx.ConnectError, httpx.ReadTimeout, httpx.PoolTimeout) as e:
+            except (httpx.ConnectError, httpx.ReadTimeout, httpx.PoolTimeout, httpx.RemoteProtocolError) as e:
                 last_exc = e
                 if attempt < self.max_retries:
                     logger.warning(f"chat() attempt {attempt + 1} failed: {e}, retrying in {self.retry_delay}s")
@@ -289,30 +295,44 @@ class FusionMLXClient:
                 headers={**identity_auth_headers(), **trace_propagation_headers()} or None,
             )
 
-        try:
-            resp = await _with_retry(_do_post, retries=self.max_retries, initial_backoff=self.retry_delay)
-        except httpx.HTTPStatusError as e:
-            # issue #288: quota 429 → friendly bilingual message (fusion-core
-            # with_retry already exhausted its own 429 retries at this point).
-            quota_msg = friendly_quota_error(e.response.status_code, _safe_json(e.response))
-            if quota_msg:
-                raise RuntimeError(quota_msg) from e
-            if e.response.status_code in (401, 403):
-                logger.error(
-                    f"chat() auth failed HTTP {e.response.status_code}: "
-                    "FUSION_CLIENT_KEY should be the fusion-gateway client api key "
-                    "(auth.api_keys[].key in config.yaml), not the fusion-mlx "
-                    "auth.api_key in settings.json; the two are independent auth layers"
-                )
-            # Stage 6: 5xx records breaker failure (upstream broken), 4xx auth errors do not (wrong key, not broken upstream).
-            if self._breaker is not None and e.response.status_code >= 500:
-                self._breaker.on_failure()
-            raise
-        except (httpx.ConnectError, httpx.ReadTimeout, httpx.PoolTimeout):
-            if self._breaker is not None:
-                self._breaker.on_failure()
-            raise
-        data = resp.json()
+        data: dict | None = None
+        # issue #886: a 200 with an empty/non-JSON body (backend connection dropped
+        # mid-proxy) is transient — with_retry only covers connect/timeout classes,
+        # so the POST + parse is re-attempted once here before giving up
+        parse_exc: ValueError | None = None
+        for parse_attempt in range(2):
+            try:
+                resp = await _with_retry(_do_post, retries=self.max_retries, initial_backoff=self.retry_delay)
+            except httpx.HTTPStatusError as e:
+                # issue #288: quota 429 → friendly bilingual message (fusion-core
+                # with_retry already exhausted its own 429 retries at this point).
+                quota_msg = friendly_quota_error(e.response.status_code, _safe_json(e.response))
+                if quota_msg:
+                    raise RuntimeError(quota_msg) from e
+                if e.response.status_code in (401, 403):
+                    logger.error(
+                        f"chat() auth failed HTTP {e.response.status_code}: "
+                        "FUSION_CLIENT_KEY should be the fusion-gateway client api key "
+                        "(auth.api_keys[].key in config.yaml), not the fusion-mlx "
+                        "auth.api_key in settings.json; the two are independent auth layers"
+                    )
+                # Stage 6: 5xx records breaker failure (upstream broken), 4xx auth errors do not (wrong key, not broken upstream).
+                if self._breaker is not None and e.response.status_code >= 500:
+                    self._breaker.on_failure()
+                raise
+            except (httpx.ConnectError, httpx.ReadTimeout, httpx.PoolTimeout):
+                if self._breaker is not None:
+                    self._breaker.on_failure()
+                raise
+            try:
+                data = resp.json()
+                break
+            except ValueError as e:
+                parse_exc = e
+                logger.warning(f"chat() non-JSON response body (attempt {parse_attempt + 1}, retrying): {e}")
+        if data is None:
+            assert parse_exc is not None
+            raise parse_exc
         # E-12: missing/empty choices -> defensive
         choices = data.get("choices") or []
         if not choices:
