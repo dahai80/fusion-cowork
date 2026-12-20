@@ -2414,7 +2414,7 @@ def create_web_app(
 ):
     try:
         from fastapi import FastAPI, HTTPException, Request, WebSocket
-        from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+        from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
         from fastapi.staticfiles import StaticFiles
     except ImportError as e:
         raise ImportError("web API 需要 [web] 依赖: pip install fusion-cowork[web]") from e  # i18n: user-facing
@@ -2834,6 +2834,15 @@ def create_web_app(
     @app.middleware("http")
     async def _auth_middleware(request: Request, call_next):
         if request.url.path in ("/health",) or request.url.path.startswith("/ws/"):
+            return await call_next(request)
+        # issue #875: gateway-fronted static plane — the shell entry (module
+        # document at /, or the built SPA when present) must be reachable
+        # without a key; the /api/ plane stays keyed.
+        if (
+            request.method == "GET"
+            and not request.url.path.startswith("/api/")
+            and (bool(getattr(request.app.state, "spa_mounted", False)) or request.url.path in ("/", "/index.html"))
+        ):
             return await call_next(request)
         # issue #262: webhook callbacks authenticate via HMAC signature (compare_digest inside the route), never the static key
         if request.url.path.startswith("/api/hooks/"):
@@ -8648,9 +8657,32 @@ def create_web_app(
     dist = Path(dist_dir) if dist_dir else _WEB_DIR / "dist"
     if (dist / "index.html").exists():
         app.mount("/", StaticFiles(directory=dist, html=True), name="spa")
+        app.state.spa_mounted = True
         logger.info(f"web SPA mounted: {dist}")
     else:
-        logger.info(f"web/dist not built, static hosting skipped: {dist}")
+        # issue #875: no built SPA — serve a self-contained module document at
+        # the shell entry so gateway-fronted /shell/fusion-cowork/ renders
+        # instead of hitting the API key wall. Public info only.
+        # CLAIM: verified by tests/test_issue_875_module_document.py
+        app.state.spa_mounted = False
+
+        @app.get("/", include_in_schema=False)
+        @app.get("/index.html", include_in_schema=False)
+        async def module_document():
+            from .. import __version__
+
+            html = (
+                "<!doctype html><html><head><meta charset='utf-8'>"
+                f"<title>fusion-cowork {__version__}</title></head>"
+                "<body style='font-family:-apple-system,sans-serif;max-width:40rem;margin:3rem auto'>"
+                f"<h1>fusion-cowork</h1><p>module version {__version__} &mdash; status ok</p>"
+                "<ul><li><a href='/health'>health</a></li><li>API surface: <code>/api/</code> (key required)</li></ul>"
+                "<p>The web console build is not installed on this host; API endpoints remain available.</p>"
+                "</body></html>"
+            )
+            return HTMLResponse(html)
+
+        logger.info(f"web/dist not built, module document served at / (spa missing: {dist})")
 
     return app
 
