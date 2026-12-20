@@ -277,6 +277,12 @@ async def _registry_loop_body(client: Any, manifest: Dict[str, Any], interval: f
                     # Issued key rotated/revoked — re-register via the admin key to obtain a fresh one
                     logger.warning(f"shell heartbeat 401 (issued key invalid), re-registering {module_id}")
                     registered = False
+                elif resp.status_code == 403 and _is_credential_forbidden(_safe_json(resp)):
+                    # issue #881: the gateway signals credential-level rejection with 403
+                    # heartbeat_forbidden (same condition as the 401 path) — re-register via
+                    # the admin key to obtain a fresh fm- key; generic 403s stay loop errors
+                    logger.warning(f"shell heartbeat 403 (credential forbidden), re-registering {module_id}")
+                    registered = False
                 elif resp.status_code != 200:
                     # i18n: user-facing
                     raise RuntimeError(f"shell 心跳失败: {resp.status_code} {resp.text[:200]}")
@@ -311,6 +317,13 @@ def _safe_json(resp: Any) -> Any:
         return resp.json()
     except Exception:
         return None
+
+
+def _is_credential_forbidden(payload: Any) -> bool:
+    # issue #881: credential-level heartbeat rejection — the gateway returns
+    # 403 with code "heartbeat_forbidden" when the presented key is missing,
+    # stale, or revoked. Scope denials carry other codes and stay loop errors.
+    return isinstance(payload, dict) and str(payload.get("code", "")) == "heartbeat_forbidden"
 
 
 async def shell_registry_loop(client: Any = None, interval: float = REGISTER_INTERVAL_SECONDS) -> None:
