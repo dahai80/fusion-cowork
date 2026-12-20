@@ -919,6 +919,8 @@ class RunRegistry:
             # issue #710: uncertainty-aware DAG — output confidence annotation, min upstream
             # input confidence (None = unknown/unannotated), re-verification trigger flag
             "confidence": getattr(s, "confidence", None),
+            # issue #880: deterministic input hash — resume replay verifies snapshots against it
+            "input_hash": getattr(s, "input_hash", ""),
             "input_confidence": getattr(s, "input_confidence", None),
             "reverified": bool(getattr(s, "reverified", False)),
         }

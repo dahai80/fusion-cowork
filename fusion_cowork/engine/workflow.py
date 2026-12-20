@@ -13,6 +13,8 @@ The engine handles:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import heapq
 import json
 import logging
 import os
@@ -279,6 +281,46 @@ def _find_unresolved_refs(value: Any, out: Optional[List[str]] = None) -> List[s
     return out
 
 
+def _stable_hash(obj: Any) -> str:
+    # issue #880: deterministic sha256 over the canonical JSON of a resolved node
+    # input — same snapshot + same definition must re-derive the same hash
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
+
+
+def _resolve_node_input_data(
+    workflow: Workflow,
+    node_id: str,
+    node: BaseNode,
+    passed_data: Dict[str, Dict[str, Any]],
+) -> Tuple[Dict[str, Any], str]:
+    # issue #880: deterministic node-input derivation shared by the execute path and
+    # the resume skip path — edge merge (A-1 port routing) + ${step.*} interpolation,
+    # computed before hooks/execution can mutate it. Returns the resolved input and
+    # its stable hash; the hash is what a resume replay verifies against the snapshot.
+    node_input: Dict[str, Any] = {}
+    in_edges = [e for e in workflow.edges if e.target_id == node_id]
+    for edge in in_edges:
+        up_id = edge.source_id
+        if up_id not in passed_data:
+            continue
+        src = passed_data[up_id]
+        if edge.source_output == "output" and edge.target_input == "input":
+            node_input.update(src)
+        else:
+            val = src.get(edge.source_output) if isinstance(src, dict) else src
+            if val is not None:
+                node_input[edge.target_input] = val
+    if node_id in passed_data:
+        node_input.update(passed_data[node_id])
+    has_ref = "${step." in json.dumps(node_input, ensure_ascii=False, default=str) or any(
+        "${" in str(v) for v in (node.config.params or {}).values()
+    )
+    if has_ref:
+        node_input = _interpolate_step_refs(node_input, passed_data, node_input)
+        node.config.params = _interpolate_step_refs(dict(node.config.params or {}), passed_data, node_input)
+    return node_input, _stable_hash(node_input)
+
+
 def _resolve_data_path(obj: Any, path: str) -> Any:
     cur = obj
     for part in str(path or "").split("."):
@@ -413,6 +455,10 @@ class WorkflowStep:
     confidence: Optional[float] = None
     input_confidence: Optional[float] = None
     reverified: bool = False
+    # issue #880: stable hash of the resolved node input at the deterministic derivation
+    # point (before hooks/execution); resume replay verifies snapshots against it —
+    # empty on legacy snapshots (no verification) and on marker steps
+    input_hash: str = ""
 
 
 @dataclass
@@ -468,6 +514,9 @@ class _RunState:
     hitl_lock: asyncio.Lock
     # issue #722: run resumed from a snapshot (state note always injected on resume)
     resumed_from_snapshot: bool = False
+    # issue #880: node_id -> recorded input_hash from the resume snapshot; consumed by
+    # the skip path to fail loud on recorded-input mismatch instead of silent replay
+    resume_input_hashes: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -641,17 +690,21 @@ class Workflow:
             if edge.target_id in in_degree:
                 in_degree[edge.target_id] = in_degree.get(edge.target_id, 0) + 1
 
-        queue = [nid for nid, deg in in_degree.items() if deg == 0]
+        # issue #880: lexicographic tie-break via min-heap — same definition sorts
+        # identically regardless of node/edge insertion order, so parallel replay
+        # order (wave composition inherits this order) is deterministic
+        heap = [nid for nid, deg in in_degree.items() if deg == 0]
+        heapq.heapify(heap)
         sorted_nodes = []
 
-        while queue:
-            node_id = queue.pop(0)
+        while heap:
+            node_id = heapq.heappop(heap)
             sorted_nodes.append(node_id)
             for edge in self.edges:
                 if edge.source_id == node_id and edge.target_id in in_degree:
                     in_degree[edge.target_id] -= 1
                     if in_degree[edge.target_id] == 0:
-                        queue.append(edge.target_id)
+                        heapq.heappush(heap, edge.target_id)
 
         # cycle check (unsorted nodes remain)
         if len(sorted_nodes) != len(self.nodes):
@@ -1435,6 +1488,7 @@ class WorkflowEngine:
 
         # resume: restore the cache from completed-step snapshots (P1-2)
         completed_ids: set = set()
+        resume_input_hashes: Dict[str, str] = {}
         if resume_steps:
             # HI-16: validate snapshot node ids are a subset of current workflow nodes, reject topology mismatch (guards against stale snapshot pollution)
             snap_ids = {
@@ -1462,6 +1516,11 @@ class WorkflowEngine:
                     summary=sstep.get("summary", "恢复自快照"),  # i18n: user-facing
                 )
                 completed_ids.add(nid)
+                # issue #880: keep the recorded input hash (when present) for skip-path
+                # verification — legacy snapshots without a hash skip unverified
+                rec_hash = sstep.get("input_hash")
+                if isinstance(rec_hash, str) and rec_hash:
+                    resume_input_hashes[nid] = rec_hash
             if completed_ids:
                 logger.info(f"Resume: restored {len(completed_ids)} completed steps, skipping reruns")
 
@@ -1509,6 +1568,7 @@ class WorkflowEngine:
                 node_results=node_results,
                 passed_data=passed_data,
                 completed_ids=completed_ids,
+                resume_input_hashes=resume_input_hashes,
                 hitl_lock=asyncio.Lock(),
                 resumed_from_snapshot=bool(resume_steps),
             )
@@ -1961,6 +2021,53 @@ class WorkflowEngine:
         # resume: completed nodes skip execution (P1-2)
         if node_id in state.completed_ids:
             cached = node_results.get(node_id)
+            # issue #880: recorded-mismatch gate — re-derive the node input from the
+            # current definition + restored upstream outputs; a hash differing from the
+            # snapshot's recorded input_hash means the replay would silently consume a
+            # stale recorded result (DBOS nondeterminism contract) — fail loud instead
+            recorded_hash = state.resume_input_hashes.get(node_id, "")
+            # issue #880: only nodes with upstream edges verify — a start node's input
+            # includes initial_input, which a replay does not re-derive reliably. The
+            # node's own restored output is excluded: it was not part of its original
+            # pre-execution derivation.
+            has_upstream = any(e.target_id == node_id for e in workflow.edges)
+            if recorded_hash and has_upstream:
+                replay_passed = {k: v for k, v in passed_data.items() if k != node_id}
+                try:
+                    _, replay_hash = _resolve_node_input_data(workflow, node_id, node, replay_passed)
+                except Exception as e:
+                    msg = f"resume nondeterminism check failed for node '{node_id}': {e}"
+                    logger.error(f"[{exec_id}] {msg}")
+                    fail_step = WorkflowStep(
+                        node_id=node_id,
+                        node_name=node.name,
+                        node_display_name=node.config.label or node.display_name,
+                        status=NodeStatus.FAILED,
+                        started_at=time.time(),
+                        executor=executor.name,
+                    )
+                    fail_step.completed_at = time.time()
+                    fail_step.execution_time = 0
+                    fail_step.error = msg
+                    return [fail_step], "fail", msg
+                if replay_hash != recorded_hash:
+                    msg = (
+                        f"resume nondeterminism: recorded input hash mismatch for node '{node_id}' "
+                        f"(snapshot stale or workflow definition changed); refusing silent replay"
+                    )
+                    logger.error(f"[{exec_id}] {msg}")
+                    fail_step = WorkflowStep(
+                        node_id=node_id,
+                        node_name=node.name,
+                        node_display_name=node.config.label or node.display_name,
+                        status=NodeStatus.FAILED,
+                        started_at=time.time(),
+                        executor=executor.name,
+                    )
+                    fail_step.completed_at = time.time()
+                    fail_step.execution_time = 0
+                    fail_step.error = msg
+                    return [fail_step], "fail", msg
             skip_step = WorkflowStep(
                 node_id=node_id,
                 node_name=node.name,
@@ -1982,23 +2089,10 @@ class WorkflowEngine:
         # default edges (source_output="output", target_input="input") keep full merging (backward compatible;
         # existing nodes read inputs.get("data") etc.); non-default explicit ports → fetch by source_output,
         # key by target_input, eliminating cross-contamination of fan-out multi-path inputs.
-        node_input = {}
+        # issue #880: merge + ${step.*} interpolation live in _resolve_node_input_data so the
+        # resume skip path re-derives the exact same input (and its stable hash) for verification
+        node_input, input_hash = _resolve_node_input_data(workflow, node_id, node, passed_data)
         in_edges = [e for e in workflow.edges if e.target_id == node_id]
-        for edge in in_edges:
-            up_id = edge.source_id
-            if up_id not in passed_data:
-                continue
-            src = passed_data[up_id]
-            if edge.source_output == "output" and edge.target_input == "input":
-                node_input.update(src)
-            else:
-                val = src.get(edge.source_output) if isinstance(src, dict) else src
-                if val is not None:
-                    node_input[edge.target_input] = val
-
-        # add the initial input
-        if node_id in passed_data:
-            node_input.update(passed_data[node_id])
 
         # issue #710: uncertainty-aware DAG — annotate the assembled input with the min
         # confidence across upstream producers. Absence of an annotation = unknown, NOT
@@ -2012,19 +2106,14 @@ class WorkflowEngine:
             if len(known) == len(upstream_ids):
                 input_confidence = min(known)
 
-        # issue #327: ${step.<id>.<path>} / ${result.<path>} references in params/inputs resolve here —
-        # upstream artifacts (PRD/architecture/scaffold paths) are wired explicitly into downstream targets, no more manual copy-paste in templates;
-        # config.params replaced in place (every run builds a fresh Workflow via from_dict, no cross-run contamination)
+        # issue #343: residual result./step./param. references after interpolation = missing params or a broken reference chain at assembly time —
+        # error out clearly, never let literals into the node (an int()/float() secondary crash is cryptic)
+        # issue #389/n12: the error must list the upstream fields available to this node, otherwise debugging means walking the whole chain
         has_ref = "${step." in json.dumps(node_input, ensure_ascii=False, default=str) or any(
             "${" in str(v) for v in (node.config.params or {}).values()
         )
         if has_ref:
-            node_input = _interpolate_step_refs(node_input, passed_data, node_input)
-            node.config.params = _interpolate_step_refs(dict(node.config.params or {}), passed_data, node_input)
-            # issue #343: residual result./step./param. references after interpolation = missing params or a broken reference chain at assembly time —
-            # error out clearly, never let literals into the node (an int()/float() secondary crash is cryptic)
-            # issue #389/n12: the error must list the upstream fields available to this node, otherwise debugging means walking the whole chain
-            leftover = _find_unresolved_refs(node.config.params or {})
+            leftover = _find_unresolved_refs(node.config.params or {}) + _find_unresolved_refs(node_input)
             if leftover:
                 available = sorted(str(k) for k in (node_input or {}) if not str(k).startswith("_"))
                 msg = (
@@ -2360,6 +2449,10 @@ class WorkflowEngine:
             input_data=node_input,
             executor=executor.name,
         )
+        # issue #880: record the deterministic input hash on the step (persisted with the
+        # snapshot; resume replay verifies against it). Computed at the derivation point,
+        # before hooks/execution mutate node_input.
+        step.input_hash = input_hash
 
         # issue #120: run-scoped step start — INFO
         logger.info(f"[{exec_id}] step start: node={node.name} node_id={node_id} executor={executor.name}")
