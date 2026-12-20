@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import heapq
 import json
 import logging
 import os
@@ -690,21 +689,23 @@ class Workflow:
             if edge.target_id in in_degree:
                 in_degree[edge.target_id] = in_degree.get(edge.target_id, 0) + 1
 
-        # issue #880: lexicographic tie-break via min-heap — same definition sorts
-        # identically regardless of node/edge insertion order, so parallel replay
-        # order (wave composition inherits this order) is deterministic
-        heap = [nid for nid, deg in in_degree.items() if deg == 0]
-        heapq.heapify(heap)
+        # issue #880: Kahn FIFO is deterministic relative to the definition — the queue
+        # seeds from node insertion order and appends in edge order, so the same
+        # definition always sorts identically and replays (wave composition inherits
+        # this order) visit nodes in the same sequence. Deliberately NOT lexicographic:
+        # reordering execution by node id would change which branches run before a
+        # failing node (issue #676 stage-retry semantics depend on edge order).
+        queue = [nid for nid, deg in in_degree.items() if deg == 0]
         sorted_nodes = []
 
-        while heap:
-            node_id = heapq.heappop(heap)
+        while queue:
+            node_id = queue.pop(0)
             sorted_nodes.append(node_id)
             for edge in self.edges:
                 if edge.source_id == node_id and edge.target_id in in_degree:
                     in_degree[edge.target_id] -= 1
                     if in_degree[edge.target_id] == 0:
-                        heapq.heappush(heap, edge.target_id)
+                        queue.append(edge.target_id)
 
         # cycle check (unsorted nodes remain)
         if len(sorted_nodes) != len(self.nodes):

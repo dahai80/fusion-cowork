@@ -1,8 +1,17 @@
 ---
-doc_id: durable-node-resume
+doc_id: fusion-cowork/guide/durable-node-resume
 product: fusion-cowork
-status: current
-source_of_truth: this doc
+class: platform
+entry: service
+doc_type: guide
+title: {zh: "持久节点恢复", en: "Durable node resume"}
+audience: engineer
+status: draft
+version: 0.5.190
+updated: 2026-12-20
+owner: "@dahai"
+source_of_truth:
+  - docs/durable-node-resume.md
 ---
 
 # Durable Node Resume (issue #880)
@@ -24,10 +33,13 @@ mismatch raises an explicit nondeterminism error instead of silent drift.
 
 ## What this issue adds
 
-1. **Deterministic replay order** — `Workflow.topological_sort()` breaks
-   ties lexicographically (min-heap on node id). Parallel wave composition
-   inherits the order, so a replay of the same definition visits nodes in the
-   same order regardless of dict insertion order.
+1. **Deterministic replay order** — `Workflow.topological_sort()` is Kahn's
+   FIFO, deterministic relative to the definition: the queue seeds from node
+   insertion order and appends in edge order, so the same definition always
+   sorts and replays identically (wave composition inherits the order).
+   Deliberately not lexicographic — reordering execution by node id would
+   change which branches run before a failing node (issue #676 stage-retry
+   semantics depend on edge order).
 2. **Input hash on step records** — every executed step records
    `input_hash` = sha256 over the canonical JSON of the node's resolved
    data-plane input (edge merge + `${step.*}` interpolation), computed at the

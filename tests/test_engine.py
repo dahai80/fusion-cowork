@@ -273,7 +273,7 @@ class TestWorkflow:
         wf.connect("n1", "n3")
         wf.connect("n2", "n3")
         order = wf.topological_sort()
-        # issue #880: lexicographic tie-break — parallel order is deterministic now
+        # issue #880: Kahn FIFO is deterministic relative to the definition
         assert order == ["n1", "n2", "n3"]
         assert order[2] == "n3"
 

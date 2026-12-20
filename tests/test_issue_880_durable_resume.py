@@ -69,16 +69,18 @@ def _reg():
     NodeRegistry.unregister("echo_880", force=True)
 
 
-def test_topological_sort_parallel_deterministic():
+def test_topological_sort_deterministic_per_definition():
     orders = set()
     for _ in range(8):
         wf = Workflow(name="tie")
-        wf.add_node(_echo_node("n2"))
         wf.add_node(_echo_node("n1"))
+        wf.add_node(_echo_node("n2"))
         wf.add_node(_echo_node("n3"))
         wf.connect("n1", "n3")
         wf.connect("n2", "n3")
         orders.add(tuple(wf.topological_sort()))
+    # issue #880: Kahn FIFO is deterministic relative to the definition —
+    # the same node/edge insertion order always sorts identically
     assert orders == {("n1", "n2", "n3")}, f"topo order not deterministic: {orders}"
 
 
