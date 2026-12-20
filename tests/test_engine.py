@@ -273,9 +273,8 @@ class TestWorkflow:
         wf.connect("n1", "n3")
         wf.connect("n2", "n3")
         order = wf.topological_sort()
-        # n1 and n2 order is not deterministic, but both must come before n3
-        assert order[0] in ("n1", "n2")
-        assert order[1] in ("n1", "n2")
+        # issue #880: Kahn FIFO is deterministic relative to the definition
+        assert order == ["n1", "n2", "n3"]
         assert order[2] == "n3"
 
     def test_get_start_nodes(self):
