@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.188
-updated: 2026-12-18
+version: 0.5.189
+updated: 2026-12-20
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.189 (shell entry module document)
+
+- issue #875: gateway-fronted shell entry (`/shell/fusion-cowork/`) served the API 401 wall — no built SPA on prod (no route at `/`) and the auth middleware keyed everything except `/health` + `/ws/`. The static plane is now public: a self-contained module document (product, version, health link — no secrets) is served at `/` and `/index.html` when no SPA is built, and the built SPA is served unauthenticated when present. The `/api/` plane stays fully keyed — no auth weakening.
 
 ## v0.5.188 (deck pipeline production fixes)
 
