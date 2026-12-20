@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.189
+version: 0.5.190
 updated: 2026-12-20
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.190 (shell heartbeat 403 recovery)
+
+- issue #881: gateway signals credential-level heartbeat rejection with 403 `heartbeat_forbidden`, but the shell registry loop only recovered on 401 — a revoked/stale fm- module key left the module stuck at `registered: false`. 403 `heartbeat_forbidden` now re-registers via the admin key and persists the fresh module key (generic 403s stay loop errors). Verified live on tx-sh + fusion-vps: `registered: true`, `last_error: ""`.
 
 ## v0.5.189 (shell entry module document)
 
