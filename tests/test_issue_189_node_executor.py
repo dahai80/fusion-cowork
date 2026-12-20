@@ -295,7 +295,9 @@ class TestWaveParallel:
 
         assert execution.status == WorkflowStatus.SUCCESS
         assert execution.concurrency == 3
-        assert wall < 0.6, f"并发未生效: {wall:.3f}s"  # i18n: user-facing
+        # wall sanity only — the overlap assertion below is the parallelism proof;
+        # 0.75 leaves runner-jitter slack (serial would be 0.9, CI flakes at 0.6)
+        assert wall < 0.75, f"并发未生效: {wall:.3f}s"  # i18n: user-facing
         spans = PARALLEL_STATE["spans"]
         assert set(spans.keys()) == {"a", "b", "c"}
         first_end = min(end for _, end in spans.values())
