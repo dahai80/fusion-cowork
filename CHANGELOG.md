@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.190
+version: 0.5.191
 updated: 2026-12-20
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.191 (durable node resume)
+
+- issue #880: durable-node-resume contract completed (PR #884). Every executed step records `input_hash` (sha256 over the canonical JSON of its resolved data-plane input, computed at the deterministic derivation point before hooks/execution); on resume the skip path re-derives the input and fails loud on recorded-hash mismatch (`resume nondeterminism`) instead of silently replaying a stale output. Start nodes skip verification; legacy hashless snapshots skip unverified. Topo-sort determinism (Kahn FIFO relative to definition order) documented in `docs/durable-node-resume.md`. Wave-parallel test wall cap loosened to 0.75s (CI runner-jitter flake).
 
 ## v0.5.190 (shell heartbeat 403 recovery)
 
