@@ -171,7 +171,10 @@ async def main() -> None:
                 params={
                     "db_path": db_path,
                     "catalog_path": "",  # seed catalog
-                    "local_model": os.environ.get("FUSION_E2E_LOCAL_MODEL", "Qwen3.8-27B-4bit-mtp"),
+                    # issue #886 follow-up: default was a stale model id
+                    # ("Qwen3.8-27B-4bit-mtp") that 404s against the current
+                    # gateway model set; override via FUSION_E2E_LOCAL_MODEL
+                    "local_model": os.environ.get("FUSION_E2E_LOCAL_MODEL", "mlx-community--Qwen3.8-27B-4bit"),
                     "portfolio_links": ["https://folio.example/p1"],
                 }
             ),
