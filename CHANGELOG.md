@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.191
-updated: 2026-12-20
+version: 0.5.192
+updated: 2026-12-21
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.192 (MLX empty-body retry)
+
+- issue #886: a backend connection dropped mid-proxy surfaces through fusion-gateway as HTTP 200 with an empty body — `resp.json()` raises `JSONDecodeError`, which fusion-core `with_retry` does not treat as transient (transport-level classes only). `FusionMLXClient.chat()` now re-attempts the POST+parse before giving up: core path gets a 2-attempt loop (parse `ValueError` logs a warning and retries once, original error raised on exhaust), fallback path re-raises parse failures as `httpx.RemoteProtocolError` so the existing retry tuple catches them. Live GPU acceptance: demand synthetic E2E 3/3 leads terminal with both draft arms producing real LLM content (`errors=[]`). Demand E2E driver default model id refreshed (stale id 404ed against the current gateway model set). Upstream contract question filed as fusion-core#72.
 
 ## v0.5.191 (durable node resume)
 
