@@ -12,7 +12,9 @@ Design:
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import traceback
 from typing import Any, Dict, Optional
 
@@ -98,7 +100,50 @@ def _build_desk_runtime() -> Any:
     return desk
 
 
-def get_plugins_handler() -> Any:
+def _resolve_plugins_config(explicit: Any = None) -> Any:
+    """Resolve the ecosystem config handed to the embedded plugin handler.
+
+    BND-005 residual 2: the cowork host must own the config it injects instead of
+    always consuming bare EcosystemConfig() defaults. Precedence:
+    explicit argument > FUSION_PLUGIN_CONFIG env JSON (merged over defaults via
+    EcosystemConfig.from_dict, which warns and falls back per-field on bad values)
+    > bare defaults. Invalid JSON fails visibly (logged error) but falls back to
+    defaults rather than blocking server startup on a tuning knob.
+    """
+    if explicit is not None:
+        return explicit
+    raw = os.environ.get("FUSION_PLUGIN_CONFIG", "").strip()
+    if not raw:
+        from fusion_plugins_ecosystem.config import EcosystemConfig
+
+        return EcosystemConfig()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        logger.error(
+            "rpc_bridge: FUSION_PLUGIN_CONFIG is not valid JSON (%s); "
+            "using default ecosystem config",
+            exc,
+        )
+        from fusion_plugins_ecosystem.config import EcosystemConfig
+
+        return EcosystemConfig()
+    if not isinstance(data, dict):
+        logger.error(
+            "rpc_bridge: FUSION_PLUGIN_CONFIG must be a JSON object, got %s; "
+            "using default ecosystem config",
+            type(data).__name__,
+        )
+        from fusion_plugins_ecosystem.config import EcosystemConfig
+
+        return EcosystemConfig()
+    from fusion_plugins_ecosystem.config import EcosystemConfig
+
+    config, _warnings = EcosystemConfig.from_dict(data)
+    return config
+
+
+def get_plugins_handler(config: Any = None) -> Any:
     """Lazily build the MCPHandler singleton (with cowork runtime injected).
 
     Returns a fusion-plugins-ecosystem.MCPHandler instance.
@@ -112,12 +157,11 @@ def get_plugins_handler() -> Any:
     if _HANDLER is not None:
         return _HANDLER
 
-    from fusion_plugins_ecosystem.config import EcosystemConfig
     from fusion_plugins_ecosystem.jsonrpc import MCPHandler
     from fusion_plugins_ecosystem.lifecycle import PluginLifecycle
     from fusion_plugins_ecosystem.registry import PluginRegistry
 
-    config = EcosystemConfig()
+    config = _resolve_plugins_config(config)
     _DESK_RUNTIME = _build_desk_runtime()
     registry = PluginRegistry(desk=_DESK_RUNTIME)
     registry.register_builtin()
@@ -159,6 +203,48 @@ async def _mount_defaults() -> None:
                 logger.info("rpc_bridge: auto-mount %s enabled", manifest.id)
             except Exception as e:
                 logger.warning("rpc_bridge: auto-mount %s failed: %s", manifest.id, e)
+
+
+async def shutdown_plugins() -> None:
+    """BND-005: host-side teardown for the embedded plugin runtime.
+
+    Idempotent. Unloads every registered plugin through the public
+    PluginLifecycle.unload() (which schedules PROCESS sandbox kills on the
+    running loop), then awaits the sandbox's shutdown_all() so PROCESS
+    children are reaped even when unload's scheduled tasks have not run yet,
+    and cancels the anomaly watcher. Clears the handler/lifecycle globals so
+    a later dispatch rebuilds a fresh runtime instead of resurrecting killed
+    children.
+    """
+    global _LIFECYCLE, _HANDLER, _DEFAULTS_MOUNTED
+    lifecycle = _LIFECYCLE
+    if lifecycle is None:
+        return
+    _LIFECYCLE = None
+    _HANDLER = None
+    # The mount flag is per-runtime state: without this reset a rebuilt
+    # handler would skip _mount_defaults and default plugins stay unloaded.
+    _DEFAULTS_MOUNTED = False
+    try:
+        registry = getattr(lifecycle, "registry", None)
+        ids = [m.id for m in registry.list()] if registry is not None else []
+        for plugin_id in ids:
+            try:
+                lifecycle.unload(plugin_id)
+            except Exception as exc:
+                logger.warning("rpc_bridge: plugin unload failed for %s: %s", plugin_id, exc)
+        sandbox = getattr(lifecycle, "_sandbox", None)
+        if sandbox is not None:
+            try:
+                await sandbox.shutdown_all()
+            except Exception as exc:
+                logger.warning("rpc_bridge: sandbox shutdown_all failed: %s", exc)
+        watcher = getattr(lifecycle, "_watcher_task", None)
+        if watcher is not None and not watcher.done():
+            watcher.cancel()
+        logger.info("rpc_bridge: embedded plugin runtime shut down (%d plugins)", len(ids))
+    except Exception as exc:
+        logger.warning("rpc_bridge: plugin runtime shutdown error: %s", exc)
 
 
 def is_plugins_available() -> bool:

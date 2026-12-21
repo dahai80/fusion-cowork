@@ -22,6 +22,8 @@ from fusion_cowork.engine.outbox import (
 from fusion_cowork.engine.workflow import Workflow, WorkflowEngine, WorkflowStatus
 from fusion_cowork.nodes.ops.ops_nodes import GitHubNode
 
+from fusion_harness import idempotency_key
+
 pytest.importorskip("fusion_harness")
 
 from fusion_harness import idempotency_key as _harness_idempotency_key

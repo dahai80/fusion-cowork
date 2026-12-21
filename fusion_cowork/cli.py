@@ -1295,6 +1295,15 @@ def web_serve(port: int, host: str):
                     logger.warning(f"Cross-device sync stop error: {e}")
             if scheduler:
                 scheduler.shutdown(wait=False)
+            # BND-005: reap embedded plugin runtime (PROCESS sandbox children,
+            # anomaly watcher) before the store closes. Idempotent no-op when
+            # plugins were never mounted.
+            try:
+                from .server.rpc_bridge import shutdown_plugins
+
+                await shutdown_plugins()
+            except Exception as e:
+                logger.warning(f"Plugin runtime shutdown error: {e}")
             space_store = getattr(app.state, "space_store", None)
             if space_store:
                 await space_store.close()
