@@ -11,7 +11,7 @@ step does NOT duplicate side effects.
 from __future__ import annotations
 
 import pytest
-from fusion_harness import OutboxStore
+from fusion_harness import OutboxStore, idempotency_key
 
 pytestmark = [pytest.mark.chaos]
 
@@ -52,10 +52,12 @@ class TestKillAtNodeBoundary:
         # the effect is deliverable again with attempts bumped (at-least-once)
         redelivered = reopened.claim_next()
         assert redelivered is not None
-        assert redelivered.receipt_key == "run-chaos-s1:n1:github_write"
+        # harness #423: receipt keys are versioned canonical JSON, not colon-concat
+        assert redelivered.receipt_key == idempotency_key(run_id, "n1", "github_write")
         assert redelivered.attempts == 2
 
-        reopened.settle(redelivered.id, ok=True)
+        # harness #369/#421: settle is fenced on the claim's lease_token
+        reopened.settle(redelivered.id, ok=True, lease_token=redelivered.lease_token)
         assert reopened.effect(redelivered.id).status == "done"
         reopened.close()
 
