@@ -342,7 +342,17 @@ class DeskRPCServer:
             os.unlink(self._sock_path)
 
         self._running = True
-        max_conn = int(os.environ.get("FUSION_DESK_MAX_CONNECTIONS", "100"))
+        canonical = os.environ.get("FUSION_COWORK_MAX_CONNECTIONS", "").strip()
+        legacy = os.environ.get("FUSION_DESK_MAX_CONNECTIONS", "").strip()
+        if canonical:
+            max_conn = int(canonical)
+        elif legacy:
+            logger.warning(
+                "FUSION_DESK_MAX_CONNECTIONS is deprecated; use FUSION_COWORK_MAX_CONNECTIONS"
+            )
+            max_conn = int(legacy)
+        else:
+            max_conn = 100
         self._server = await asyncio.start_unix_server(
             self._handle_client,
             path=self._sock_path,

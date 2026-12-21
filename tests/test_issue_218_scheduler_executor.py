@@ -89,6 +89,60 @@ class TestSchedulerExecutorSignature:
             assert runs[0]["source"] == ""
             assert _SchedProbeNode.calls == 1
 
+    @pytest.mark.parametrize(
+        "schedule",
+        [{"interval_minutes": 5}, {"cron": "0 3 * * *"}],
+        ids=["interval", "cron"],
+    )
+    async def test_restored_custom_schedule_rebinds_but_user_pause_survives(
+        self, tmp_path, monkeypatch, schedule
+    ):
+        from fastapi.testclient import TestClient
+
+        monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "test-key-218")
+        from fusion_cowork.server import web_api
+
+        task_path = tmp_path / "tasks.json"
+
+        def build():
+            return web_api.create_web_app(
+                engine=WorkflowEngine(),
+                scheduler=TaskScheduler(task_store_path=str(task_path)),
+                dist_dir=tmp_path / "no-dist",
+                store_root=tmp_path / "store",
+            )
+
+        auth = {"Authorization": "Bearer test-key-218"}
+        with TestClient(build()) as client:
+            workflow_id = client.post(
+                "/api/workflows",
+                json={
+                    "name": "sched-restore-218",
+                    "workflow": {"nodes": [{"id": "n1", "name": PROBE_NODE, "config": {}}], "edges": []},
+                },
+                headers=auth,
+            ).json()["id"]
+            active_id = client.post(
+                "/api/scheduler/tasks",
+                json={"name": "restore-active", "workflow_id": workflow_id, **schedule},
+                headers=auth,
+            ).json()["id"]
+            paused_id = client.post(
+                "/api/scheduler/tasks",
+                json={"name": "restore-paused", "workflow_id": workflow_id, **schedule},
+                headers=auth,
+            ).json()["id"]
+            assert client.app.state.scheduler.pause_task(paused_id)
+
+        with TestClient(build()) as client:
+            scheduler = client.app.state.scheduler
+            assert scheduler.get_task(active_id).status.value == "active"
+            assert scheduler.get_task(paused_id).status.value == "paused"
+            assert active_id in scheduler._executors
+            assert paused_id not in scheduler._executors
+            response = client.post(f"/api/scheduler/tasks/{active_id}/run-now", headers=auth)
+            assert response.status_code == 200, response.text
+
     async def test_executor_is_zero_arg_callable(self, web):
         from fastapi.testclient import TestClient
 
