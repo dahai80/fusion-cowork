@@ -24,6 +24,15 @@ from fusion_cowork.nodes.ops.ops_nodes import GitHubNode
 
 pytest.importorskip("fusion_harness")
 
+from fusion_harness import idempotency_key as _harness_idempotency_key
+
+
+def _receipt(run_id, node_id, action):
+    # issue #423 changed the harness receipt-key format from colon-concat to
+    # versioned canonical JSON ("v2:[...]"); derive keys via the harness so the
+    # test tracks the kernel's canonical encoding instead of hardcoding a format.
+    return _harness_idempotency_key(run_id, node_id, action)
+
 
 class MockOut382(BaseNode):
     name = "mock_out_382"
@@ -208,7 +217,7 @@ class TestReconcileAndWorker:
         store.commit_step("orphan_run", [], [{"node_id": "n1", "action": "notify_test", "payload": {}}])
         report = bridge.reconcile(["orphan_run"])
         assert report.retired_effects == 1
-        assert store.effect_by_receipt("orphan_run:n1:notify_test").status == "retired"
+        assert store.effect_by_receipt(_receipt("orphan_run", "n1", "notify_test")).status == "retired"
 
     async def test_worker_delivers_effect_with_handler(self, outbox_env):
         delivered = []
@@ -243,11 +252,11 @@ class TestReconcileAndWorker:
             store.commit_step("run_f", [], [{"node_id": "n1", "action": "notify_test", "payload": {}}])
             bridge.ensure_worker()
             for _ in range(100):
-                eff = store.effect_by_receipt("run_f:n1:notify_test")
+                eff = store.effect_by_receipt(_receipt("run_f", "n1", "notify_test"))
                 if eff.status == "pending" and eff.attempts >= 1 and eff.last_error:
                     break
                 await asyncio.sleep(0.05)
-            eff = store.effect_by_receipt("run_f:n1:notify_test")
+            eff = store.effect_by_receipt(_receipt("run_f", "n1", "notify_test"))
             assert eff.status == "pending"
             assert "no route" in (eff.last_error or "")
         finally:
@@ -290,5 +299,5 @@ class TestRecoverPersistedReconcile:
         runs._persist = lambda rid: None
         n = await runs.recover_persisted()
         assert n == 0
-        eff = bridge._store.effect_by_receipt("bad_run:n1:notify_test")
+        eff = bridge._store.effect_by_receipt(_receipt("bad_run", "n1", "notify_test"))
         assert eff.status == "retired"

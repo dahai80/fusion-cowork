@@ -157,18 +157,22 @@ class OutboxBridge:
             if effect is None:
                 await asyncio.sleep(2.0)
                 continue
+            # issue #369/#421 (harness >=0.71): settle is fenced on the claim's
+            # lease_token — without it settle raises ValueError and the row
+            # stays in_flight forever, so every effect must pass its token.
+            lease_token = getattr(effect, "lease_token", None)
             handler = _EFFECT_HANDLERS.get(effect.action)
             if handler is None:
                 logger.warning("outbox effect id=%s action=%s has no handler, retiring", effect.id, effect.action)
-                self._store.settle(effect.id, False, "no handler registered", _BACKOFF_CAP)
+                self._store.settle(effect.id, False, "no handler registered", _BACKOFF_CAP, lease_token=lease_token)
                 continue
             try:
                 await handler(effect, effect.payload)
             except Exception as e:
                 logger.warning("outbox effect id=%s action=%s failed: %s", effect.id, effect.action, e)
-                self._store.settle(effect.id, False, str(e), backoff_seconds(effect.attempts))
+                self._store.settle(effect.id, False, str(e), backoff_seconds(effect.attempts), lease_token=lease_token)
             else:
-                self._store.settle(effect.id, True)
+                self._store.settle(effect.id, True, lease_token=lease_token)
 
 
 _BRIDGE: OutboxBridge | None = None
