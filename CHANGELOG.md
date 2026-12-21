@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.192
+version: 0.5.193
 updated: 2026-12-21
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,11 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.193 (deck LLM timeout + outbox settle fencing)
+
+- issue #890: `office_research_deck` against real fusion-mlx (Qwen4-35B local GPU) failed in `deck_research` — research prompts run 90–150s per call, `StudioHttpAdapter` used the `FusionMLXClient` 120s default, and 3 timeouts + retries (361s) exhausted the 180s phase budget. `FusionMLXClient.__init__` timeout arg is now optional with a `FUSION_MLX_TIMEOUT` env override (explicit arg wins, invalid env logs a warning and falls back to 120.0). Deck LLM calls are constructed with `FUSION_DECK_LLM_TIMEOUT` (default 600s). Adapter init logs the effective timeout only for adapter-constructed clients (injected clients are not introspected).
+- issue #892: fusion-harness 0.71.0 made `OutboxStore.settle()` fenced (harness #369/#421) — it requires the claim's `lease_token`, raising `ValueError` otherwise and leaving the outbox row `in_flight` forever. `OutboxBridge._worker` passed no token, so every effect settle threw and rows looped via `reconcile()` requeue with no recorded error and possible duplicate external writes. The worker now passes `lease_token=effect.lease_token` on all three settle() call sites. Test receipt keys (harness #423 switched to versioned canonical JSON `v2:[...]`) are now derived via `fusion_harness.idempotency_key` in `test_issue_382` and `test_chaos_s1`.
 
 ## v0.5.192 (MLX empty-body retry)
 
