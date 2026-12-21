@@ -258,6 +258,58 @@ class TestWebAppWiring:
         telemetry = getattr(app.state, "ops_telemetry", None)
         assert telemetry is not None, "FUSION_OPS_DSN set = telemetry wired"
 
+    async def test_shutdown_closes_owned_persistence(self, pm, monkeypatch, tmp_path):
+        monkeypatch.delenv("FUSION_COWORK_WEB_API_KEY", raising=False)
+        from fastapi.testclient import TestClient
+
+        from fusion_cowork.server.web_api import create_web_app
+
+        app = create_web_app(
+            engine=WorkflowEngine(permission_manager=pm),
+            store_root=tmp_path / "store",
+            space_data_dir=tmp_path / "spaces",
+        )
+        with TestClient(app):
+            assert app.state.run_registry.run_store is not None
+        assert app.state.run_registry.run_store._conn is None
+
+    async def test_shutdown_leaves_injected_persistence_open(self, pm, monkeypatch, tmp_path):
+        from fastapi.testclient import TestClient
+
+        from fusion_cowork.engine.approval_journal import ApprovalJournal
+        from fusion_cowork.engine.run_persistence import RunStateStore
+        from fusion_cowork.server.web_api import create_web_app
+
+        journal = ApprovalJournal(tmp_path / "injected-approval.db")
+        run_store = RunStateStore(tmp_path / "injected-runs.db")
+        engine = WorkflowEngine(permission_manager=pm, approval_journal=journal)
+        app = create_web_app(
+            engine=engine,
+            store_root=tmp_path / "store",
+            run_store=run_store,
+            space_api=object(),
+        )
+        try:
+            with TestClient(app):
+                pass
+            assert journal._conn is not None
+            assert run_store._conn is not None
+        finally:
+            journal.close()
+            run_store.close()
+
+    async def test_effect_journal_closes_from_lifespan_thread(self, pm, tmp_path):
+        from fastapi.testclient import TestClient
+
+        from fusion_cowork.server.web_api import create_web_app
+
+        engine = WorkflowEngine(permission_manager=pm)
+        app = create_web_app(engine=engine, store_root=tmp_path / "store")
+        journal = engine._effect_journal
+        with TestClient(app):
+            pass
+        assert journal._conn is None
+
     async def test_create_web_app_no_telemetry_without_env(self, pm, monkeypatch):
         monkeypatch.delenv("FUSION_OPS_DSN", raising=False)
         monkeypatch.delenv("FUSION_COWORK_WEB_API_KEY", raising=False)

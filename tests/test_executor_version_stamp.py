@@ -9,7 +9,11 @@ from fusion_cowork.engine.effect_journal import EffectJournal, EffectReceipts
 
 @pytest.fixture
 def journal(tmp_path):
-    return EffectJournal(tmp_path / "effect_journal.db")
+    instance = EffectJournal(tmp_path / "effect_journal.db")
+    try:
+        yield instance
+    finally:
+        instance.close()
 
 
 class TestExecutorVersionStamp:

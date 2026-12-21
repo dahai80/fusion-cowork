@@ -224,7 +224,7 @@ class TaskScheduler:
         self._persist_tasks()
         return task_id
 
-    async def _run_task(self, task_id: str) -> None:
+    async def _run_task(self, task_id: str, wait: bool = False) -> None:
         """Run a task (internal callback)."""
         task = self._tasks.get(task_id)
         if not task:
@@ -246,7 +246,10 @@ class TaskScheduler:
 
         try:
             if asyncio.iscoroutinefunction(executor):
-                await executor()
+                if wait:
+                    await executor(wait=True)
+                else:
+                    await executor()
             else:
                 executor()
             logger.info(f"Scheduled task completed: {task.name}")
@@ -344,7 +347,10 @@ class TaskScheduler:
             return False
         if task.status != TaskStatus.ACTIVE:
             raise ValueError(f"task not active: {task.status.value}")
-        await self._run_task(task_id)
+        executor = self._executors.get(task_id)
+        if executor is None:
+            return False
+        await self._run_task(task_id, wait=True)
         return True
 
     def list_tasks(

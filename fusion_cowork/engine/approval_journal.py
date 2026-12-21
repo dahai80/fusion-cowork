@@ -61,10 +61,11 @@ class ApprovalJournal:
         logger.info(f"Approval journal ready: {self._path}")
 
     def close(self) -> None:
-        try:
-            self._conn.close()
-        except Exception:
-            pass
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+                logger.debug("Approval journal closed")
 
     def record_pending(
         self,

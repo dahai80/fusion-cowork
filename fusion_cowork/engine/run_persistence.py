@@ -330,4 +330,7 @@ class RunStateStore:
 
     def close(self) -> None:
         with self._lock:
-            self._conn.close()
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+                logger.debug("Run state store closed")

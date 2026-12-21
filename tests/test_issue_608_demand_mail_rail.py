@@ -103,6 +103,7 @@ class TestDemandMailRailSeed:
         # the executor found the seeded def and started a run
         runs = client.get("/api/runs", headers=auth).json()
         assert any(run["workflow_name"] == "demand-mail-rail" for run in runs["runs"])
+        assert client.app.state.run_registry._tasks == {}, "run-now must finish before client shutdown"
 
     def test_run_now_unknown_404_paused_409(self, api):
         client, auth, scheduler, _ = api
@@ -146,6 +147,7 @@ class TestDemandMailRailSeed:
             assert t.status.value == "active"  # executor re-bound, auto-pause lifted
             r = client.post(f"/api/scheduler/tasks/{t.id}/run-now", headers=auth)
             assert r.status_code == 200
+            assert client.app.state.run_registry._tasks == {}, "restored run-now must finish before client shutdown"
 
 
 class TestMailRailE2ENoLLM:

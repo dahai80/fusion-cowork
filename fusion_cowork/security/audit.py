@@ -153,4 +153,4 @@ class AuditLog:
     async def _now(self) -> str:
         import datetime
 
-        return datetime.datetime.utcnow().isoformat() + "Z"
+        return datetime.datetime.now(datetime.UTC).replace(tzinfo=None).isoformat() + "Z"

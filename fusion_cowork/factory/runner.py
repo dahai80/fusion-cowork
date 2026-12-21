@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -114,40 +113,53 @@ class FactoryLineRunner:
         }
 
     async def _station_verify(self, ctx: Dict[str, Any]) -> List[Dict[str, Any]]:
+        import os
+        import uuid
+        from pathlib import Path
+
+        from fusion_harness.probe import HarnessSession
+
+        order_id = str(ctx.get("order_no") or ctx.get("issue_ref") or f"factory-{uuid.uuid4().hex}")
+        log_dir = Path(
+            os.environ.get(
+                "FUSION_HARNESS_FACTORY_LOG_DIR",
+                str(Path.home() / ".fusion" / "harness" / "factory"),
+            )
+        )
+        session = HarnessSession(
+            order_id,
+            worktree_path=str(ctx.get("worktree_path") or ""),
+            log_path=str(log_dir / f"{order_id}.jsonl"),
+            max_error_chars=2000,
+        )
+        max_output_bytes = int(os.environ.get("FUSION_HARNESS_FACTORY_MAX_OUTPUT_BYTES", "262144"))
         checks: List[Dict[str, Any]] = []
         for cmd in self.config.verify_commands:
-            started = time.time()
-            proc = await asyncio.create_subprocess_shell(
-                cmd["cmd"],
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                cwd=ctx.get("worktree_path") or None,
+            result = await session.run_cmd_gate_async(
+                "TESTING",
+                cmd["name"],
+                ["/bin/sh", "-c", cmd["cmd"]],
+                timeout_sec=self.config.step_timeout_sec,
+                max_output_bytes=max_output_bytes,
+                merge_output=True,
             )
-            try:
-                out, _ = await asyncio.wait_for(proc.communicate(), timeout=self.config.step_timeout_sec)
-            except TimeoutError:
-                proc.kill()
-                checks.append(
-                    {
-                        "name": cmd["name"],
-                        "cmd": cmd["cmd"],
-                        "passed": False,
-                        "duration_sec": round(time.time() - started, 2),
-                        "output_tail": "timeout",
-                    }
-                )
-                continue
             checks.append(
                 {
                     "name": cmd["name"],
                     "cmd": cmd["cmd"],
-                    "passed": proc.returncode == 0,
-                    "duration_sec": round(time.time() - started, 2),
-                    "output_tail": (out or b"").decode("utf-8", "replace")[-2000:],
+                    "passed": result.passed,
+                    "duration_sec": round(result.duration_ms / 1000, 2),
+                    "output_tail": str(result.metrics.get("combined_output_tail", ""))[-2000:],
+                    "gate_execution_id": result.gate_execution_id,
+                    "status": result.status,
+                    "timed_out": result.timed_out,
+                    "output_truncated": bool(result.metrics.get("output_truncated")),
+                    "output_bytes": int(result.metrics.get("output_bytes", 0)),
+                    "output_limit_exceeded": bool(result.metrics.get("output_limit_exceeded")),
                 }
             )
         ctx["checks"] = checks
-        ctx["ci_passed"] = all(c["passed"] for c in checks) if checks else False
+        ctx["ci_passed"] = session.all_passed
         ctx["first_pass_ci"] = bool(ctx.get("ci_passed") and ctx.get("attempts", 1) == 1)
         return checks
 

@@ -20,6 +20,7 @@ logic.
 import logging
 import os
 import sqlite3
+import threading
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Optional
@@ -44,7 +45,8 @@ class EffectJournal:
             base = Path(web_dir) if web_dir else Path.home() / ".fusion-cowork" / "web"
             self._path = base / "effect_journal.db"
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self._path))
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(self._path), check_same_thread=False)
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS effect_receipts ("
             "execution_id TEXT NOT NULL,"
@@ -68,30 +70,32 @@ class EffectJournal:
     ) -> bool:
         # issue #816: when a version is provided, only receipts from the same version
         # are considered committed; unversioned receipts (legacy) match any version
-        if executor_version is not None:
+        with self._lock:
+            if executor_version is not None:
+                row = self._conn.execute(
+                    "SELECT executor_version FROM effect_receipts WHERE execution_id = ? AND node_id = ? AND effect_key = ?",
+                    (execution_id, node_id, effect_key),
+                ).fetchone()
+                if row is None:
+                    return False
+                stored_version = row[0]
+                # unversioned receipts match any version (legacy behavior)
+                return stored_version is None or stored_version == executor_version
             row = self._conn.execute(
-                "SELECT executor_version FROM effect_receipts WHERE execution_id = ? AND node_id = ? AND effect_key = ?",
+                "SELECT 1 FROM effect_receipts WHERE execution_id = ? AND node_id = ? AND effect_key = ?",
                 (execution_id, node_id, effect_key),
             ).fetchone()
-            if row is None:
-                return False
-            stored_version = row[0]
-            # unversioned receipts match any version (legacy behavior)
-            return stored_version is None or stored_version == executor_version
-        row = self._conn.execute(
-            "SELECT 1 FROM effect_receipts WHERE execution_id = ? AND node_id = ? AND effect_key = ?",
-            (execution_id, node_id, effect_key),
-        ).fetchone()
-        return row is not None
+            return row is not None
 
     def commit(self, execution_id: str, node_id: str, effect_key: str, executor_version: Optional[str] = None) -> bool:
-        cur = self._conn.execute(
-            "INSERT OR IGNORE INTO effect_receipts (execution_id, node_id, effect_key, ts, executor_version)"
-            " VALUES (?, ?, ?, strftime('%s','now'), ?)",
-            (execution_id, node_id, effect_key, executor_version),
-        )
-        self._conn.commit()
-        committed = cur.rowcount > 0
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO effect_receipts (execution_id, node_id, effect_key, ts, executor_version)"
+                " VALUES (?, ?, ?, strftime('%s','now'), ?)",
+                (execution_id, node_id, effect_key, executor_version),
+            )
+            self._conn.commit()
+            committed = cur.rowcount > 0
         if committed:
             logger.info(
                 "Effect receipt committed: run=%s node=%s key=%s version=%s",
@@ -103,7 +107,11 @@ class EffectJournal:
         return committed
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+                logger.debug("Effect journal closed")
 
 
 class EffectReceipts:

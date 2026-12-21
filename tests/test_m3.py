@@ -692,6 +692,17 @@ class TestPluginSandboxIsolation:
             assert issubclass(nodes[0], SandboxedNode)
             assert nodes[0].__name__.startswith("SandboxedNode_")
 
+    async def test_load_sandboxed_inside_running_loop(self):
+        from fusion_cowork.plugins.loader import PluginLoader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_sandbox_plugin(tmp)
+            loader = PluginLoader()
+            loader._plugins_dir = Path(tmp)
+            nodes = loader.load("sbx_plugin")
+            assert len(nodes) == 1
+            assert nodes[0].name == "sbx_echo"
+
     def test_sandboxed_node_execute_runs_out_of_process(self):
         from fusion_cowork.plugins.loader import PluginLoader
 

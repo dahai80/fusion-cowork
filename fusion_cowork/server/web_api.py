@@ -20,6 +20,7 @@ import re
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager as _app_lifespan
 from datetime import UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -2414,6 +2415,7 @@ def create_web_app(
 
             engine._budget_tracker = BudgetTracker(max_budget_usd=_cap, enforce=True)
             logger.info(f"budget funnel wired from env: cap ${_cap:.4f}")
+    owned_persistence = []
     # issue #463: durable HITL — inject the approval journal into the engine (never overrides an engine-provided one; tests can inject a temp store)
     approval_journal = getattr(engine, "_approval_journal", None)
     if approval_journal is None:
@@ -2421,6 +2423,7 @@ def create_web_app(
 
         approval_journal = ApprovalJournal(Path(store_root) / "approval_journal.db" if store_root else None)
         engine._approval_journal = approval_journal
+        owned_persistence.append(approval_journal)
         logger.info("issue #463 approval journal attached (durable HITL)")
     # issue #650: per-stage evidence store — attach to the engine (never overrides an
     # engine-provided one; tests can inject a temp store) so node outputs are
@@ -2441,6 +2444,7 @@ def create_web_app(
 
         effect_journal = EffectJournal(Path(store_root) / "effect_journal.db" if store_root else None)
         engine._effect_journal = effect_journal
+        owned_persistence.append(effect_journal)
         logger.info("effect receipt journal attached (resume effect idempotency)")
     # issue #404: HITL email notification — enabled when SMTP_HOST is set;
     # fire-and-forget, failure logs a warning only. Never overrides an injected notifier.
@@ -2456,6 +2460,7 @@ def create_web_app(
 
     if run_store is None:
         run_store = RunStateStore(Path(store_root) / "run_states.db" if store_root else None)
+        owned_persistence.append(run_store)
     runs = RunRegistry(engine, event_emitter=emitter, run_store=run_store)
 
     async def _demand_settler(record: Dict[str, Any]) -> None:
@@ -2491,7 +2496,22 @@ def create_web_app(
         logger.info("web API space stack built (default paths)")
     else:
         artifact_svc, space_store = None, None
-    app = FastAPI(title="Fusion-Cowork Web API", version="0.1.0")
+    startup_handlers = []
+    shutdown_handlers = []
+
+    @_app_lifespan
+    async def lifespan(app):
+        logger.debug("web API lifespan startup begin")
+        for handler in startup_handlers:
+            await handler()
+        try:
+            yield
+        finally:
+            for handler in shutdown_handlers:
+                await handler()
+            logger.debug("web API lifespan shutdown complete")
+
+    app = FastAPI(title="Fusion-Cowork Web API", version="0.1.0", lifespan=lifespan)
     # issue #545: telemetry surfaced on app.state for startup/shutdown lifecycle
     app.state.ops_telemetry = getattr(engine, "_ops_telemetry", None)
     app.state.asset_store = asset_store
@@ -2680,7 +2700,6 @@ def create_web_app(
         permission_manager.on_pending_created = _make_pending_push_callback(push_egress, runs)
 
     # issue #191: recover at startup — active runs in SQLite (paused / crash-left running) are rebuilt as paused, waiting for manual resume/approval
-    @app.on_event("startup")
     async def _recover_runs():
         recovered = await runs.recover_persisted()
         if recovered:
@@ -2695,7 +2714,6 @@ def create_web_app(
             except Exception as e:
                 logger.warning(f"push outbox startup flush failed (left for event trigger): {e}")
 
-    @app.on_event("startup")
     async def _start_team_pool():
         # issue #190: start the consumer pool when the roster has enabled agents; FUSION_COWORK_RUNNER_POOL=1 forces resident
         try:
@@ -2714,19 +2732,16 @@ def create_web_app(
                 "team consumer pool not started: roster has no enabled agents (register via fusion-cowork team register)"
             )
 
-    @app.on_event("shutdown")
     async def _stop_team_pool():
         await app.state.runner_pool.stop()
 
     # issue #545: ops telemetry lifecycle — start the batched OpsEmitter worker on
     # serve, drain + flush on shutdown; absent (no FUSION_OPS_DSN) = no-op
-    @app.on_event("startup")
     async def _start_ops_telemetry():
         telemetry = getattr(app.state, "ops_telemetry", None)
         if telemetry is not None:
             await telemetry.start()
 
-    @app.on_event("shutdown")
     async def _stop_ops_telemetry():
         telemetry = getattr(app.state, "ops_telemetry", None)
         if telemetry is not None:
@@ -2734,7 +2749,6 @@ def create_web_app(
 
     # issue #546: support mailbox agent — P0 observe-only, opt-in via
     # FUSION_MAILBOX_ENABLED=1 + IMAP env (fusion-sv T2 injection); unset = no-op
-    @app.on_event("startup")
     async def _start_mailbox_agent():
         from ..mailbox.service import MailboxAgent
 
@@ -2743,11 +2757,20 @@ def create_web_app(
         if agent is not None:
             await agent.start()
 
-    @app.on_event("shutdown")
     async def _stop_mailbox_agent():
         agent = getattr(app.state, "mailbox_agent", None)
         if agent is not None:
             await agent.stop()
+
+    async def _close_persistence():
+        for store in owned_persistence:
+            store.close()
+        if space_store is not None:
+            await space_store.close()
+        logger.debug("web API owned persistence closed")
+
+    startup_handlers.extend((_recover_runs, _start_team_pool, _start_ops_telemetry, _start_mailbox_agent))
+    shutdown_handlers.extend((_stop_team_pool, _stop_ops_telemetry, _stop_mailbox_agent, _close_persistence))
 
     @app.middleware("http")
     async def _auth_middleware(request: Request, call_next):
@@ -4336,15 +4359,21 @@ def create_web_app(
     def _make_task_executor(workflow_id: str):
         # issue #218: TaskScheduler._run_task invokes the executor with zero args (await executor());
         # the old _exec(task_id) signature raised TypeError on every fire, and after 5 consecutive failures the task was marked FAILED.
-        async def _exec() -> None:
+        async def _exec(wait: bool = False) -> None:
             record = store.get(workflow_id)
             if not record:
                 logger.error(f"scheduled task executor cannot find workflow: {workflow_id}")
                 return
-            runs.start(
+            started = runs.start(
                 record.get("workflow") or {}, workflow_id=workflow_id, workflow_name=record.get("name", workflow_id)
             )
-            logger.info(f"scheduled task triggered workflow {workflow_id}")
+            run_id = str(started["run_id"])
+            task = runs._tasks.get(run_id)
+            if wait:
+                if task is None:
+                    return
+                await asyncio.shield(task)
+            logger.info(f"scheduled task triggered workflow {workflow_id} run={run_id}")
 
         return _exec
 
@@ -4471,7 +4500,6 @@ def create_web_app(
         store.save("demand-mail-rail", _DEMAND_MAIL_RAIL_DEF)
         logger.info("[demand-mail-rail] workflow definition seeded")
 
-    @app.on_event("startup")
     async def _seed_demand_mail_rail_task():
         try:
             # cli `web serve` starts the scheduler before uvicorn fires startup
@@ -4496,6 +4524,8 @@ def create_web_app(
                 logger.info(f"[demand-mail-rail] hourly cron task created: {task_id}")
         except Exception as e:
             logger.warning(f"[demand-mail-rail] task seeding failed (ignored): {e}")
+
+    startup_handlers.append(_seed_demand_mail_rail_task)
 
     @app.delete("/api/scheduler/tasks/{task_id}")
     async def scheduler_tasks_delete(task_id: str):

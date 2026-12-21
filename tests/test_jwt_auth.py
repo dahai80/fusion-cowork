@@ -29,7 +29,7 @@ from fusion_cowork.auth import (
 from fusion_cowork.auth import jwt as jwt_mod
 from fusion_cowork.tenant import DEFAULT_TENANT, LOCAL_USER
 
-SECRET = "stage2-test-secret-very-long"
+SECRET = "stage2-test-secret-very-long-at-least-32"
 
 
 def _make_hs256(payload: dict, secret: str = SECRET, headers: dict | None = None) -> str:
@@ -107,7 +107,7 @@ class TestHS256:
 
     def test_wrong_secret_rejected(self):
         v = JWTVerifier(secret=SECRET)
-        token = _make_hs256({"tenant_id": "acme"}, secret="other-secret-also-long")
+        token = _make_hs256({"tenant_id": "acme"}, secret="other-secret-also-long-at-least-32")
         assert v.verify_token(token) is None
 
     def test_empty_token_rejected(self):

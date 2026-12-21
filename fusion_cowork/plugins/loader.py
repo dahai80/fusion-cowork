@@ -8,6 +8,7 @@ import json
 import logging
 import shutil
 import sys
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -381,6 +382,31 @@ class PluginLoader:
         logger.info(f"Plugin {name} loaded: {len(registered)} nodes")
         return registered
 
+    def _run_sandbox_introspect(self, sandbox: Any, name: str, runner_path: str, req: str) -> Any:
+        loop = asyncio.new_event_loop()
+        try:
+            asyncio.set_event_loop(loop)
+            return loop.run_until_complete(
+                sandbox.execute(
+                    plugin_name=name,
+                    command=sys.executable,
+                    args=[runner_path],
+                    stdin_data=req,
+                )
+            )
+        finally:
+            asyncio.set_event_loop(None)
+            loop.close()
+
+    def _capture_sandbox_introspect(
+        self, outcome: Dict[str, Any], sandbox: Any, name: str, runner_path: str, req: str
+    ) -> None:
+        try:
+            outcome["result"] = self._run_sandbox_introspect(sandbox, name, runner_path, req)
+        except BaseException as exc:
+            outcome["error"] = exc
+            logger.debug("Plugin %s sandbox introspect worker failed", name)
+
     def _load_sandboxed(self, name: str, manifest: PluginManifest, entry_file: Path) -> List[BaseNode]:
         """Sandboxed load path — P1-6: plugin code never enters the main process.
 
@@ -399,16 +425,16 @@ class PluginLoader:
         )
         logger.info(f"Plugin {name} sandbox=true, subprocess introspect of node metadata (rlimit isolation)")
         try:
-            loop = asyncio.new_event_loop()
-            pre = loop.run_until_complete(
-                sandbox.execute(
-                    plugin_name=name,
-                    command=sys.executable,
-                    args=[runner_path],
-                    stdin_data=req,
-                )
+            outcome = {}
+            worker = threading.Thread(
+                target=lambda: self._capture_sandbox_introspect(outcome, sandbox, name, runner_path, req),
+                name=f"plugin-introspect-{name}",
             )
-            loop.close()
+            worker.start()
+            worker.join()
+            if "error" in outcome:
+                raise outcome["error"]
+            pre = outcome["result"]
         except Exception as pe:
             logger.error(f"Plugin {name} sandbox introspect exception: {pe}")
             return []
