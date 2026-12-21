@@ -89,13 +89,17 @@ class StudioHttpAdapter(AgentStudioPort):
         # issue #890: deck research/AST prompts run 90-150s on real local-GPU
         # models — the shared 120s default exhausted the phase budget after
         # retries. Deck calls get a 600s ceiling, overridable via env.
+        deck_timeout: float | None = None
         if mlx_client is None:
             import os as _os
 
             deck_timeout = float(_os.environ.get("FUSION_DECK_LLM_TIMEOUT", "600"))
             mlx_client = FusionMLXClient(base_url=base_url or None or _default_mlx_url(), timeout=deck_timeout)
         self._mlx = mlx_client
-        logger.info(f"StudioHttpAdapter init trace={trace_id[:12] or '-'} model={model} timeout={self._mlx.timeout}")
+        logger.info(
+            f"StudioHttpAdapter init trace={trace_id[:12] or '-'} model={model}"
+            + (f" timeout={deck_timeout}" if deck_timeout is not None else "")
+        )
 
     async def _chat(self, *, messages: list[dict[str, Any]], max_tokens: int):
         if not self._trace_id:
