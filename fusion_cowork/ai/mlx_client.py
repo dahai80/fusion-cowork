@@ -122,7 +122,7 @@ class FusionMLXClient:
         self,
         base_url: str = DEFAULT_MLX_BASE_URL,
         api_key: str = "",
-        timeout: float = 120.0,
+        timeout: float | None = None,
         max_retries: int = MAX_RETRIES,
         retry_delay: float = RETRY_DELAY,
     ):
@@ -130,6 +130,16 @@ class FusionMLXClient:
         if not api_key:
             api_key = _client_api_key()
         self.api_key = api_key
+        # issue #890: real local-GPU research prompts run 90-150s on 35B models;
+        # the 120s default killed deck phases. FUSION_MLX_TIMEOUT overrides the
+        # default; an explicit timeout argument always wins.
+        if timeout is None:
+            env_timeout = os.environ.get("FUSION_MLX_TIMEOUT", "").strip()
+            try:
+                timeout = float(env_timeout) if env_timeout else 120.0
+            except ValueError:
+                logger.warning(f"FUSION_MLX_TIMEOUT invalid ({env_timeout!r}), using 120.0s default")
+                timeout = 120.0
         self.timeout = timeout
         self.max_retries = max_retries
         self.retry_delay = retry_delay
