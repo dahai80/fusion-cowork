@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.193
-updated: 2026-12-21
+version: 0.5.194
+updated: 2026-12-22
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,13 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.194 (scheduler rebind + plugin teardown + rpc backlog env)
+
+- PR #896 (P1-12): restored scheduled tasks now re-bind executors at web_api startup for every auto-paused task whose workflow definition still exists, not just the seeded `demand-mail-rail`. `TaskScheduler.auto_paused_task_ids()` exposes the marker list; `register_executor` lifts the auto-pause only. User-paused tasks stay paused. Pre-fix: every custom restored task stayed auto-paused forever after a restart.
+- PR #895: plugin host teardown — `shutdown_plugins()` unloads every registered plugin via `PluginLifecycle.unload()`, awaits `sandbox.shutdown_all()` so PROCESS children are reaped, cancels the anomaly watcher, clears the handler/lifecycle singletons, and resets the defaults-mount flag; `cli.py _serve` finally-block calls it before closing `space_store`. `get_plugins_handler(config=None)` accepts an explicit ecosystem config (precedence: explicit arg > `FUSION_PLUGIN_CONFIG` env JSON merged over defaults > bare defaults).
+- PR #894: UDS startup now prefers the canonical `FUSION_COWORK_MAX_CONNECTIONS` backlog env; the legacy `FUSION_DESK_MAX_CONNECTIONS` stays as a lower-priority compatibility alias with a deprecation warning when used without the canonical key. Default and invalid-value behavior unchanged.
+- PR #897 (CI): ignore CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) — Pillow ImageMath `INT32_MIN / -1` SIGFPE, medium severity, affects every released Pillow (`<=13.0.0`, no patched version exists), not reachable from cowork or python-pptx (neither uses ImageMath). Pulled in transitively via `python-pptx`. Unblocks the security gate.
 
 ## v0.5.193 (deck LLM timeout + outbox settle fencing)
 
