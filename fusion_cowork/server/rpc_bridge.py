@@ -121,8 +121,7 @@ def _resolve_plugins_config(explicit: Any = None) -> Any:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
         logger.error(
-            "rpc_bridge: FUSION_PLUGIN_CONFIG is not valid JSON (%s); "
-            "using default ecosystem config",
+            "rpc_bridge: FUSION_PLUGIN_CONFIG is not valid JSON (%s); using default ecosystem config",
             exc,
         )
         from fusion_plugins_ecosystem.config import EcosystemConfig
@@ -130,8 +129,7 @@ def _resolve_plugins_config(explicit: Any = None) -> Any:
         return EcosystemConfig()
     if not isinstance(data, dict):
         logger.error(
-            "rpc_bridge: FUSION_PLUGIN_CONFIG must be a JSON object, got %s; "
-            "using default ecosystem config",
+            "rpc_bridge: FUSION_PLUGIN_CONFIG must be a JSON object, got %s; using default ecosystem config",
             type(data).__name__,
         )
         from fusion_plugins_ecosystem.config import EcosystemConfig

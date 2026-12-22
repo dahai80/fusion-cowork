@@ -347,9 +347,7 @@ class DeskRPCServer:
         if canonical:
             max_conn = int(canonical)
         elif legacy:
-            logger.warning(
-                "FUSION_DESK_MAX_CONNECTIONS is deprecated; use FUSION_COWORK_MAX_CONNECTIONS"
-            )
+            logger.warning("FUSION_DESK_MAX_CONNECTIONS is deprecated; use FUSION_COWORK_MAX_CONNECTIONS")
             max_conn = int(legacy)
         else:
             max_conn = 100
