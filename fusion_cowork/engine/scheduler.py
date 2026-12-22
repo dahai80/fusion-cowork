@@ -117,6 +117,10 @@ class TaskScheduler:
         elif task:
             logger.info(f"Task '{task.name}' ({task_id}) executor registered, runnable")
 
+    def auto_paused_task_ids(self) -> List[str]:
+        """IDs of tasks auto-paused at restore (P1-12) awaiting executor re-bind."""
+        return [tid for tid, flag in self._executors_paused.items() if flag]
+
     def add_cron_task(
         self,
         name: str,

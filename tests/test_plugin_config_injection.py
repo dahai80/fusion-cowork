@@ -1,6 +1,12 @@
 import json
 import logging
 
+import pytest
+
+# CI test envs may not install fusion-plugins-ecosystem; these tests exercise
+# the cowork-side config injection contract and are meaningless without it.
+pytest.importorskip("fusion_plugins_ecosystem")
+
 from fusion_cowork.server import rpc_bridge
 
 

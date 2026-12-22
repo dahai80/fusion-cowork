@@ -94,9 +94,7 @@ class TestSchedulerExecutorSignature:
         [{"interval_minutes": 5}, {"cron": "0 3 * * *"}],
         ids=["interval", "cron"],
     )
-    async def test_restored_custom_schedule_rebinds_but_user_pause_survives(
-        self, tmp_path, monkeypatch, schedule
-    ):
+    async def test_restored_custom_schedule_rebinds_but_user_pause_survives(self, tmp_path, monkeypatch, schedule):
         from fastapi.testclient import TestClient
 
         monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "test-key-218")

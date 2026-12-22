@@ -4923,11 +4923,18 @@ def create_web_app(
             # never calls start() — load once here so the workflow_id check sees
             # the persisted task either way (re-load is an idempotent overwrite)
             scheduler.load_tasks()
+            # restart path (P1-12, audit 2026-12-21): EVERY restored task lost
+            # its executor at process exit and was auto-paused by load_tasks —
+            # re-bind all auto-paused tasks whose workflow definition still
+            # exists. register_executor lifts the auto-pause; user-paused tasks
+            # have no marker and are not touched. Tasks whose workflow was
+            # deleted stay paused (no executor can be built for them).
             existing = [t for t in scheduler.list_tasks() if t.workflow_id == "demand-mail-rail"]
-            for t in existing:
-                # restart path: restored task has no executor (P1-12) — re-bind
-                # and lift the auto-pause; user pause keeps its own marker
-                scheduler.register_executor(t.id, _make_task_executor("demand-mail-rail"))
+            for tid in scheduler.auto_paused_task_ids():
+                t = scheduler.get_task(tid)
+                if t is None or store.get(t.workflow_id) is None:
+                    continue
+                scheduler.register_executor(tid, _make_task_executor(t.workflow_id))
             if not existing:
                 task_id = scheduler.add_cron_task(
                     "demand-mail-rail-hourly",
