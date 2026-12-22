@@ -216,7 +216,10 @@ jobs:
       - run: pip install -e ".[test,cloud,web,office]"
       - run: pip install pip-audit
       - name: pip-audit (high/critical CVEs fail)
-        run: pip-audit -f columns --ignore-vuln GHSA-xxxx
+        # CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9): Pillow ImageMath INT32_MIN/-1 div/mod SIGFPE.
+        # Severity medium, all versions <=13.0.0 affected, no patched release yet.
+        # Cowork and python-pptx do not use ImageMath — not exploitable in this repo.
+        run: pip-audit -f columns --ignore-vuln GHSA-xxxx --ignore-vuln CVE-2026-137940
 
   # issue #466 / evolution plan W8: orchestration-quality benchmark gates CI —
   # the 6 deterministic scenarios must score 100 or the run fails (exit 1)
