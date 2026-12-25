@@ -2105,6 +2105,91 @@ def _factory_main_loop_template() -> List[Dict[str, Any]]:
 BUILTIN_TEMPLATES.extend(_factory_main_loop_template())
 
 
+def _factory_ring_template() -> List[Dict[str, Any]]:
+    # issue #902 (P7 settlement, flow#8 consumer): factory ring template delegating to
+    # the flow#8 node capabilities — scout -> guard admit -> G1 -> bid -> build ->
+    # deliver -> accept -> watch. Same hard constraints as factory_main_loop: read-only
+    # collection before mutation, every commercial mutation behind an explicit human
+    # approval gate (HITL interrupt/resolve, no automatic/batch bidding), evidence
+    # append at every stage boundary, unknown/failed stage states fail visible. The
+    # admit stage delegates to the fusion-guard material gate (guard#62: POST
+    # /v1/admit/material; blocked_scope records its reject evidence then fails visible).
+    stage_params = {"fixtures_dir": "${param.fixtures_dir}", "payload": {"project_ref": "${param.project_ref}"}}
+    nodes = [
+        {
+            "id": f"stage_{suffix}",
+            "name": f"factory_{suffix}",
+            "config": {
+                "params": dict(stage_params, **({"guard_url": "${param.guard_url}"} if suffix == "admit" else {}))
+            },
+        }
+        for suffix in ("scout", "admit")
+    ]
+    nodes.append(
+        {
+            "id": "gate_g1",
+            "name": "factory_gate",
+            "config": {
+                "params": {
+                    "project_ref": "${param.project_ref}",
+                    "fixtures_dir": "${param.fixtures_dir}",
+                }
+            },
+        }
+    )
+    for suffix in ("bid", "build", "deliver", "accept", "watch"):
+        nodes.append(
+            {
+                "id": f"stage_{suffix}",
+                "name": f"factory_{suffix}",
+                "config": {"params": dict(stage_params)},
+            }
+        )
+    return [
+        {
+            "id": "factory_ring",
+            "name": "工厂商业环",  # i18n: user-facing
+            "description": "软件工厂商业环 (flow#8 委托): 侦察→guard材料准入→G1人工审批→投标→构建→交付→验收→盯单; 每步证据上链, blocked_scope 显式失败, 投标必须人工批准",  # i18n: user-facing
+            "category": "软件工厂",  # i18n: user-facing
+            "tags": ["工厂", "商业环", "guard", "盯单", "证据"],  # i18n: user-facing
+            "icon": "🏭",
+            "difficulty": "高级",  # i18n: user-facing
+            "estimated_time": "人工审批后数分钟",  # i18n: user-facing
+            "params": {
+                "type": "object",
+                "properties": {
+                    "fixtures_dir": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Fixture 模式目录 (含 <stage>.json); 留空则需配置服务 URL 环境变量",
+                    },
+                    "project_ref": {
+                        "type": "string",
+                        "default": "",
+                        "description": "项目引用标识 (G1 审批与证据事件携带)",
+                    },
+                    "guard_url": {
+                        "type": "string",
+                        "default": "",
+                        "description": "fusion-guard 基址 (准入阶段材料门; 留空则用 FUSION_GUARD_URL)",
+                    },
+                },
+            },
+            "workflow": {
+                "name": "工厂商业环",  # i18n: user-facing
+                "description": "scout -> guard admit -> G1 -> bid -> build -> deliver -> accept -> watch",  # i18n: user-facing
+                "nodes": nodes,
+                "edges": [
+                    {"source_id": nodes[i]["id"], "target_id": nodes[i + 1]["id"]} for i in range(len(nodes) - 1)
+                ],
+            },
+        }
+    ]
+
+
+BUILTIN_TEMPLATES.extend(_factory_ring_template())
+
+
 def _substitute_params(value: Any, params: Dict[str, Any]) -> Any:
     # issue #287: recursively substitute ${param.X} placeholders in node config — unmatched
     # placeholders stay literal (WARNING logged for observability); failing assembly when a

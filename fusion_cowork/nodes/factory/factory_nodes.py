@@ -1,10 +1,14 @@
 # issue #899 (P7 settlement): factory main-loop nodes — scout / admit / G1 gate /
-# bid / build / deliver / accept. Cowork orchestrates; it owns no business state:
-#   - stage results come from a fixtures dir (offline acceptance) or the factory-ai
-#     gateway face (live, registered per settlement plan P7) — never computed here
+# bid / build / deliver / accept. issue #902 extends the ring: the admit stage can
+# delegate to the fusion-guard material gate (flow#8 admit semantics) and a watch
+# stage observes delivery. Cowork orchestrates; it owns no business state:
+#   - stage results come from a fixtures dir (offline acceptance), the fusion-guard
+#     material gate (admit only, flow#8), or the factory-ai gateway face (live,
+#     registered per settlement plan P7) — never computed here
 #   - every transition records one evidence event via fusion-evidence (live) or a
 #     local evidence.jsonl journal (fixture mode) — a stage that cannot record
-#     evidence fails visibly, never succeeds silently
+#     evidence fails visibly, never succeeds silently; a guard blocked_scope ALSO
+#     records its reject evidence event before failing visibly
 #   - G1 gate + bid are HIGH_RISK nodes: HITL pause-on-pending (#187) makes every
 #     bid require an explicit per-project human approval; a denied gate fails the
 #     run visibly. No automatic/batch/scheduled bidding exists on this path.
@@ -23,9 +27,18 @@ from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeSt
 
 logger = logging.getLogger(__name__)
 
-STAGES = ("scout", "admit", "build", "deliver", "accept")
+STAGES = ("scout", "admit", "build", "deliver", "accept", "watch")
 EVIDENCE_KIND_STAGE = "factory.stage"
 EVIDENCE_KIND_GATE = "factory.gate"
+
+
+class GuardMaterialBlocked(RuntimeError):
+    # flow#8 admit semantics: guard said blocked_scope — the reject evidence event
+    # is recorded first, then the stage fails visibly (never silent, never retried)
+    def __init__(self, decision: str, reason: str):
+        super().__init__(f"guard material gate blocked: decision={decision} reason={reason}")
+        self.decision = decision
+        self.reason = reason
 
 
 def _env_url(name: str) -> str:
@@ -77,6 +90,10 @@ class _FactoryStageBase(BaseNode):
                     "type": "string",
                     "description": "factory-ai gateway base URL (live mode); defaults to FUSION_FACTORY_API_URL",
                 },
+                "guard_url": {
+                    "type": "string",
+                    "description": "fusion-guard base URL — admit stage only (flow#8 material gate); defaults to FUSION_GUARD_URL",
+                },
                 "evidence_url": {
                     "type": "string",
                     "description": "fusion-evidence base URL (live mode); defaults to FUSION_EVIDENCE_URL",
@@ -89,13 +106,44 @@ class _FactoryStageBase(BaseNode):
         }
 
     def _resolve_urls(self, params: Dict[str, Any]) -> Dict[str, str]:
+        guard_param = str(params.get("guard_url") or "").strip()
         return {
             "fixtures_dir": str(params.get("fixtures_dir") or "").strip(),
             "factory_api_url": str(params.get("factory_api_url") or "").strip() or _env_url("FUSION_FACTORY_API_URL"),
+            # explicit guard_url param wins over fixtures for admit; the env fallback
+            # only fills in when fixture mode is off, so ambient FUSION_GUARD_URL can
+            # never silently hijack an offline acceptance run
+            "guard_url": guard_param or _env_url("FUSION_GUARD_URL"),
+            "guard_explicit": str(bool(guard_param)),
             "evidence_url": str(params.get("evidence_url") or "").strip() or _env_url("FUSION_EVIDENCE_URL"),
         }
 
+    async def _guard_admit_result(self, params: Dict[str, Any], guard_url: str) -> Dict[str, Any]:
+        # flow#8 admit node semantics: POST /v1/admit/material (guard#62 contract),
+        # blocked_scope fails visibly AFTER the reject evidence event is recorded
+        payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
+        facts = payload.get("facts") if isinstance(payload.get("facts"), dict) else payload
+        body = {
+            "tenant_id": str(payload.get("tenant_id") or "default"),
+            "source": str(payload.get("source") or "cowork-factory-ring"),
+            "kind": str(payload.get("kind") or "acquisition_material"),
+            "facts": facts,
+        }
+        resp = await _post_json(f"{guard_url}/v1/admit/material", body)
+        decision = str(resp.get("decision") or "")
+        if decision in ("blocked_scope", "blocked"):
+            raise GuardMaterialBlocked(decision, str(resp.get("reason") or resp.get("blocked_scope") or ""))
+        if decision not in ("admit", "admitted"):
+            raise RuntimeError(f"guard material gate returned unknown decision: {decision!r}")
+        return {"source": "guard", "result": resp}
+
     async def _stage_result(self, params: Dict[str, Any], urls: Dict[str, str]) -> Dict[str, Any]:
+        if (
+            self.stage == "admit"
+            and urls["guard_url"]
+            and (urls["guard_explicit"] == "True" or not urls["fixtures_dir"])
+        ):
+            return await self._guard_admit_result(params, urls["guard_url"])
         if urls["fixtures_dir"]:
             fixture = Path(urls["fixtures_dir"]) / f"{self.stage}.json"
             if not fixture.is_file():
@@ -106,22 +154,58 @@ class _FactoryStageBase(BaseNode):
             result = await _post_json(f"{urls['factory_api_url']}/v1/factory/stages/{self.stage}", {"payload": payload})
             return {"source": "factory-api", "result": result}
         raise RuntimeError(
-            f"factory stage '{self.stage}' has no source: set fixtures_dir or factory_api_url (FUSION_FACTORY_API_URL)"
+            f"factory stage '{self.stage}' has no source: set fixtures_dir or factory_api_url "
+            f"(FUSION_FACTORY_API_URL; admit also accepts guard_url / FUSION_GUARD_URL)"
         )
+
+    async def _stage_evidence_event(self, params: Dict[str, Any], stage_out: Dict[str, Any]) -> Dict[str, Any]:
+        payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
+        return {
+            "kind": EVIDENCE_KIND_STAGE,
+            "facts": {"stage": self.stage, "source": stage_out["source"], "payload": payload},
+        }
+
+    async def _record_reject_evidence(
+        self, params: Dict[str, Any], urls: Dict[str, str], blocked: GuardMaterialBlocked
+    ) -> str:
+        # flow#8: a blocked_scope admit still records its reject evidence event before
+        # the visible failure — the chain shows WHY the material was rejected
+        payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
+        event = {
+            "kind": EVIDENCE_KIND_STAGE,
+            "facts": {
+                "stage": self.stage,
+                "source": "guard",
+                "decision": blocked.decision,
+                "reason": blocked.reason,
+                "payload": payload,
+            },
+        }
+        try:
+            evidence = await _record_evidence(event, urls["fixtures_dir"], urls["evidence_url"])
+        except Exception as e:
+            return f" (reject evidence recording also failed: {e})"
+        if evidence is None:
+            return " (reject evidence recording skipped: no evidence sink configured)"
+        return ""
 
     async def execute(self, inputs: Dict[str, Any]) -> NodeResult:
         params = {**(self.config.params or {}), **inputs}
         urls = self._resolve_urls(params)
         try:
             stage_out = await self._stage_result(params, urls)
+        except GuardMaterialBlocked as blocked:
+            logger.warning("factory stage %s blocked by guard: %s", self.stage, blocked)
+            note = await self._record_reject_evidence(params, urls, blocked)
+            return NodeResult(
+                status=NodeStatus.FAILED,
+                error=f"{blocked}{note}",
+                summary=f"stage {self.stage} blocked by guard material gate",
+            )
         except Exception as e:
             logger.warning("factory stage %s failed: %s", self.stage, e)
             return NodeResult(status=NodeStatus.FAILED, error=str(e), summary=f"stage {self.stage} failed")
-        payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
-        event = {
-            "kind": EVIDENCE_KIND_STAGE,
-            "facts": {"stage": self.stage, "source": stage_out["source"], "payload": payload},
-        }
+        event = await self._stage_evidence_event(params, stage_out)
         try:
             evidence = await _record_evidence(event, urls["fixtures_dir"], urls["evidence_url"])
         except Exception as e:
@@ -202,6 +286,12 @@ def _build_stage_classes() -> None:
             "bid",
             "工厂投标",
             "Factory bid stage — HIGH_RISK: requires explicit human G1 approval before the bid executes",
+        ),
+        (
+            "watch",
+            "watch",
+            "工厂盯单",
+            "Factory watch stage — delivery watch observation from factory-ai or fixtures, records evidence (read-only)",
         ),
     ]
     for stage, suffix, display, description in specs:
