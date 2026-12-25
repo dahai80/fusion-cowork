@@ -2002,6 +2002,109 @@ def _team_session_template() -> List[Dict[str, Any]]:
 BUILTIN_TEMPLATES.extend(_team_session_template())
 
 
+def _factory_main_loop_template() -> List[Dict[str, Any]]:
+    # issue #899 (P7 settlement): factory main loop as a cowork DAG template —
+    # scout -> admit -> G1 -> bid -> build -> deliver -> accept. Cowork orchestrates;
+    # domain state stays in factory-ai (stage results via fixtures or the factory-ai
+    # gateway face) and every transition records one evidence event (fusion-evidence
+    # live, evidence.jsonl in fixture mode). factory_gate is the G1 human approval
+    # gate and factory_bid is HIGH_RISK — with HITL pause ON (default, #187) every
+    # bid requires an explicit per-project human approval; no automatic/batch/
+    # scheduled bidding exists on this path.
+    stage_nodes = [
+        ("scout", "工厂侦察"),  # i18n: user-facing
+        ("admit", "工厂准入"),  # i18n: user-facing
+    ]
+    nodes = [
+        {
+            "id": f"stage_{suffix}",
+            "name": f"factory_{suffix}",
+            "config": {
+                "params": {
+                    "fixtures_dir": "${param.fixtures_dir}",
+                    "payload": {"project_ref": "${param.project_ref}"},
+                }
+            },
+        }
+        for suffix, _ in stage_nodes
+    ]
+    nodes.append(
+        {
+            "id": "gate_g1",
+            "name": "factory_gate",
+            "config": {
+                "params": {
+                    "project_ref": "${param.project_ref}",
+                    "fixtures_dir": "${param.fixtures_dir}",
+                }
+            },
+        }
+    )
+    nodes.append(
+        {
+            "id": "stage_bid",
+            "name": "factory_bid",
+            "config": {
+                "params": {
+                    "fixtures_dir": "${param.fixtures_dir}",
+                    "payload": {"project_ref": "${param.project_ref}"},
+                }
+            },
+        }
+    )
+    for suffix, label in (("build", "工厂构建"), ("deliver", "工厂交付"), ("accept", "工厂验收")):  # i18n: user-facing
+        nodes.append(
+            {
+                "id": f"stage_{suffix}",
+                "name": f"factory_{suffix}",
+                "config": {
+                    "params": {
+                        "fixtures_dir": "${param.fixtures_dir}",
+                        "payload": {"project_ref": "${param.project_ref}"},
+                    }
+                },
+            }
+        )
+    return [
+        {
+            "id": "factory_main_loop",
+            "name": "工厂主环",  # i18n: user-facing
+            "description": "软件工厂主循环: 侦察→准入→G1人工审批→投标→构建→交付→验收; 每步记录证据事件, 投标必须人工G1批准",  # i18n: user-facing
+            "category": "软件工厂",  # i18n: user-facing
+            "tags": ["工厂", "主环", "审批", "证据"],  # i18n: user-facing
+            "icon": "🏭",
+            "difficulty": "高级",  # i18n: user-facing
+            "estimated_time": "人工审批后数分钟",  # i18n: user-facing
+            "params": {
+                "type": "object",
+                "properties": {
+                    "fixtures_dir": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Fixture 模式目录 (含 <stage>.json); 留空则需配置 FUSION_FACTORY_API_URL / FUSION_EVIDENCE_URL",
+                    },
+                    "project_ref": {
+                        "type": "string",
+                        "default": "",
+                        "description": "项目引用标识 (G1 审批与证据事件携带)",
+                    },
+                },
+            },
+            "workflow": {
+                "name": "工厂主环",  # i18n: user-facing
+                "description": "scout -> admit -> G1 -> bid -> build -> deliver -> accept",  # i18n: user-facing
+                "nodes": nodes,
+                "edges": [
+                    {"source_id": nodes[i]["id"], "target_id": nodes[i + 1]["id"]} for i in range(len(nodes) - 1)
+                ],
+            },
+        }
+    ]
+
+
+BUILTIN_TEMPLATES.extend(_factory_main_loop_template())
+
+
 def _substitute_params(value: Any, params: Dict[str, Any]) -> Any:
     # issue #287: recursively substitute ${param.X} placeholders in node config — unmatched
     # placeholders stay literal (WARNING logged for observability); failing assembly when a

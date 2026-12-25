@@ -309,6 +309,12 @@ fusion-cowork space knowledge unbind <space_id> --operator user1
 | 💾 **备份管理器** | 运维 | 定时文件备份 |
 | ⚠️ **磁盘告警** | 运维 | 监控磁盘用量、自动清理 |
 
+### 软件工厂（issue #899）
+
+| 模板 | 分类 | 说明 |
+|------|------|------|
+| 🏭 **工厂主环**（`factory_main_loop`） | 软件工厂 | 侦察 → 准入 → G1 审批门 → 投标 → 构建 → 交付 → 验收。G1 门与每次投标都暂停等待显式人工审批（原生 HITL，禁止自动/批量/定时投标）；每个阶段转换记录一条证据事件（fixture JSONL 或 fusion-evidence）。业务状态留在 factory-ai —— cowork 只负责编排。阶段数据源：`fixtures_dir`（离线）或 `FUSION_FACTORY_API_URL`；证据：fixture 或 `FUSION_EVIDENCE_URL`。缺数据源或缺证据落点时阶段显式失败。 |
+
 ---
 
 ## 🏗️ 架构设计
