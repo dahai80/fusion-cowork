@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 # issue #340: HITL gate tools — a gate decision is a workflow decision (feeds the on_reject=revise revision loop),
 # not a tool-level permission grant/deny. deny rules must not pre-deny gates (otherwise one denial permanently kills the HITL
 # cards of all subsequent gates), and confirm for gates only dequeues/wakes the run, persisting no durable rule.
-HITL_GATE_TOOLS = {"approval_gate"}
+HITL_GATE_TOOLS = {"approval_gate", "factory_gate"}  # issue #899: factory G1 gate wakes the run like approval_gate, persisting no durable rule
 
 _PERMISSIONS_DIR = os.path.expanduser("~/.fusion-cowork")
 
@@ -212,6 +212,11 @@ HIGH_RISK_NODES = frozenset(
         # session_fork derives parallel sub-session branches executing arbitrary registered nodes — both require explicit allow
         "coordinator_fanout",
         "session_fork",
+        # issue #899 (P7 settlement): factory main-loop G1 gate + bid — every bid requires an
+        # explicit per-project human approval (no automatic/batch/scheduled bidding); the gate
+        # node pauses for the human decision, the bid node pauses before its effect executes
+        "factory_gate",
+        "factory_bid",
         # issue #470: workflow_ladder staged orchestration — multi-stage sub-agents execute arbitrary worker_node,
         # same multi-step agent behavior surface as coordinator_fanout, requires explicit allow
         "workflow_ladder",

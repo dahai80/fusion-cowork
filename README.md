@@ -377,6 +377,12 @@ fusion-cowork collab serve --port 11439
 | 💾 **Backup Manager** | Ops | Scheduled file backup |
 | ⚠️ **Disk Alert** | Ops | Monitor disk usage, auto-clean |
 
+### Software Factory (issue #899)
+
+| Template | Category | Description |
+|----------|----------|-------------|
+| 🏭 **Factory Main Loop** (`factory_main_loop`) | Software Factory | Scout → admit → G1 gate → bid → build → deliver → accept. The G1 gate and every bid pause for an explicit human approval (native HITL, no automatic/batch/scheduled bidding); each transition records an evidence event (fixture JSONL or fusion-evidence). Domain state stays in factory-ai — cowork orchestrates only. Stage source via `fixtures_dir` (offline) or `FUSION_FACTORY_API_URL`; evidence via fixtures or `FUSION_EVIDENCE_URL`. Missing source or evidence sink fails the stage visibly. |
+
 ---
 
 ## 🏗️ Architecture
