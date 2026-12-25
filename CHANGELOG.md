@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.195
+version: 0.5.196
 updated: 2026-12-25
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.196 (factory-ring template delegating to flow#8)
+
+- PR #903 (issue #902, factory settlement plan P7, flow#8 consumer): new `factory_ring` template — scout → guard admit → G1 gate → bid → build → deliver → accept → watch (8 stages, linear) — the ring the console's `businessbids/delivery/watch` Go state machines retire onto. The admit stage delegates to the fusion-guard material gate (flow#8 admit semantics, guard#62 contract: `POST /v1/admit/material` with `tenant_id/source/kind/facts`); a `blocked_scope` decision records its reject evidence event and THEN fails visibly (never silent, never retried), an unknown decision fails visible too. Source precedence protects offline acceptance: an explicit `guard_url` param wins over fixtures for admit, the `FUSION_GUARD_URL` env fallback only fills in when fixture mode is off. New read-only `factory_watch` stage node. Same hard constraints as the #899 main loop: read-only collection before mutation, every commercial mutation behind an explicit HITL approval gate (no automatic/batch bidding), evidence at every boundary, nodes never touch `run.dispatch` / mailboxes. README + README_CN document the ring. 8 offline tests + #899 regression + engine/permission/template/HITL suites (198 tests) green.
 
 ## v0.5.195 (factory main-loop DAG template)
 
