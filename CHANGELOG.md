@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.194
-updated: 2026-12-22
+version: 0.5.195
+updated: 2026-12-25
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.195 (factory main-loop DAG template)
+
+- PR #900 (issue #899, factory settlement plan P7): the factory main loop scout → admit → G1 gate → bid → build → deliver → accept is now a native DAG template (`factory_main_loop`) instead of console Go orchestration. Seven nodes in `nodes/factory/` (`factory_scout/admit/bid/build/deliver/accept` + `factory_gate`): stage data from fixture JSON (offline acceptance) or factory-ai via `FUSION_FACTORY_API_URL`; evidence events to fixture JSONL or fusion-evidence via `FUSION_EVIDENCE_URL`. Missing source or evidence sink fails the stage visibly — never silently proceeds. `factory_gate` joins `HITL_GATE_TOOLS` (approval wakes the run, persists no durable rule — issue #340 semantics, every gate pass is a fresh human decision); `factory_gate` + `factory_bid` join `HIGH_RISK_NODES` so each bid pauses for its own explicit per-project human approval — no automatic/batch/scheduled bidding. Domain state stays in factory-ai, cowork orchestrates only; nodes never touch `run.dispatch` and never read mailboxes (P1A/P1B). README + README_CN document the template. 10 offline tests + 239 regression tests green.
 
 ## v0.5.194 (scheduler rebind + plugin teardown + rpc backlog env)
 
