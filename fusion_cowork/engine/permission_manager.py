@@ -51,7 +51,10 @@ logger = logging.getLogger(__name__)
 # issue #340: HITL gate tools — a gate decision is a workflow decision (feeds the on_reject=revise revision loop),
 # not a tool-level permission grant/deny. deny rules must not pre-deny gates (otherwise one denial permanently kills the HITL
 # cards of all subsequent gates), and confirm for gates only dequeues/wakes the run, persisting no durable rule.
-HITL_GATE_TOOLS = {"approval_gate", "factory_gate"}  # issue #899: factory G1 gate wakes the run like approval_gate, persisting no durable rule
+HITL_GATE_TOOLS = {
+    "approval_gate",
+    "factory_gate",
+}  # issue #899: factory G1 gate wakes the run like approval_gate, persisting no durable rule
 
 _PERMISSIONS_DIR = os.path.expanduser("~/.fusion-cowork")
 

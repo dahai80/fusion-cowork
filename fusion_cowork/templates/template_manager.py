@@ -2083,7 +2083,11 @@ def _factory_main_loop_template() -> List[Dict[str, Any]]:
                         "default": "",
                         "description": "Fixture 模式目录 (含 <stage>.json); 留空则需配置 FUSION_FACTORY_API_URL / FUSION_EVIDENCE_URL",
                     },
-                    "project_ref": {"type": "string", "default": "", "description": "项目引用标识 (G1 审批与证据事件携带)"},
+                    "project_ref": {
+                        "type": "string",
+                        "default": "",
+                        "description": "项目引用标识 (G1 审批与证据事件携带)",
+                    },
                 },
             },
             "workflow": {
