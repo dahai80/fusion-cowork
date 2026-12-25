@@ -377,11 +377,12 @@ fusion-cowork collab serve --port 11439
 | 💾 **Backup Manager** | Ops | Scheduled file backup |
 | ⚠️ **Disk Alert** | Ops | Monitor disk usage, auto-clean |
 
-### Software Factory (issue #899)
+### Software Factory (issue #899, issue #902)
 
 | Template | Category | Description |
 |----------|----------|-------------|
 | 🏭 **Factory Main Loop** (`factory_main_loop`) | Software Factory | Scout → admit → G1 gate → bid → build → deliver → accept. The G1 gate and every bid pause for an explicit human approval (native HITL, no automatic/batch/scheduled bidding); each transition records an evidence event (fixture JSONL or fusion-evidence). Domain state stays in factory-ai — cowork orchestrates only. Stage source via `fixtures_dir` (offline) or `FUSION_FACTORY_API_URL`; evidence via fixtures or `FUSION_EVIDENCE_URL`. Missing source or evidence sink fails the stage visibly. |
+| 🏭 **Factory Ring** (`factory_ring`) | Software Factory | flow#8-delegating ring: scout → guard admit → G1 gate → bid → build → deliver → accept → watch. The admit stage delegates to the fusion-guard material gate (`POST /v1/admit/material`, guard#62 contract) — a `blocked_scope` decision records its reject evidence event and then fails visibly; an explicit `guard_url` param wins over fixtures for admit (the `FUSION_GUARD_URL` env only fills in when fixture mode is off). Adds the read-only watch stage after accept. Same HITL constraints as the main loop. |
 
 ---
 

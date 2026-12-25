@@ -1,0 +1,263 @@
+# issue #902 (P7 settlement, flow#8 consumer): factory-ring DAG template delegating to
+# the flow#8 node capabilities — scout -> guard admit -> G1 -> bid -> build -> deliver
+# -> accept -> watch. Offline acceptance on fixtures + httpx-level monkeypatched
+# adapters: guard material gate admit/blocked paths, evidence at every boundary,
+# blocked/unknown states fail visible. P1A/P1B: nodes never register run.dispatch.
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+from fusion_cowork.engine import PermissionLevel, PermissionManager
+from fusion_cowork.engine.node import NodeRegistry, NodeStatus
+from fusion_cowork.engine.workflow import WorkflowEngine, WorkflowStatus
+from fusion_cowork.templates.template_manager import TemplateManager
+
+RING_STAGES = ("scout", "admit", "bid", "build", "deliver", "accept", "watch")
+PROJECT_REF = "proj-ring-1"
+
+
+def _make_fixtures(tmp_path, stages=RING_STAGES):
+    fixtures = tmp_path / "ring-fixtures"
+    fixtures.mkdir(parents=True, exist_ok=True)
+    for stage in stages:
+        (fixtures / f"{stage}.json").write_text(
+            json.dumps({"ref": PROJECT_REF, "stage": stage, "ok": True}), encoding="utf-8"
+        )
+    return fixtures
+
+
+def _pm(monkeypatch):
+    for key in (
+        "FUSION_GUARD_ENABLED",
+        "FUSION_COWORK_HITL_PAUSE",
+        "FUSION_COWORK_HITL_TIMEOUT",
+        "FUSION_FACTORY_API_URL",
+        "FUSION_GUARD_URL",
+        "FUSION_EVIDENCE_URL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    return PermissionManager(level=PermissionLevel.CONFIRM)
+
+
+def _workflow_from_template(template_id, param_values=None):
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    wf = TemplateManager().template_to_workflow(template_id, param_values=param_values)
+    assert wf is not None
+    return wf
+
+
+async def _wait_hitl(engine, exec_id, pm, tool, timeout=5.0):
+    # hitl_pending flips True before the pause is fully observable and stays True
+    # briefly after resolve_hitl (run resumes async) — poll for BOTH the engine
+    # pause state AND the matching pending approval card (issue #899 lesson)
+    for _ in range(int(timeout * 50)):
+        if engine.hitl_pending(exec_id):
+            for entry in pm.list_pending():
+                if entry.get("tool_name") == tool:
+                    return entry["action_id"]
+        await asyncio.sleep(0.02)
+    return None
+
+
+def _read_evidence(fixtures):
+    path = fixtures / "evidence.jsonl"
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+class TestTemplateShape:
+    def test_ring_template_registered_with_eight_stages(self):
+        from fusion_cowork.nodes import import_all_nodes
+
+        import_all_nodes()
+        tpl = TemplateManager().get_template("factory_ring")
+        assert tpl is not None
+        nodes = tpl["workflow"]["nodes"]
+        assert [n["name"] for n in nodes] == [
+            "factory_scout",
+            "factory_admit",
+            "factory_gate",
+            "factory_bid",
+            "factory_build",
+            "factory_deliver",
+            "factory_accept",
+            "factory_watch",
+        ]
+        assert len(tpl["workflow"]["edges"]) == 7
+
+    def test_ring_template_assembles_executable_workflow(self, tmp_path):
+        wf = _workflow_from_template(
+            "factory_ring",
+            {"fixtures_dir": str(tmp_path), "project_ref": PROJECT_REF, "guard_url": ""},
+        )
+        assert len(wf.nodes) == 8
+        admit = next(n for n in wf.nodes.values() if n.name == "factory_admit")
+        assert admit.config.params.get("guard_url") == ""
+
+    def test_main_loop_template_still_registered(self):
+        # issue #899 regression: the ring template is additive, the main loop stays
+        assert TemplateManager().get_template("factory_main_loop") is not None
+
+
+class TestFixtureRun:
+    async def test_full_ring_runs_end_to_end_on_fixtures(self, tmp_path, monkeypatch):
+        pm = _pm(monkeypatch)
+        fixtures = _make_fixtures(tmp_path)
+        eng = WorkflowEngine(permission_manager=pm)
+        wf = _workflow_from_template("factory_ring", {"fixtures_dir": str(fixtures), "project_ref": PROJECT_REF})
+        exec_id = "run-902-ring"
+        task = asyncio.create_task(eng.execute(wf, execution_id=exec_id))
+        # pause 1: the G1 gate itself (no durable rule persisted)
+        action_id = await _wait_hitl(eng, exec_id, pm, "factory_gate")
+        assert action_id
+        assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
+        assert eng.resolve_hitl(exec_id, True)
+        # pause 2: every bid requires its own explicit human approval
+        action_id = await _wait_hitl(eng, exec_id, pm, "factory_bid")
+        assert action_id
+        assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
+        assert eng.resolve_hitl(exec_id, True)
+        execution = await asyncio.wait_for(task, timeout=10)
+        assert execution.status == WorkflowStatus.SUCCESS
+        bid_steps = [s for s in execution.steps if s.node_name == "factory_bid"]
+        assert [s.status for s in bid_steps] == [NodeStatus.BLOCKED, NodeStatus.SUCCESS]
+        watch_steps = [s for s in execution.steps if s.node_name == "factory_watch"]
+        assert [s.status for s in watch_steps] == [NodeStatus.SUCCESS]
+        events = _read_evidence(fixtures)
+        kinds = [e["kind"] for e in events]
+        assert kinds == [
+            "factory.stage",
+            "factory.stage",
+            "factory.gate",
+            "factory.stage",
+            "factory.stage",
+            "factory.stage",
+            "factory.stage",
+            "factory.stage",
+        ]
+        stages = [e["facts"]["stage"] for e in events if e["kind"] == "factory.stage"]
+        assert stages == list(RING_STAGES)
+
+    async def test_guard_blocked_scope_fails_visible_with_reject_evidence(self, tmp_path, monkeypatch):
+        import fusion_cowork.nodes.factory.factory_nodes as fn
+
+        pm = _pm(monkeypatch)
+        # no admit.json — the explicit guard_url param routes admit to the guard gate
+        fixtures = _make_fixtures(tmp_path, stages=("scout",))
+        posted = []
+
+        async def fake_post(url, payload, timeout=10.0):
+            posted.append((url, payload))
+            return {"decision": "blocked_scope", "reason": "restricted"}
+
+        monkeypatch.setattr(fn, "_post_json", fake_post)
+        eng = WorkflowEngine(permission_manager=pm)
+        wf = _workflow_from_template(
+            "factory_ring",
+            {"fixtures_dir": str(fixtures), "project_ref": PROJECT_REF, "guard_url": "http://guard.test"},
+        )
+        execution = await eng.execute(wf, execution_id="run-902-blocked")
+        assert execution.status == WorkflowStatus.FAILED
+        admit_steps = [s for s in execution.steps if s.node_name == "factory_admit"]
+        assert admit_steps and admit_steps[-1].status == NodeStatus.FAILED
+        assert "blocked" in (admit_steps[-1].error or "")
+        # the reject evidence event is recorded BEFORE the visible failure
+        events = _read_evidence(fixtures)
+        assert events[-1]["kind"] == "factory.stage"
+        assert events[-1]["facts"]["stage"] == "admit"
+        assert events[-1]["facts"]["decision"] == "blocked_scope"
+        assert events[-1]["facts"]["reason"] == "restricted"
+        # no mutation stages ran
+        done_stages = [e["facts"].get("stage") for e in events if e["kind"] == "factory.stage"]
+        for stage in ("bid", "build", "deliver", "accept", "watch"):
+            assert stage not in done_stages
+        assert posted and posted[0][0] == "http://guard.test/v1/admit/material"
+
+    async def test_guard_unknown_decision_fails_visible(self, tmp_path, monkeypatch):
+        import fusion_cowork.nodes.factory.factory_nodes as fn
+
+        pm = _pm(monkeypatch)
+        fixtures = _make_fixtures(tmp_path, stages=("scout",))
+
+        async def fake_post(url, payload, timeout=10.0):
+            return {"decision": "maybe"}
+
+        monkeypatch.setattr(fn, "_post_json", fake_post)
+        eng = WorkflowEngine(permission_manager=pm)
+        wf = _workflow_from_template(
+            "factory_ring",
+            {"fixtures_dir": str(fixtures), "project_ref": PROJECT_REF, "guard_url": "http://guard.test"},
+        )
+        execution = await eng.execute(wf, execution_id="run-902-unknown")
+        assert execution.status == WorkflowStatus.FAILED
+        admit_steps = [s for s in execution.steps if s.node_name == "factory_admit"]
+        assert admit_steps and "unknown decision" in (admit_steps[-1].error or "")
+
+
+class TestGuardLiveAdmit:
+    async def test_guard_admit_posts_material_contract(self, tmp_path, monkeypatch):
+        import fusion_cowork.nodes.factory.factory_nodes as fn
+
+        pm = _pm(monkeypatch)
+        fixtures = _make_fixtures(tmp_path)
+        posted = []
+
+        async def fake_post(url, payload, timeout=10.0):
+            posted.append((url, payload))
+            if url.endswith("/v1/admit/material"):
+                return {"decision": "admit", "admit_id": "adm-1"}
+            return {}
+
+        monkeypatch.setattr(fn, "_post_json", fake_post)
+        eng = WorkflowEngine(permission_manager=pm)
+        wf = _workflow_from_template(
+            "factory_ring",
+            {"fixtures_dir": str(fixtures), "project_ref": PROJECT_REF, "guard_url": "http://guard.test"},
+        )
+        exec_id = "run-902-admit"
+        task = asyncio.create_task(eng.execute(wf, execution_id=exec_id))
+        # full run with the two human approvals (G1 gate, then the bid)
+        action_id = await _wait_hitl(eng, exec_id, pm, "factory_gate")
+        assert action_id
+        assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
+        assert eng.resolve_hitl(exec_id, True)
+        action_id = await _wait_hitl(eng, exec_id, pm, "factory_bid")
+        assert action_id
+        assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
+        assert eng.resolve_hitl(exec_id, True)
+        execution = await asyncio.wait_for(task, timeout=10)
+        assert execution.status == WorkflowStatus.SUCCESS
+        admit_steps = [s for s in execution.steps if s.node_name == "factory_admit"]
+        assert admit_steps and admit_steps[-1].status == NodeStatus.SUCCESS
+        assert admit_steps[-1].output_data["result"] == {"decision": "admit", "admit_id": "adm-1"}
+        assert posted[0][0] == "http://guard.test/v1/admit/material"
+        body = posted[0][1]
+        assert set(body.keys()) == {"tenant_id", "source", "kind", "facts"}
+        # the admit evidence event carries the guard source
+        events = _read_evidence(fixtures)
+        admit_event = next(e for e in events if e["kind"] == "factory.stage" and e["facts"]["stage"] == "admit")
+        assert admit_event["facts"]["source"] == "guard"
+
+
+class TestBoundaries:
+    def test_ring_nodes_never_register_run_dispatch(self):
+        from fusion_cowork.nodes import import_all_nodes
+
+        import_all_nodes()
+        for name in (
+            "factory_scout",
+            "factory_admit",
+            "factory_gate",
+            "factory_bid",
+            "factory_build",
+            "factory_deliver",
+            "factory_accept",
+            "factory_watch",
+        ):
+            assert NodeRegistry.get(name) is not None
+        assert NodeRegistry.get("run_dispatch") is None
