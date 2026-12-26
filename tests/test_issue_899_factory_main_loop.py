@@ -200,7 +200,7 @@ class TestFixtureRun:
         pm = _pm(monkeypatch)
         posted = []
 
-        async def fake_post(url, payload, timeout=10.0):
+        async def fake_post(url, payload, timeout=10.0, headers=None):
             posted.append((url, payload))
             if "/v1/evidence/append" in url:
                 return {"event_id": "ev-1", "chain_hash": "cafe01"}
@@ -226,10 +226,39 @@ class TestFixtureRun:
         assert step.status == NodeStatus.SUCCESS
         assert step.output_data["evidence"]["event_id"] == "ev-1"
 
+    async def test_live_mode_evidence_carries_bearer_token(self, monkeypatch):
+        pm = _pm(monkeypatch)
+        seen = []
+
+        async def fake_post(url, payload, timeout=10.0, headers=None):
+            seen.append((url, headers))
+            if "/v1/evidence/append" in url:
+                return {"event_id": "ev-2", "chain_hash": "beef02"}
+            return {"ref": PROJECT_REF, "accepted": True}
+
+        import fusion_cowork.nodes.factory.factory_nodes as fn
+
+        monkeypatch.setattr(fn, "_post_json", fake_post)
+        monkeypatch.setenv("FUSION_FACTORY_API_URL", "http://factory.test")
+        monkeypatch.setenv("FUSION_EVIDENCE_URL", "http://evidence.test")
+        monkeypatch.setenv("FUSION_EVIDENCE_TOKEN", "secret-token")
+        eng = WorkflowEngine(permission_manager=pm)
+        node = NodeRegistry.create("factory_scout")
+        node.config.params = {"payload": {"project_ref": PROJECT_REF}}
+        from fusion_cowork.engine.workflow import Workflow
+
+        wf = Workflow(name="wf-899-bearer")
+        wf.add_node(node)
+        execution = await eng.execute(wf, execution_id="run-899-bearer")
+        assert execution.status == WorkflowStatus.SUCCESS
+        evidence_url, evidence_headers = seen[1]
+        assert evidence_url == "http://evidence.test/v1/evidence/append"
+        assert evidence_headers == {"Authorization": "Bearer secret-token"}
+
     async def test_live_mode_without_evidence_url_fails_visible(self, monkeypatch):
         pm = _pm(monkeypatch)
 
-        async def fake_post(url, payload, timeout=10.0):
+        async def fake_post(url, payload, timeout=10.0, headers=None):
             return {"ref": PROJECT_REF}
 
         import fusion_cowork.nodes.factory.factory_nodes as fn

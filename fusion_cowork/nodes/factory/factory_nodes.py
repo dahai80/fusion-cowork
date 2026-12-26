@@ -45,11 +45,11 @@ def _env_url(name: str) -> str:
     return str(os.environ.get(name) or "").strip().rstrip("/")
 
 
-async def _post_json(url: str, payload: Dict[str, Any], timeout: float = 10.0) -> Dict[str, Any]:
+async def _post_json(url: str, payload: Dict[str, Any], timeout: float = 10.0, headers: Dict[str, str] | None = None) -> Dict[str, Any]:
     import httpx
 
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(url, json=payload)
+        resp = await client.post(url, json=payload, headers=headers)
         resp.raise_for_status()
         return resp.json()
 
@@ -68,7 +68,9 @@ async def _record_evidence(event: Dict[str, Any], fixtures_dir: str, evidence_ur
         _append_evidence_jsonl(path, event)
         return {"sink": "jsonl", "path": str(path)}
     if evidence_url:
-        resp = await _post_json(f"{evidence_url}/v1/evidence/append", {"kind": event["kind"], "facts": event["facts"]})
+        token = str(os.environ.get("FUSION_EVIDENCE_TOKEN") or "").strip()
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        resp = await _post_json(f"{evidence_url}/v1/evidence/append", {"kind": event["kind"], "facts": event["facts"]}, headers=headers)
         return {"sink": "fusion-evidence", "event_id": resp.get("event_id"), "chain_hash": resp.get("chain_hash")}
     return None
 
