@@ -106,14 +106,22 @@ class TestRunsCreateInputs:
         started = self._capture_start(monkeypatch, client)
         r = client.post("/api/runs", json={"workflow": _wf_def(), "inputs": {"ticket": "T-1"}}, headers=_auth())
         assert r.status_code == 202, r.text
-        assert {k: v for k, v in started[0]["message_input"].items() if k != "trace_id"} == {"ticket": "T-1"}
+        # issue #907: identity chain keys are server-injected (header-resolved,
+        # empty here — no gateway headers) and never part of caller inputs
+        skip = {"trace_id", "tenant_id", "owner_id", "site_job_id"}
+        assert {k: v for k, v in started[0]["message_input"].items() if k not in skip} == {"ticket": "T-1"}
         assert started[0]["message_input"]["trace_id"]
+        assert started[0]["message_input"]["tenant_id"] == ""
 
     def test_initial_input_alias(self, monkeypatch, client):
         started = self._capture_start(monkeypatch, client)
         r = client.post("/api/runs", json={"workflow": _wf_def(), "initial_input": {"ticket": "T-2"}}, headers=_auth())
         assert r.status_code == 202, r.text
-        assert {k: v for k, v in started[0]["message_input"].items() if k != "trace_id"} == {"ticket": "T-2"}
+        assert {
+            k: v
+            for k, v in started[0]["message_input"].items()
+            if k not in ("trace_id", "tenant_id", "owner_id", "site_job_id")
+        } == {"ticket": "T-2"}
         assert started[0]["message_input"]["trace_id"]
 
     def test_inputs_win_over_alias(self, monkeypatch, client):
@@ -124,13 +132,18 @@ class TestRunsCreateInputs:
             headers=_auth(),
         )
         assert r.status_code == 202, r.text
-        assert {k: v for k, v in started[0]["message_input"].items() if k != "trace_id"} == {"a": "1"}
+        assert {
+            k: v
+            for k, v in started[0]["message_input"].items()
+            if k not in ("trace_id", "tenant_id", "owner_id", "site_job_id")
+        } == {"a": "1"}
         assert started[0]["message_input"]["trace_id"]
 
     def test_omitted_inputs_only_trace_id(self, monkeypatch, client):
         started = self._capture_start(monkeypatch, client)
         client.post("/api/runs", json={"workflow": _wf_def()}, headers=_auth())
-        assert set(started[0]["message_input"]) == {"trace_id"}
+        assert set(started[0]["message_input"]) == {"trace_id", "tenant_id", "owner_id", "site_job_id"}
+        # issue #907: identity chain keys always present, empty without gateway headers
         assert started[0]["message_input"]["trace_id"]
 
     @pytest.mark.parametrize("bad", [["x"], "text", 3, True])

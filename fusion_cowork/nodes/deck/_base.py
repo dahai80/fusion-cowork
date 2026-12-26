@@ -69,6 +69,7 @@ class DeckPhaseNode(BaseNode):
             )
         finally:
             await office.aclose()
+            await studio.aclose()
         logger.info(f"deck phase complete: node={self.name} job={state.job_id} state={state.state}")
         return NodeResult(
             status=NodeStatus.SUCCESS,

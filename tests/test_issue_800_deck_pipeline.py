@@ -112,6 +112,9 @@ class FakeStudio:
         self.calls.append(("run_visual_qa", job_id))
         return {"pages": [{"slide_id": "s1", "score": 4.5}]}, 10
 
+    async def aclose(self):
+        self.calls.append(("aclose",))
+
 
 class FakeHarness:
     def __init__(self):

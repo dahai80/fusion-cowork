@@ -9,6 +9,7 @@ for the gateway `429 {"detail": "daily token quota exceeded", "quota": {...}}` s
 """
 
 import logging
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Optional
@@ -90,3 +91,39 @@ def friendly_quota_error(status_code: int, body: Any) -> Optional[str]:
         "每日 token 配额已用尽 (daily token quota exceeded) — 请明日再试或联系管理员提升预算; "
         f"quota={body.get('quota') if isinstance(body, dict) else ''}"
     )
+
+
+def _safe_id(value: str) -> str:
+    # issue #907: bounded identity identifiers — same charset discipline as
+    # trace ids ([A-Za-z0-9._-], 1..64). Invalid values are dropped, never
+    # sanitized into a different identity.
+    value = str(value or "").strip()
+    return value if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", value) else ""
+
+
+def extract_run_identity(headers: Dict[str, str]) -> Dict[str, str]:
+    # issue #907: end-user identity chain for the deck pipeline. Identity is
+    # accepted ONLY from the authenticated transport contract (headers the
+    # gateway/BFF stamps after caller auth, plus the verified identity JWT
+    # sub when present). Request-body tenant/owner claims are never read —
+    # a browser cannot mint a tenant.
+    lowered = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    tenant_id = _safe_id(lowered.get("x-tenant-id", ""))
+    site_job_id = _safe_id(lowered.get("x-site-job-id", ""))
+    owner_id = _safe_id(lowered.get("x-fusion-owner-id", ""))
+    token = extract_identity_token(lowered)
+    if token and looks_like_jwt(token):
+        try:
+            import base64 as _b64
+            import json as _json
+
+            payload_b64 = token.split(".")[1]
+            payload_b64 += "=" * (-len(payload_b64) % 4)
+            claims = _json.loads(_b64.urlsafe_b64decode(payload_b64.encode()).decode())
+            if not tenant_id:
+                tenant_id = _safe_id(claims.get("tenant_id") or claims.get("tenant") or "")
+            if not owner_id:
+                owner_id = _safe_id(claims.get("sub") or "")
+        except Exception as e:
+            logger.debug(f"issue #907: identity JWT claim parse failed: {e}")
+    return {"tenant_id": tenant_id, "owner_id": owner_id, "site_job_id": site_job_id}

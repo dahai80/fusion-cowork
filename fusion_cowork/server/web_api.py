@@ -1112,6 +1112,9 @@ class RunRegistry:
         workflow_digest: str = "",
         trace_id: str = "",
         trace_context: Optional[Dict[str, Any]] = None,
+        tenant_id: str = "",
+        owner_id: str = "",
+        site_job_id: str = "",
     ) -> Dict[str, Any]:
         from ..engine import Workflow
 
@@ -1180,15 +1183,25 @@ class RunRegistry:
             "workflow_digest": str(workflow_digest or ""),
             # issue #656: failure taxonomy classes (assigned at failure time; empty until a failure lands)
             "failure_tags": [],
+            # issue #907: end-user identity chain resolved from the authenticated
+            # transport contract (never request body claims) — observability +
+            # office/studio header propagation source
+            "tenant_id": str(tenant_id or ""),
+            "owner_id": str(owner_id or ""),
+            "site_job_id": str(site_job_id or ""),
+            # issue #907: cancellation lifecycle — requested (cancel accepted,
+            # task still winding down) -> cancelled/partially cancelled at terminal
+            "cancel_state": "",
         }
         self._runs[run_id] = record
         self._last_event[run_id] = time.time()
         self._ensure_stall_sweeper()
         self._persist(run_id)
-        task = asyncio.create_task(
-            self._execute(
+        task = self._spawn_execute(
+            run_id,
+            lambda: self._execute(
                 run_id, wf, message_input=message_input, resume_steps=resume_steps, identity_token=identity_token
-            )
+            ),
         )
         self._tasks[run_id] = task
         logger.info(
@@ -1196,6 +1209,42 @@ class RunRegistry:
             f"source={record['source'] or '-'} labels={len(record['labels'])} status={record['status']}"
         )
         return {"run_id": run_id, "status": record["status"], "trace_id": record["trace_id"]}
+
+    def _spawn_execute(self, run_id: str, coro_factory) -> asyncio.Task:
+        # issue #907: cancel() can land before the _execute coroutine is first
+        # scheduled — the body (and its CancelledError handler) never runs and
+        # the record would stay "running" forever. The guard records terminal
+        # cancellation for that window; when _execute handled it itself the
+        # status is already terminal and the guard is a no-op. `entered` lets
+        # cancel() detect the pre-start window deterministically. The executor
+        # coroutine is created lazily so a pre-start cancel never leaves an
+        # un-awaited coroutine behind.
+        state = {"entered": False}
+
+        async def _guarded():
+            state["entered"] = True
+            try:
+                await coro_factory()
+            except asyncio.CancelledError:
+                record = self._runs.get(run_id)
+                if record and record.get("status") in ("running", "queued", "paused"):
+                    done_steps = [
+                        s
+                        for s in (record.get("steps") or [])
+                        if str(s.get("status", "")).lower() in ("success", "completed")
+                    ]
+                    record["status"] = "cancelled"
+                    record["cancel_state"] = "partially_cancelled" if done_steps else "cancelled"
+                    record["cancelled_at"] = time.time()
+                    record["finished_at"] = time.time()
+                    self._persist(run_id)
+                    self._broadcast(run_id, {"event": "run_update", "at": time.time(), "run": self._public(record)})
+                    logger.info(f"[{run_id}] run cancelled before executor body completed")
+                raise
+
+        task = asyncio.create_task(_guarded())
+        task._i907_entered = state
+        return task
 
     async def _execute(
         self,
@@ -1347,6 +1396,13 @@ class RunRegistry:
         except asyncio.CancelledError:
             logger.info(f"run task cancelled: {run_id}")
             record["status"] = "cancelled"
+            # issue #907: terminal cancellation state — partially cancelled when
+            # some steps had already completed before the cancel landed
+            done_steps = [
+                s for s in (record.get("steps") or []) if str(s.get("status", "")).lower() in ("success", "completed")
+            ]
+            record["cancel_state"] = "partially_cancelled" if done_steps else "cancelled"
+            record["cancelled_at"] = time.time()
         except Exception as e:
             logger.error(f"workflow run failed {run_id}: {e}")
             record["status"] = "failed"
@@ -1355,6 +1411,7 @@ class RunRegistry:
             from ..engine.failure_taxonomy import classify_failure
 
             record["failure_tags"] = [classify_failure(str(e))]
+            self._reconcile_cancel_state(record)
         finally:
             record["finished_at"] = time.time()
             # issue #809: bounded record retention — trim oldest terminal records + task refs
@@ -1400,6 +1457,7 @@ class RunRegistry:
                     self.asset_recorder(record)
                 except Exception as e:
                     logger.warning(f"golden run recording failed (ignored) {run_id}: {e}")
+            self._reconcile_cancel_state(record)
             # W9: successfully completed runs enter the delivery review queue; failed/cancelled do not
             if record["status"] == "success" and record.get("review") is None:
                 record["review"] = {"status": "pending_review", "note": "", "reviewed_at": None}
@@ -1462,16 +1520,54 @@ class RunRegistry:
             result["workflow"] = record.get("workflow_def")
         return None, result
 
-    def cancel(self, run_id: str) -> bool:
+    def cancel(self, run_id: str) -> str:
+        # issue #907: observable cancellation contract. Returns "not_found",
+        # "terminal" (cancel-after-terminal — rejected, terminal is final), or
+        # "requested" (idempotent: repeated cancel on the same live run is a
+        # no-op that re-acknowledges the request).
         record = self._runs.get(run_id)
-        if not record or record["status"] not in ("running", "paused"):
-            return False
+        if not record:
+            return "not_found"
+        if record["status"] not in ("running", "paused"):
+            return "terminal"
+        if record.get("cancel_state") == "requested":
+            logger.info(f"workflow run cancel re-acknowledged (idempotent): {run_id}")
+            return "requested"
+        record["cancel_state"] = "requested"
+        record["cancel_requested_at"] = time.time()
         self._engine.cancel(run_id)
         task = self._tasks.get(run_id)
         if task and not task.done():
             task.cancel()
-        logger.info(f"workflow run cancelled: {run_id}")
-        return True
+            # issue #907: pre-start window — if the guarded executor coroutine
+            # was never scheduled, its CancelledError handlers never run;
+            # finalize the record here so cancellation is observable immediately.
+            entered = getattr(task, "_i907_entered", None)
+            if entered is not None and not entered["entered"]:
+                done_steps = [
+                    s
+                    for s in (record.get("steps") or [])
+                    if str(s.get("status", "")).lower() in ("success", "completed")
+                ]
+                record["status"] = "cancelled"
+                record["cancel_state"] = "partially_cancelled" if done_steps else "cancelled"
+                record["cancelled_at"] = time.time()
+                record["finished_at"] = time.time()
+                logger.info(f"workflow run cancelled before executor started: {run_id}")
+        self._persist(run_id)
+        self._broadcast(run_id, {"event": "run_update", "at": time.time(), "run": self._public(record)})
+        logger.info(f"workflow run cancel requested: {run_id}")
+        return "requested"
+
+    def _reconcile_cancel_state(self, record: Dict[str, Any]) -> None:
+        # issue #907: a requested cancel that never landed (run reached a
+        # terminal state before the CancelledError could propagate) is a FAILED
+        # cancellation, not a silent success — deterministic, observable.
+        if record.get("cancel_state") == "requested" and record.get("status") in ("success", "failed"):
+            record["cancel_state"] = "failed"
+            logger.warning(
+                f"cancel requested but run already terminal: {record.get('run_id')} status={record['status']}"
+            )
 
     def pause(self, run_id: str) -> bool:
         # W8: pause — the engine suspends at the next node checkpoint, record status paused (cancel is also allowed from paused)
@@ -1526,7 +1622,7 @@ class RunRegistry:
             record["status"] = "running"
             record["paused_reason"] = ""
             self._last_event[run_id] = time.time()
-            task = asyncio.create_task(self._execute(run_id, wf, resume_steps=snapshot))
+            task = self._spawn_execute(run_id, lambda: self._execute(run_id, wf, resume_steps=snapshot))
             self._tasks[run_id] = task
             self._persist(run_id)
             self._broadcast(run_id, {"event": "run_resumed", "at": time.time(), "run": self._public(record)})
@@ -1828,7 +1924,7 @@ class RunRegistry:
             "at": time.time(),
         }
         self._last_event[run_id] = time.time()
-        task = asyncio.create_task(self._execute(run_id, wf, resume_steps=resume_steps))
+        task = self._spawn_execute(run_id, lambda: self._execute(run_id, wf, resume_steps=resume_steps))
         self._tasks[run_id] = task
         self._persist(run_id)
         self._broadcast(
@@ -2016,7 +2112,12 @@ class RunRegistry:
                         logger.info(f"[{run_id}] approval journal pending rebuilt: {n_restored} entries")
                 except Exception as e:
                     logger.warning(f"[{run_id}] approval journal pending rebuild failed (ignored): {e}")
-            task = asyncio.create_task(self._execute(run_id, wf, start_paused=True, resume_steps=steps))
+            task = self._spawn_execute(
+                run_id,
+                lambda run_id=run_id, wf=wf, steps=steps: self._execute(
+                    run_id, wf, start_paused=True, resume_steps=steps
+                ),
+            )
             self._tasks[run_id] = task
             # Wait for the engine to register the pause event before replaying directives (add_directive validates _pause_events exists)
             for _ in range(200):
@@ -2269,8 +2370,12 @@ async def _takeover_apply(method: str, params: dict, run_id: str, runs: Any, per
         ok = runs.resume(run_id)
         return {"event": "resumed"} if ok else {"event": "error", "message": "not paused"}
     if method == "cancel":
-        ok = runs.cancel(run_id)
-        return {"event": "cancelled"} if ok else {"event": "error", "message": "not cancelable"}
+        outcome = runs.cancel(run_id)
+        if outcome == "requested":
+            return {"event": "cancelled"}
+        if outcome == "terminal":
+            return {"event": "error", "message": "already terminal"}
+        return {"event": "error", "message": "not cancelable"}
     if method == "confirm":
         if permission_manager is None:
             return {"event": "error", "message": "权限管理器不可用"}  # i18n: user-facing
@@ -3475,14 +3580,24 @@ def create_web_app(
                 workflow_def = _assembled
             # issue #288: caller identity JWT → background run LLM calls meter
             # under the user's `sub` at the gateway (never persisted to disk).
-            from ..auth.identity_propagation import extract_identity_token
+            from ..auth.identity_propagation import extract_identity_token, extract_run_identity
 
             identity_token = extract_identity_token({k.lower(): v for k, v in request.headers.items()})
+            # issue #907: end-user identity chain — resolved ONLY from the
+            # authenticated transport contract (gateway-stamped headers +
+            # verified identity JWT). Body tenant/owner claims are never read,
+            # so a browser cannot mint a tenant.
+            run_identity = extract_run_identity({k.lower(): v for k, v in request.headers.items()})
             # issue #823: accept a bounded safe trace id; generate locally for old site callers or invalid headers
             inbound_trace = request.headers.get("x-trace-id", "")
             trace_id = inbound_trace if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", inbound_trace) else uuid.uuid4().hex
             message_input = dict(inputs_obj or {})
             message_input["trace_id"] = trace_id
+            # issue #907: server-side identity injection — body-supplied values
+            # are overwritten by the header-resolved identity (or cleared)
+            message_input["tenant_id"] = run_identity["tenant_id"]
+            message_input["owner_id"] = run_identity["owner_id"]
+            message_input["site_job_id"] = run_identity["site_job_id"]
             logger.info(f"run request trace assigned: trace_id={trace_id} source={source or '-'}")
             # issue #668: optional lead binding — spawning a run for a demand lead
             # records run_id on the lead (validated before the run starts, so a
@@ -3520,6 +3635,9 @@ def create_web_app(
                 concurrency=concurrency,
                 workflow_version=workflow_version,
                 workflow_digest=workflow_digest,
+                tenant_id=run_identity["tenant_id"],
+                owner_id=run_identity["owner_id"],
+                site_job_id=run_identity["site_job_id"],
             )
             # issue #668: persist the lead binding after a successful start —
             # store failure never fails the run (loud warning, mirrors outbox pattern)
@@ -4033,11 +4151,19 @@ def create_web_app(
 
     @app.post("/api/runs/{run_id}/cancel")
     async def runs_cancel(run_id: str):
-        if not runs.cancel(run_id):
+        # issue #907: cancellation contract — not_found -> 404, already-terminal
+        # -> 409 (terminal is final), accepted -> 200 cancelling
+        outcome = runs.cancel(run_id)
+        if outcome == "not_found":
             raise HTTPException(
                 status_code=404,
-                detail={"code": "not_found", "message": f"运行不可取消: {run_id}"},  # # i18n: user-facing
-            )  # i18n: user-facing
+                detail={"code": "not_found", "message": f"运行不可取消: {run_id}"},  # i18n: user-facing
+            )
+        if outcome == "terminal":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "already_terminal", "message": f"运行已结束，无法取消: {run_id}"},  # i18n: user-facing
+            )
         return {"status": "cancelling", "run_id": run_id}
 
     # ── W8 run redirection: pause/resume (appended directives need the orchestrator interaction protocol, see migration doc I2) ──

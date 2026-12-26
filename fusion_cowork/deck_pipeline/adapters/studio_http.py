@@ -162,7 +162,14 @@ class StudioHttpAdapter(AgentStudioPort):
 
     async def _run_role(self, role: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         run_id = await self._submit(role, body)
-        result_body = await self._wait_result(role, run_id)
+        try:
+            result_body = await self._wait_result(role, run_id)
+        except asyncio.CancelledError:
+            # issue #907: the run was cancelled upstream (web cancel, run
+            # teardown) — cascade the cancellation to studio before re-raising
+            # so no role task keeps burning tokens after the caller gave up.
+            await self._cancel_run(role, run_id)
+            raise
         result = result_body.get("result") or {}
         tokens = int(result.get("total_tokens") or 0)
         logger.info(f"studio role completed role={role} run_id={run_id} tokens={tokens}")
