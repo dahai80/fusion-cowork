@@ -47,6 +47,15 @@ ensure_venv() {
         exit 1
     fi
     source "${ACTIVATE}"
+    # Deployment env file (same pattern as fusion-agent-studio): a plain
+    # `start.sh restart` from cron/launchd/user shells loses any env vars
+    # exported only in the caller's session (studio api key, artifacts key,
+    # NO_PROXY...), which silently degrades deck pipelines to auth=trusted.
+    if [[ -f "${HOME}/.fusion-cowork/env.local" ]]; then
+        # shellcheck disable=SC1091
+        source "${HOME}/.fusion-cowork/env.local"
+        log_info "loaded env file: ${HOME}/.fusion-cowork/env.local"
+    fi
 }
 
 # ── Check if server is running ──────────────────────────────────────

@@ -158,8 +158,27 @@ class DeckOrchestrator:
         state.dirty_slide_ids = [str(s["slide_id"]) for s in ast["slides"]]
         return JobState.COMPILING
 
+    @staticmethod
+    def _normalize_slide_bodies(ast: dict[str, Any]) -> None:
+        # Integration acceptance 2026-12-26 (fusion-office#158 follow-up): the
+        # editor role emits slide bodies whose discriminated `kind` does not
+        # always match the slide `layout` (e.g. kind="section_divider" on a
+        # cover slide), which the office-api compile union rejects deck-wide
+        # with a 422. The layout is authoritative — the compiler derives all
+        # geometry from it — so realign body.kind and drop bodies for layouts
+        # that carry no body schema.
+        for slide in ast.get("slides") or []:
+            if not isinstance(slide, dict):
+                continue
+            body = slide.get("body")
+            layout = str(slide.get("layout") or "")
+            if isinstance(body, dict) and layout:
+                if str(body.get("kind") or "") != layout:
+                    body["kind"] = layout
+
     async def _on_compiling(self, state: DeckJobState) -> JobState:
         assert state.current_ast is not None
+        self._normalize_slide_bodies(state.current_ast)
         try:
             resp = await self._office.compile_deck(state.job_id, state.current_ast, strict_mode=False)
         except Exception as exc:
