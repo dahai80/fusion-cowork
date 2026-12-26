@@ -145,9 +145,7 @@ class StudioRoleAdapter(AgentStudioPort):
         # studio deployments without the cancel route keep cooperative-only
         # semantics (404/405 logged, never fatal).
         try:
-            resp = await self._client.post(
-                f"{self._base_url}/v1/roles/runs/{run_id}/cancel", headers=self._headers()
-            )
+            resp = await self._client.post(f"{self._base_url}/v1/roles/runs/{run_id}/cancel", headers=self._headers())
             if resp.status_code in (404, 405):
                 logger.warning(f"studio role cancel unsupported: run={run_id} status={resp.status_code}")
             else:
@@ -166,9 +164,7 @@ class StudioRoleAdapter(AgentStudioPort):
         self, job_id: str, prompt: str, schema: dict[str, Any], dossier: dict[str, Any] | None
     ) -> tuple[dict[str, Any], int]:
         logger.info(f"studio.plan_ast_chunked job={job_id}")
-        result = await self._run_role(
-            "editor", {"prompt": prompt, "schema": schema, "dossier": dossier or {}}
-        )
+        result = await self._run_role("editor", {"prompt": prompt, "schema": schema, "dossier": dossier or {}})
         return result.get("deck") or {}, int(result.get("total_tokens") or 0)
 
     async def generate_slide_patches(

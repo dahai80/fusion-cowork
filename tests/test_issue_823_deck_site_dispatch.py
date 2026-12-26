@@ -223,6 +223,7 @@ def _make_llm_response(content: dict | list, tokens: int = 42):
 # issue #906: adapter tests target the studio role HTTP transport (submit /
 # poll / result) — the direct-MLX completions and duplicated prompts are gone.
 
+
 def _studio_stub(result_by_role):
     from starlette.applications import Starlette
     from starlette.requests import Request
@@ -335,9 +336,7 @@ async def test_studio_adapter_run_visual_qa_normalizes_report():
     app, _ = _studio_stub({"visual-qa": {"slide_assessments": {"s1": {"issues": []}}, "total_tokens": 200}})
     adapter, client = _stub_adapter(app)
     try:
-        result, tokens = await adapter.run_visual_qa(
-            "j5", renders=[{"slide_id": "s1", "image_b64": "cG5n"}]
-        )
+        result, tokens = await adapter.run_visual_qa("j5", renders=[{"slide_id": "s1", "image_b64": "cG5n"}])
     finally:
         await client.aclose()
     assert tokens == 200
@@ -1247,7 +1246,12 @@ def test_e2e_site_dispatch_delivers_downloadable_pptx_after_three_approvals(monk
                 headers={"content-type": "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
             )
         # issue #906: the deck pipeline submits real agent-studio role runs.
-        if path in ("/v1/roles/researcher/runs", "/v1/roles/editor/runs", "/v1/roles/patch/runs", "/v1/roles/visual-qa/runs"):
+        if path in (
+            "/v1/roles/researcher/runs",
+            "/v1/roles/editor/runs",
+            "/v1/roles/patch/runs",
+            "/v1/roles/visual-qa/runs",
+        ):
             last_role["value"] = path.split("/")[3]
             return httpx.Response(202, json={"run_id": "role-e2e", "role": "x", "status": "pending"})
         if path == "/v1/roles/runs/role-e2e":
@@ -1262,7 +1266,9 @@ def test_e2e_site_dispatch_delivers_downloadable_pptx_after_three_approvals(monk
                     "total_tokens": 11,
                 },
             }
-            return httpx.Response(200, json={"run_id": "role-e2e", "status": "completed", "result": role_results[last_role["value"]]})
+            return httpx.Response(
+                200, json={"run_id": "role-e2e", "status": "completed", "result": role_results[last_role["value"]]}
+            )
         if path == "/v1/artifacts/render-s1":
             return httpx.Response(200, content=b"\x89PNG-fake-render")
         return httpx.Response(404, json={"detail": f"unexpected upstream path {path}"})

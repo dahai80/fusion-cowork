@@ -75,7 +75,9 @@ def _adapter(app, **kw) -> tuple[StudioRoleAdapter, dict]:
 
 @pytest.mark.asyncio
 async def test_researcher_submit_poll_result_maps_dossier():
-    app, state = _studio_app(["pending", "running", "completed"], {"dossier": {"citations": ["u1"]}, "total_tokens": 42})
+    app, state = _studio_app(
+        ["pending", "running", "completed"], {"dossier": {"citations": ["u1"]}, "total_tokens": 42}
+    )
     adapter, bundle = _adapter(app)
     try:
         dossier, tokens = await adapter.run_researcher("job-906", "topic", ["gap-1"])
@@ -158,9 +160,7 @@ async def test_office_adapter_sends_tenant_and_job(monkeypatch):
         return JSONResponse({"layouts": []})
 
     app = Starlette(routes=[Route("/v1/decks/schema", schema, methods=["GET"])])
-    adapter = OfficeHttpAdapter(
-        base_url="http://office.test", trace_id="t-of", tenant_id="tenant-of", timeout=10.0
-    )
+    adapter = OfficeHttpAdapter(base_url="http://office.test", trace_id="t-of", tenant_id="tenant-of", timeout=10.0)
     adapter._client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://office.test")
     try:
         await adapter.get_deck_schema("site-job-1", "tech_dark")
@@ -176,9 +176,7 @@ def test_cancel_escalation_terminates_registered_process():
     from fusion_cowork.engine import proc_guard
 
     async def scenario():
-        proc = await asyncio.create_subprocess_exec(
-            "sleep", "60", start_new_session=True
-        )
+        proc = await asyncio.create_subprocess_exec("sleep", "60", start_new_session=True)
         proc_guard.register("exec-907", "sleep-child", proc)
         outcomes = await proc_guard.terminate_all("exec-907", grace_seconds=2.0)
         return proc, outcomes

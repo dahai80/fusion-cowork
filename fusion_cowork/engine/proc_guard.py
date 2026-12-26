@@ -79,9 +79,7 @@ async def terminate_all(execution_id: str, grace_seconds: float = _GRACE_SECONDS
     survivors = [(k, p) for k, p in procs.items() if outcomes.get(k) == "terminated"]
     if survivors:
         try:
-            await asyncio.wait_for(
-                asyncio.gather(*[_wait_exit(p) for _, p in survivors]), timeout=grace_seconds
-            )
+            await asyncio.wait_for(asyncio.gather(*[_wait_exit(p) for _, p in survivors]), timeout=grace_seconds)
         except TimeoutError:
             for key, proc in survivors:
                 try:

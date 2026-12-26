@@ -1440,8 +1440,16 @@ BUILTIN_TEMPLATES = [
                 },
                 "trace_id": {"type": "string", "default": ""},
                 "job_id": {"type": "string", "default": "", "description": "Authoritative site job id (authenticated)"},
-                "caller_tenant_id": {"type": "string", "default": "", "description": "Authenticated tenant from the caller service, never a browser claim"},
-                "caller_owner_id": {"type": "string", "default": "", "description": "Authenticated owner from the caller service"},
+                "caller_tenant_id": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Authenticated tenant from the caller service, never a browser claim",
+                },
+                "caller_owner_id": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Authenticated owner from the caller service",
+                },
             },
         },
         "workflow": {

@@ -34,9 +34,7 @@ class DeckPhaseNode(BaseNode):
         except Exception as exc:
             return NodeResult(status=NodeStatus.FAILED, error=f"invalid deck_state: {exc}")
         run_id = str(params.get("run_id") or state.job_id)
-        office = OfficeHttpAdapter(
-            base_url=office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id
-        )
+        office = OfficeHttpAdapter(base_url=office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id)
         studio = StudioRoleAdapter(
             trace_id=state.trace_id,
             tenant_id=state.tenant_id,

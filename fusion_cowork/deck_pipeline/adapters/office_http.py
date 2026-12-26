@@ -91,7 +91,9 @@ async def _patch(
         "rerender_affected": rerender_affected,
         "preview_dpi": preview_dpi,
     }
-    resp = await client.patch(f"{base_url}/v1/decks/{deck_id}/slides", json=body, headers=_headers(trace_id, tenant_id, job_id))
+    resp = await client.patch(
+        f"{base_url}/v1/decks/{deck_id}/slides", json=body, headers=_headers(trace_id, tenant_id, job_id)
+    )
     if resp.status_code == 409:
         from fusion_cowork.deck_pipeline.state import RevisionMismatchError
 
@@ -117,7 +119,9 @@ async def _preview(
     job_id: str = "",
 ) -> dict[str, Any]:
     body = {"revision": revision, "slide_ids": slide_ids, "dpi": dpi}
-    resp = await client.post(f"{base_url}/v1/decks/{deck_id}/preview", json=body, headers=_headers(trace_id, tenant_id, job_id))
+    resp = await client.post(
+        f"{base_url}/v1/decks/{deck_id}/preview", json=body, headers=_headers(trace_id, tenant_id, job_id)
+    )
     if resp.status_code == 503:
         from fusion_cowork.deck_pipeline.state import RenderPoolUnavailableError
 
@@ -134,7 +138,9 @@ async def _schema(
     tenant_id: str = "",
     job_id: str = "",
 ) -> dict[str, Any]:
-    resp = await client.get(f"{base_url}/v1/decks/schema", params={"theme_id": theme_id}, headers=_headers(trace_id, tenant_id, job_id))
+    resp = await client.get(
+        f"{base_url}/v1/decks/schema", params={"theme_id": theme_id}, headers=_headers(trace_id, tenant_id, job_id)
+    )
     resp.raise_for_status()
     return resp.json()
 
@@ -165,7 +171,9 @@ async def _artifact(
     job_id: str = "",
 ) -> bytes:
     params = {"revision": revision} if revision is not None else None
-    resp = await client.get(f"{base_url}/v1/decks/{deck_id}/artifact", params=params, headers=_headers(trace_id, tenant_id, job_id))
+    resp = await client.get(
+        f"{base_url}/v1/decks/{deck_id}/artifact", params=params, headers=_headers(trace_id, tenant_id, job_id)
+    )
     resp.raise_for_status()
     return resp.content
 
@@ -202,7 +210,9 @@ class OfficeHttpAdapter(OfficeMCPPort):
         self, job_id: str, deck_id: str, revision: int, slide_ids: list[str], dpi: int = 150
     ) -> dict[str, Any]:
         logger.info(f"office.render_preview job={job_id} deck={deck_id} rev={revision} dpi={dpi}")
-        return await _preview(self._client, self._base_url, deck_id, revision, slide_ids, dpi, self._trace_id, self._tenant_id, job_id)
+        return await _preview(
+            self._client, self._base_url, deck_id, revision, slide_ids, dpi, self._trace_id, self._tenant_id, job_id
+        )
 
     async def patch_slide(
         self,
