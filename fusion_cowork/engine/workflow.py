@@ -29,6 +29,10 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..observability.ops_telemetry import failure_signature, workflow_definition_hash
 from ..observability.trace import set_trace_id
+
+# issue #775: file-effect rollback — nodes journal pre-write state via this
+# run identity; set/reset around the executor.execute call sites below
+from . import proc_guard
 from ._harness_guard import harness_import_error
 from .diversity import diversity_warnings
 from .effect_journal import EffectReceipts
@@ -58,9 +62,6 @@ from .permission_manager import (
     set_approval_evidence,
 )
 from .retry_advisory import is_model_executing, retry_amplification_warnings
-
-# issue #775: file-effect rollback — nodes journal pre-write state via this
-# run identity; set/reset around the executor.execute call sites below
 from .rollback import run_ids_var as _rollback_run_ids
 from .step_failure_class import classify_step_failure
 from .workspace import ensure_workspace
@@ -3035,17 +3036,29 @@ class WorkflowEngine:
         return [step], "continue", ""
 
     def cancel(self, execution_id: str) -> bool:
-        """Cancel a running workflow."""
-        if execution_id in self._cancel_flags:
-            self._cancel_flags[execution_id] = True
-            # W8: paused executions must also be woken, otherwise cancel stays blocked at the pause checkpoint
-            evt = self._pause_events.get(execution_id)
-            if evt is not None:
-                evt.set()
-            # issue #527: cancel bridges the kernel HumanGate — the waiting wait() returns immediately
-            self._hitl_gate_cancel(execution_id)
-            return True
-        return False
+        """Cancel a running workflow. Idempotent; escalates to registered
+        child processes (issue #907) after the cooperative flag is set."""
+        if execution_id not in self._cancel_flags:
+            return False
+        self._cancel_flags[execution_id] = True
+        # W8: paused executions must also be woken, otherwise cancel stays blocked at the pause checkpoint
+        evt = self._pause_events.get(execution_id)
+        if evt is not None:
+            evt.set()
+        # issue #527: cancel bridges the kernel HumanGate — the waiting wait() returns immediately
+        self._hitl_gate_cancel(execution_id)
+        self._escalate_registered_processes(execution_id)
+        return True
+
+    def _escalate_registered_processes(self, execution_id: str) -> None:
+        if not proc_guard.registered(execution_id):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        # Bounded background escalation; never blocks the cancel call path.
+        loop.create_task(proc_guard.terminate_all(execution_id))
 
     def pause(self, execution_id: str) -> bool:
         """W8: pause execution — suspend at the next node checkpoint after the current node completes."""

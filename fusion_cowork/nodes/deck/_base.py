@@ -34,8 +34,12 @@ class DeckPhaseNode(BaseNode):
         except Exception as exc:
             return NodeResult(status=NodeStatus.FAILED, error=f"invalid deck_state: {exc}")
         run_id = str(params.get("run_id") or state.job_id)
-        office = OfficeHttpAdapter(base_url=office_url(params), trace_id=state.trace_id)
-        studio = StudioHttpAdapter(trace_id=state.trace_id)
+        office = OfficeHttpAdapter(base_url=office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id)
+        studio = StudioHttpAdapter(
+            trace_id=state.trace_id,
+            tenant_id=state.tenant_id,
+            job_id=state.site_job_id or state.job_id,
+        )
         harness = HarnessLocalAdapter()
         store = CoworkRunStateStore(run_id=run_id)
         # issue #831: checkpointed resume — the store is the source of truth

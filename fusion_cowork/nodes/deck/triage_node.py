@@ -71,14 +71,23 @@ class DeckTriageNode(BaseNode):
             route_mode=route,
             trace_id=str(params.get("trace_id") or ""),
             gates_human=bool(gates_human),
+            # issue #907: authenticated caller identity from the site session
+            # contract (never a browser-supplied claim).
+            tenant_id=str(params.get("caller_tenant_id") or prior_state.get("tenant_id") or ""),
+            owner_id=str(params.get("caller_owner_id") or prior_state.get("owner_id") or ""),
+            site_job_id=str(params.get("site_job_id") or prior_state.get("site_job_id") or ""),
             state=JobState.INIT_TRIAGE,
         )
         if prior_state.get("started_monotonic"):
             state.started_monotonic = float(prior_state["started_monotonic"])
-        office = OfficeHttpAdapter(base_url=_office_url(params), trace_id=state.trace_id)
+        office = OfficeHttpAdapter(base_url=_office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id)
         orchestrator = DeckOrchestrator(
             office=office,
-            studio=StudioHttpAdapter(trace_id=state.trace_id),
+            studio=StudioHttpAdapter(
+                trace_id=state.trace_id,
+                tenant_id=state.tenant_id,
+                job_id=state.site_job_id or state.job_id,
+            ),
             harness=HarnessLocalAdapter(),
             store=CoworkRunStateStore(run_id=str(params.get("run_id") or state.job_id)),
         )

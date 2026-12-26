@@ -196,7 +196,12 @@ class TrainerNode(BaseNode):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                # issue #907: own process group so run-cancel escalation can killpg
+                start_new_session=True,
             )
+            from fusion_cowork.engine import proc_guard
+
+            proc_guard.register(str(inputs.get("run_id") or ""), f"trainer:{bin_path}", proc)
 
             try:
                 if timeout and timeout > 0:
@@ -206,6 +211,9 @@ class TrainerNode(BaseNode):
             except TimeoutError:
                 proc.kill()
                 await proc.wait()
+                from fusion_cowork.engine import proc_guard
+
+                proc_guard.unregister(str(inputs.get("run_id") or ""), f"trainer:{bin_path}")
                 return NodeResult(
                     status=NodeStatus.FAILED,
                     error=f"微调执行超时 ({timeout}s)",  # i18n: user-facing
@@ -218,6 +226,9 @@ class TrainerNode(BaseNode):
             return_code = proc.returncode if proc.returncode is not None else -1
 
             status = NodeStatus.SUCCESS if return_code == 0 else NodeStatus.FAILED
+            from fusion_cowork.engine import proc_guard
+
+            proc_guard.unregister(str(inputs.get("run_id") or ""), f"trainer:{bin_path}")
             return NodeResult(
                 status=status,
                 data={
@@ -236,6 +247,9 @@ class TrainerNode(BaseNode):
 
         except Exception as e:
             logger.exception("TrainerNode execution exception")
+            from fusion_cowork.engine import proc_guard
+
+            proc_guard.unregister(str(inputs.get("run_id") or ""), f"trainer:{bin_path}")
             return NodeResult(
                 status=NodeStatus.FAILED,
                 # i18n: user-facing

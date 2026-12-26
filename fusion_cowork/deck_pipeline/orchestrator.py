@@ -116,7 +116,10 @@ class DeckOrchestrator:
 
     async def _on_researching(self, state: DeckJobState) -> JobState:
         dossier, tokens = await self._studio.run_researcher(
-            state.job_id, state.user_prompt, gap_queries=state.research_gap_queries or None
+            state.job_id,
+            state.user_prompt,
+            gap_queries=state.research_gap_queries or None,
+            tenant_id=state.tenant_id,
         )
         state.used_tokens += tokens
         state.research_dossier = self._merge_dossier(state.research_dossier, dossier)

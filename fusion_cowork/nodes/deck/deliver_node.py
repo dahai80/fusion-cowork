@@ -70,7 +70,7 @@ class DeckDeliverNode(BaseNode):
         artifacts = workspace / "artifacts"
         artifacts.mkdir(parents=True, exist_ok=True)
         store = CoworkRunStateStore(run_id=run_id)
-        office = OfficeHttpAdapter(base_url=office_url(params), trace_id=state.trace_id)
+        office = OfficeHttpAdapter(base_url=office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id)
         try:
             if state.state == JobState.FAILED_SAFE or state.best_revision is None:
                 state.state = JobState.FAILED_SAFE
