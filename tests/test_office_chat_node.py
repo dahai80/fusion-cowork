@@ -132,7 +132,9 @@ class TestToolLoop:
         node = _make(messages_json=json.dumps([{"role": "user", "content": "write a doc titled 报告"}]))
         fake = _FakeMLX(
             [
-                _FakeLLMResponse(content="draft shown", tool_calls=[_tool_call("write_document", {"markdown": "# 报告\nbody"})]),
+                _FakeLLMResponse(
+                    content="draft shown", tool_calls=[_tool_call("write_document", {"markdown": "# 报告\nbody"})]
+                ),
                 _FakeLLMResponse(content="done, docx created"),
             ]
         )
@@ -168,7 +170,12 @@ class TestToolLoop:
         assert result.data["reply"] == "ok, handled"
 
     def test_max_turns_guard_stops_infinite_tool_loop(self, patch_office):
-        looping = [_FakeLLMResponse(content="", tool_calls=[_tool_call("parse_document", {"file_path": "/tmp/x.docx"}, call_id=f"c{i}")]) for i in range(8)]
+        looping = [
+            _FakeLLMResponse(
+                content="", tool_calls=[_tool_call("parse_document", {"file_path": "/tmp/x.docx"}, call_id=f"c{i}")]
+            )
+            for i in range(8)
+        ]
         node = _make(messages_json=json.dumps([{"role": "user", "content": "loop"}]), max_turns=3)
         fake = _FakeMLX(looping)
         node._mlx = fake
@@ -187,6 +194,7 @@ class TestToolLoop:
         result = _run(node)
         assert result.status == NodeStatus.FAILED
 
+
 def test_doc_response_rejects_spa_html_placeholder(patch_office):
     # fusion-site#268: SPA catch-all (documents shell on :11485) answers 200
     # text/html for /v1/docx/write — must never be treated as a real document.
@@ -199,6 +207,8 @@ def test_doc_response_rejects_spa_html_placeholder(patch_office):
         def __init__(self):
             self.content = b"<html>spa shell</html>"
 
-    result = oc.OfficeChatAgentNode._doc_response(_FakeResp(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx/write")
+    result = oc.OfficeChatAgentNode._doc_response(
+        _FakeResp(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx/write"
+    )
     assert result["ok"] is False
     assert "real office-api required" in result["error"]

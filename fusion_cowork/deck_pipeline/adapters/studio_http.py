@@ -20,7 +20,7 @@ from fusion_cowork.deck_pipeline.ports import AgentStudioPort
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_STUDIO_URL = "http://127.0.0.1:11442"
+_DEFAULT_STUDIO_URL = "http://127.0.0.1:11442"  # product-level call (roadmap §6)
 
 # port method -> studio role name -> key holding the payload in the result body
 _ROLE_RESULT_KEYS = {
