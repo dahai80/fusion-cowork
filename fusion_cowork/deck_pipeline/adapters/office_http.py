@@ -177,13 +177,20 @@ async def _artifact(
 
 
 class OfficeHttpAdapter(OfficeMCPPort):
-    def __init__(self, base_url: str, trace_id: str = "", timeout: float = _DECK_TIMEOUT, tenant_id: str = ""):
+    def __init__(
+        self,
+        base_url: str,
+        trace_id: str = "",
+        timeout: float = _DECK_TIMEOUT,
+        transport: httpx.AsyncBaseTransport | None = None,
+        tenant_id: str = "",
+    ):
         self._base_url = base_url.rstrip("/")
         self._trace_id = trace_id
         # issue #907: authenticated caller tenant (never a browser claim);
         # falls back to the service-level tenant env for peer deployments.
         self._tenant_id = tenant_id or os.environ.get("FUSION_OFFICE_TENANT_ID", "")
-        self._client = httpx.AsyncClient(timeout=timeout)
+        self._client = httpx.AsyncClient(timeout=timeout, transport=transport)
         logger.info(
             f"OfficeHttpAdapter init base={self._base_url} trace={trace_id[:12] or '-'} tenant={self._tenant_id or '-'}"
         )

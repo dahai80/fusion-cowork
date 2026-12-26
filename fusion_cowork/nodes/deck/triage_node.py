@@ -81,13 +81,14 @@ class DeckTriageNode(BaseNode):
         if prior_state.get("started_monotonic"):
             state.started_monotonic = float(prior_state["started_monotonic"])
         office = OfficeHttpAdapter(base_url=_office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id)
+        studio = StudioHttpAdapter(
+            trace_id=state.trace_id,
+            tenant_id=state.tenant_id,
+            job_id=state.site_job_id or state.job_id,
+        )
         orchestrator = DeckOrchestrator(
             office=office,
-            studio=StudioHttpAdapter(
-                trace_id=state.trace_id,
-                tenant_id=state.tenant_id,
-                job_id=state.site_job_id or state.job_id,
-            ),
+            studio=studio,
             harness=HarnessLocalAdapter(),
             store=CoworkRunStateStore(run_id=str(params.get("run_id") or state.job_id)),
         )
@@ -103,6 +104,7 @@ class DeckTriageNode(BaseNode):
             )
         finally:
             await office.aclose()
+            await studio.aclose()
         logger.info(f"deck triage complete: job={state.job_id} route={state.route_mode} trace={state.trace_id or '-'}")
         return NodeResult(
             status=NodeStatus.SUCCESS,
