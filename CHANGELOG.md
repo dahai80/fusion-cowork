@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.197
+version: 0.5.198
 updated: 2026-12-26
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.198 (deck pipeline on agent-studio role service)
+
+- PR #911 (issue #906): the deck pipeline no longer performs direct model completions — `StudioHttpAdapter` is now a pure HTTP transport over the authenticated async role contract exposed by fusion-agent-studio (studio#921): researcher / editor / patch / visual-qa run as submit (202) → poll status → fetch-result jobs. Role prompts and model selection moved to agent-studio (frozen architecture: cognitive ownership with studio); `FUSION_MLX_MODEL` no longer applies to deck runs and `FUSION_DECK_LLM_TIMEOUT` is replaced by `FUSION_DECK_ROLE_TIMEOUT` (submit→result window, default 600s). Failures fail visible: `RoleRunFailed`/`RoleRunTimeout` raise and callers degrade through the existing explicit L2 flags (`L2_VLM_UNAVAILABLE_BYPASSED` etc.), never silently. Visual-qa slide images: preview renders carry `image_uri`, so the adapter base64-encodes via `image_b64` or an injected `fetch_render_bytes` fetcher against the office origin. `run_researcher` accepts optional `tenant_id` (studio private-MCP retrieval fence, studio#934); full identity propagation + cascading cancellation is #907. Housekeeping: `deck_pipeline/adapters/studio_http.py` classified as a product-level `:11442` site in the issue #523 gate; office_chat_node files reformatted (landed unformatted via #910).
 
 ## v0.5.197 (execution-gateway correlation + P7 decouple)
 - PR #908 (issue #905): landed the execution-gateway batch — durable CorrelationRegistry, `execution.*` UDS surface on the desk daemon (start persists before dispatch, lookup-only on response loss, tombstone-first cancel, fail-closed verified-capability store), cowork.dispatch production-block guard, factory production-registration gate, browser guardrails (enumerated token capabilities, requested-origin opt-in, CDP allowlist, pre-effect gate re-check, leftover-engine reconciliation).
