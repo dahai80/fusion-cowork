@@ -1,11 +1,7 @@
-# issues #843/#844: deck pipeline LLM config failure modes.
-# #843 — StudioHttpAdapter._default_mlx_url default must target the gateway
-# OpenAI surface (base URL without /v1 makes FusionMLXClient post to
-# /chat/completions at the gateway root -> "no route" 404).
-# #844 — silent-until-run-time gateway auth: start.sh doctor must flag a
-# missing FUSION_CLIENT_KEY (outbound gateway key), and the chat() no-choices
-# fallback must surface the auth hint instead of hiding it behind
-# "模型响应无 choices".
+# issues #843/#844: deck pipeline LLM config failure modes (client-level).
+# #906 removed the direct-MLX deck transport — the deck pipeline now goes
+# through the agent-studio role service — so only the FusionMLXClient auth
+# hint tests remain here.
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +12,6 @@ import httpx
 import pytest
 
 from fusion_cowork.ai.mlx_client import FusionMLXClient
-from fusion_cowork.deck_pipeline.adapters.studio_http import _default_mlx_url
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,16 +21,6 @@ def _force_fallback_client(monkeypatch):
     from fusion_cowork.ai import mlx_client
 
     monkeypatch.setattr(mlx_client, "_HAS_FUSION_CORE", False)
-
-
-def test_default_mlx_url_targets_gateway_v1(monkeypatch):
-    monkeypatch.delenv("FUSION_MLX_URL", raising=False)
-    assert _default_mlx_url() == "http://127.0.0.1:11432/v1"
-
-
-def test_default_mlx_url_honors_env_verbatim(monkeypatch):
-    monkeypatch.setenv("FUSION_MLX_URL", "http://gw.example:11432/v1/")
-    assert _default_mlx_url() == "http://gw.example:11432/v1/"
 
 
 def _client_with(responder) -> FusionMLXClient:

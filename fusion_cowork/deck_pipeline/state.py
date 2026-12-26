@@ -45,6 +45,13 @@ class DeckJobState(CanonicalDeckJobState):
     # phases (HITL gate waits between nodes excluded); budget checks add this
     # to the current phase's elapsed time instead of counting human wait.
     active_wall_sec: float = 0.0
+    # issue #907: authenticated caller identity propagated from the site
+    # (session-derived, never browser-supplied). Bound to every office and
+    # studio call as X-Tenant-Id / X-Job-Id so downstream audit records chain
+    # site job -> cowork run -> office operation.
+    tenant_id: str = ""
+    owner_id: str = ""
+    site_job_id: str = ""
 
 
 TERMINAL_STATES = frozenset({JobState.DELIVERED, JobState.DELIVERED_DEGRADED, JobState.FAILED_SAFE})

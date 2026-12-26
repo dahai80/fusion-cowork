@@ -8,8 +8,11 @@ timeout (FUSION_DECK_LLM_TIMEOUT, default 600s).
 
 from __future__ import annotations
 
+import asyncio
+
+import httpx
+
 from fusion_cowork.ai.mlx_client import FusionMLXClient
-from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
 
 
 def test_client_timeout_env_override(monkeypatch):
@@ -36,14 +39,17 @@ def test_client_timeout_invalid_env_falls_back(monkeypatch):
     assert client.timeout == 120.0
 
 
-def test_deck_adapter_default_timeout_600(monkeypatch):
-    monkeypatch.delenv("FUSION_DECK_LLM_TIMEOUT", raising=False)
-    monkeypatch.delenv("FUSION_MLX_TIMEOUT", raising=False)
-    adapter = StudioHttpAdapter(base_url="http://test/v1")
-    assert adapter._mlx.timeout == 600.0
+def test_role_adapter_wall_time_env_override(monkeypatch):
+    # issue #906: the adapter is submit/poll over the studio role service; the
+    # deck-grade budget became a total wall-time bound (FUSION_STUDIO_ROLE_TIMEOUT).
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
 
+    monkeypatch.delenv("FUSION_STUDIO_ROLE_TIMEOUT", raising=False)
+    adapter = StudioRoleAdapter(base_url="http://studio.test", http_client=httpx.AsyncClient())
+    assert adapter._poll_timeout == 900.0
+    asyncio.run(adapter.aclose())
 
-def test_deck_adapter_timeout_env_override(monkeypatch):
-    monkeypatch.setenv("FUSION_DECK_LLM_TIMEOUT", "900")
-    adapter = StudioHttpAdapter(base_url="http://test/v1")
-    assert adapter._mlx.timeout == 900.0
+    monkeypatch.setenv("FUSION_STUDIO_ROLE_TIMEOUT", "1200")
+    adapter = StudioRoleAdapter(base_url="http://studio.test", http_client=httpx.AsyncClient())
+    assert adapter._poll_timeout == 1200.0
+    asyncio.run(adapter.aclose())

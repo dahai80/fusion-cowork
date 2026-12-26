@@ -41,10 +41,17 @@ def _caller_identity_header() -> str:
     return f"{encoded}.{signature}"
 
 
-def _headers(trace_id: str) -> dict[str, str]:
+def _headers(trace_id: str, tenant_id: str = "", job_id: str = "") -> dict[str, str]:
+    # issue #907: every office call carries the authenticated identity chain —
+    # trace, tenant, and job — so office-api audit records bind the correct
+    # tenant/owner and cross-tenant reads/writes can be rejected upstream.
     headers: dict[str, str] = {}
     if trace_id:
         headers["x-trace-id"] = trace_id
+    if tenant_id:
+        headers["X-Tenant-Id"] = tenant_id
+    if job_id:
+        headers["X-Job-Id"] = job_id
     caller = _caller_identity_header()
     if caller:
         headers["X-Fusion-Caller"] = caller
@@ -57,9 +64,11 @@ async def _compile(
     ast: dict[str, Any],
     strict_mode: bool,
     trace_id: str = "",
+    tenant_id: str = "",
+    job_id: str = "",
 ) -> dict[str, Any]:
     body = {"ast": ast, "options": {"strict_mode": strict_mode}}
-    resp = await client.post(f"{base_url}/v1/decks/compile", json=body, headers=_headers(trace_id))
+    resp = await client.post(f"{base_url}/v1/decks/compile", json=body, headers=_headers(trace_id, tenant_id, job_id))
     resp.raise_for_status()
     return resp.json()
 
@@ -73,6 +82,8 @@ async def _patch(
     rerender_affected: bool,
     preview_dpi: int,
     trace_id: str = "",
+    tenant_id: str = "",
+    job_id: str = "",
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "expected_revision": expected_revision,
@@ -80,7 +91,7 @@ async def _patch(
         "rerender_affected": rerender_affected,
         "preview_dpi": preview_dpi,
     }
-    resp = await client.patch(f"{base_url}/v1/decks/{deck_id}/slides", json=body, headers=_headers(trace_id))
+    resp = await client.patch(f"{base_url}/v1/decks/{deck_id}/slides", json=body, headers=_headers(trace_id, tenant_id, job_id))
     if resp.status_code == 409:
         from fusion_cowork.deck_pipeline.state import RevisionMismatchError
 
@@ -102,9 +113,11 @@ async def _preview(
     slide_ids: list[str],
     dpi: int,
     trace_id: str = "",
+    tenant_id: str = "",
+    job_id: str = "",
 ) -> dict[str, Any]:
     body = {"revision": revision, "slide_ids": slide_ids, "dpi": dpi}
-    resp = await client.post(f"{base_url}/v1/decks/{deck_id}/preview", json=body, headers=_headers(trace_id))
+    resp = await client.post(f"{base_url}/v1/decks/{deck_id}/preview", json=body, headers=_headers(trace_id, tenant_id, job_id))
     if resp.status_code == 503:
         from fusion_cowork.deck_pipeline.state import RenderPoolUnavailableError
 
@@ -118,8 +131,10 @@ async def _schema(
     base_url: str,
     theme_id: str,
     trace_id: str = "",
+    tenant_id: str = "",
+    job_id: str = "",
 ) -> dict[str, Any]:
-    resp = await client.get(f"{base_url}/v1/decks/schema", params={"theme_id": theme_id}, headers=_headers(trace_id))
+    resp = await client.get(f"{base_url}/v1/decks/schema", params={"theme_id": theme_id}, headers=_headers(trace_id, tenant_id, job_id))
     resp.raise_for_status()
     return resp.json()
 
@@ -129,8 +144,10 @@ async def _manifest(
     base_url: str,
     deck_id: str,
     trace_id: str = "",
+    tenant_id: str = "",
+    job_id: str = "",
 ) -> tuple[int, list[dict[str, Any]]]:
-    resp = await client.get(f"{base_url}/v1/decks/{deck_id}/manifest", headers=_headers(trace_id))
+    resp = await client.get(f"{base_url}/v1/decks/{deck_id}/manifest", headers=_headers(trace_id, tenant_id, job_id))
     resp.raise_for_status()
     body = resp.json()
     latest = int(body.get("latest_revision") or 0)
@@ -144,36 +161,48 @@ async def _artifact(
     deck_id: str,
     trace_id: str = "",
     revision: int | None = None,
+    tenant_id: str = "",
+    job_id: str = "",
 ) -> bytes:
     params = {"revision": revision} if revision is not None else None
-    resp = await client.get(f"{base_url}/v1/decks/{deck_id}/artifact", params=params, headers=_headers(trace_id))
+    resp = await client.get(f"{base_url}/v1/decks/{deck_id}/artifact", params=params, headers=_headers(trace_id, tenant_id, job_id))
     resp.raise_for_status()
     return resp.content
 
 
 class OfficeHttpAdapter(OfficeMCPPort):
-    def __init__(self, base_url: str, trace_id: str = "", timeout: float = _DECK_TIMEOUT):
+    def __init__(
+        self,
+        base_url: str,
+        trace_id: str = "",
+        timeout: float = _DECK_TIMEOUT,
+        tenant_id: str = "",
+    ):
         self._base_url = base_url.rstrip("/")
         self._trace_id = trace_id
+        # issue #907: authenticated tenant from the site session contract.
+        self._tenant_id = tenant_id or os.environ.get("FUSION_OFFICE_TENANT_ID", "").strip()
         self._client = httpx.AsyncClient(timeout=timeout)
-        logger.info(f"OfficeHttpAdapter init base={self._base_url} trace={trace_id[:12] or '-'}")
+        logger.info(
+            f"OfficeHttpAdapter init base={self._base_url} trace={trace_id[:12] or '-'} tenant={self._tenant_id or '-'}"
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
     async def get_deck_schema(self, job_id: str, theme_id: str = "tech_dark") -> dict[str, Any]:
         logger.info(f"office.get_deck_schema job={job_id} theme={theme_id}")
-        return await _schema(self._client, self._base_url, theme_id, self._trace_id)
+        return await _schema(self._client, self._base_url, theme_id, self._trace_id, self._tenant_id, job_id)
 
     async def compile_deck(self, job_id: str, ast: dict[str, Any], strict_mode: bool = False) -> dict[str, Any]:
         logger.info(f"office.compile_deck job={job_id} strict={strict_mode} slides={len(ast.get('slides', []))}")
-        return await _compile(self._client, self._base_url, ast, strict_mode, self._trace_id)
+        return await _compile(self._client, self._base_url, ast, strict_mode, self._trace_id, self._tenant_id, job_id)
 
     async def render_preview(
         self, job_id: str, deck_id: str, revision: int, slide_ids: list[str], dpi: int = 150
     ) -> dict[str, Any]:
         logger.info(f"office.render_preview job={job_id} deck={deck_id} rev={revision} dpi={dpi}")
-        return await _preview(self._client, self._base_url, deck_id, revision, slide_ids, dpi, self._trace_id)
+        return await _preview(self._client, self._base_url, deck_id, revision, slide_ids, dpi, self._trace_id, self._tenant_id, job_id)
 
     async def patch_slide(
         self,
@@ -194,12 +223,21 @@ class OfficeHttpAdapter(OfficeMCPPort):
             rerender_affected,
             preview_dpi,
             self._trace_id,
+            self._tenant_id,
+            job_id,
         )
 
     async def get_manifest(self, job_id: str, deck_id: str) -> tuple[int, list[dict[str, Any]]]:
         logger.info(f"office.get_manifest job={job_id} deck={deck_id}")
-        return await _manifest(self._client, self._base_url, deck_id, self._trace_id)
+        return await _manifest(self._client, self._base_url, deck_id, self._trace_id, self._tenant_id, job_id)
 
     async def download_artifact(self, deck_id: str, revision: int | None = None) -> bytes:
         logger.info(f"office.download_artifact deck={deck_id} revision={revision or 'latest'}")
-        return await _artifact(self._client, self._base_url, deck_id, self._trace_id, revision)
+        return await _artifact(self._client, self._base_url, deck_id, self._trace_id, revision, self._tenant_id)
+
+    async def fetch_artifact(self, url_path: str) -> bytes:
+        # issue #906: signed relative artifact URLs from preview renders; the
+        # signed query already binds tenant — send identity headers anyway.
+        resp = await self._client.get(f"{self._base_url}{url_path}", headers=_headers(self._trace_id, self._tenant_id))
+        resp.raise_for_status()
+        return resp.content

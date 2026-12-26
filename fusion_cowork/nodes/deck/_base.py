@@ -9,7 +9,7 @@ from typing import Any
 from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
 from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
 from fusion_cowork.deck_pipeline.adapters.run_state_store import CoworkRunStateStore
-from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
 from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
 from fusion_cowork.deck_pipeline.state import TERMINAL_STATES, DeckJobState, JobState
 from fusion_cowork.engine.node import BaseNode, NodeResult, NodeStatus
@@ -34,8 +34,15 @@ class DeckPhaseNode(BaseNode):
         except Exception as exc:
             return NodeResult(status=NodeStatus.FAILED, error=f"invalid deck_state: {exc}")
         run_id = str(params.get("run_id") or state.job_id)
-        office = OfficeHttpAdapter(base_url=office_url(params), trace_id=state.trace_id)
-        studio = StudioHttpAdapter(trace_id=state.trace_id)
+        office = OfficeHttpAdapter(
+            base_url=office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id
+        )
+        studio = StudioRoleAdapter(
+            trace_id=state.trace_id,
+            tenant_id=state.tenant_id,
+            job_id=state.site_job_id or state.job_id,
+            artifact_fetcher=lambda url_path, _office=office: _office.fetch_artifact(url_path),
+        )
         harness = HarnessLocalAdapter()
         store = CoworkRunStateStore(run_id=run_id)
         # issue #831: checkpointed resume — the store is the source of truth

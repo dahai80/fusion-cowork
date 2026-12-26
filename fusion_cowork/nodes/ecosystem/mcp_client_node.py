@@ -148,7 +148,7 @@ class MCPClientNode(BaseNode):
             return {}
 
     async def _execute_stdio(
-        self, command: str, args: list, tool: str, arguments: Dict[str, Any], timeout: float
+        self, command: str, args: list, tool: str, arguments: Dict[str, Any], timeout: float, execution_id: str = ""
     ) -> NodeResult:
         # issue #431: stdio transport — subprocess JSON-RPC; the command must be in the
         # FUSION_COWORK_MCP_STDIO_ALLOW allowlist (exact basename match, empty default = reject all, fail-closed)
@@ -177,7 +177,9 @@ class MCPClientNode(BaseNode):
             )
         logger.info(f"mcp_client: stdio call command={command} tool={tool}")
         try:
-            results = await stdio_tool_calls(command, args, [{"tool": tool, "arguments": arguments}], timeout=timeout)
+            results = await stdio_tool_calls(
+                command, args, [{"tool": tool, "arguments": arguments}], timeout=timeout, execution_id=execution_id
+            )
         except Exception as e:
             logger.warning(f"mcp_client: stdio call failed command={command} tool={tool}: {e}")
             return NodeResult(
@@ -221,7 +223,9 @@ class MCPClientNode(BaseNode):
                     error="arguments 须为 JSON 对象",  # i18n: user-facing
                     summary="参数非法",  # i18n: user-facing
                 )  # i18n: user-facing
-            return await self._execute_stdio(stdio_command, stdio_args, tool, arguments, timeout)
+            return await self._execute_stdio(
+                stdio_command, stdio_args, tool, arguments, timeout, execution_id=str(inputs.get("run_id") or "")
+            )
 
         if not url or not tool:
             return NodeResult(

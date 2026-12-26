@@ -71,7 +71,7 @@ class _PhaseNode(DeckPhaseNode):
 def _wire_fakes(monkeypatch, store):
     office, studio, harness = _FakeOffice(), FakeStudio(), FakeHarness()
     monkeypatch.setattr(deck_base, "OfficeHttpAdapter", lambda **kw: office)
-    monkeypatch.setattr(deck_base, "StudioHttpAdapter", lambda **kw: studio)
+    monkeypatch.setattr(deck_base, "StudioRoleAdapter", lambda **kw: studio)
     monkeypatch.setattr(deck_base, "HarnessLocalAdapter", lambda: harness)
     monkeypatch.setattr(deck_base, "CoworkRunStateStore", lambda run_id: store)
     return office, studio, harness

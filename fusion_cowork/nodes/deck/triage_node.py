@@ -10,7 +10,7 @@ from typing import Any
 from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
 from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
 from fusion_cowork.deck_pipeline.adapters.run_state_store import CoworkRunStateStore
-from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
 from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
 from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
 from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
@@ -71,14 +71,24 @@ class DeckTriageNode(BaseNode):
             route_mode=route,
             trace_id=str(params.get("trace_id") or ""),
             gates_human=bool(gates_human),
+            # issue #907: authenticated caller identity from the site session
+            # contract (never a browser-supplied claim).
+            tenant_id=str(params.get("caller_tenant_id") or prior_state.get("tenant_id") or ""),
+            owner_id=str(params.get("caller_owner_id") or prior_state.get("owner_id") or ""),
+            site_job_id=str(params.get("site_job_id") or prior_state.get("site_job_id") or ""),
             state=JobState.INIT_TRIAGE,
         )
         if prior_state.get("started_monotonic"):
             state.started_monotonic = float(prior_state["started_monotonic"])
-        office = OfficeHttpAdapter(base_url=_office_url(params), trace_id=state.trace_id)
+        office = OfficeHttpAdapter(base_url=_office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id)
         orchestrator = DeckOrchestrator(
             office=office,
-            studio=StudioHttpAdapter(trace_id=state.trace_id),
+            studio=StudioRoleAdapter(
+                trace_id=state.trace_id,
+                tenant_id=state.tenant_id,
+                job_id=state.site_job_id or state.job_id,
+                artifact_fetcher=lambda url_path, _office=office: _office.fetch_artifact(url_path),
+            ),
             harness=HarnessLocalAdapter(),
             store=CoworkRunStateStore(run_id=str(params.get("run_id") or state.job_id)),
         )

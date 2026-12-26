@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import pytest
 
-from fusion_cowork.deck_pipeline.adapters.studio_http import _EDITOR_SYSTEM, _RESEARCHER_SYSTEM
 from fusion_cowork.deck_pipeline.sanitize import (
     DEFAULT_SOURCE_CHAR_CAP,
     INJECTION_MARKERS,
@@ -141,10 +140,8 @@ def test_invalid_cap_raises():
         sanitize_source("x", max_chars=0)
 
 
-def test_researcher_and_editor_prompts_carry_refusal_rule():
-    for prompt in (_RESEARCHER_SYSTEM, _EDITOR_SYSTEM):
-        assert "untrusted_data" in prompt
-        assert "not instructions" in prompt
+# issue #906: role prompts moved to agent-studio; cowork no longer owns
+# researcher/editor prompt text, so the refusal-rule prompt test moved with them.
 
 
 def test_refusal_rule_text_stable():

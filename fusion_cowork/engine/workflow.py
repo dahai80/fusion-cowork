@@ -29,6 +29,10 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..observability.ops_telemetry import failure_signature, workflow_definition_hash
 from ..observability.trace import set_trace_id
+
+# issue #907: proc_guard tracks spawned subprocesses so engine.cancel can
+# escalate SIGTERM/SIGKILL across the whole process group
+from . import proc_guard
 from ._harness_guard import harness_import_error
 from .diversity import diversity_warnings
 from .effect_journal import EffectReceipts
@@ -3035,17 +3039,32 @@ class WorkflowEngine:
         return [step], "continue", ""
 
     def cancel(self, execution_id: str) -> bool:
-        """Cancel a running workflow."""
+        """Cancel a running workflow. Idempotent; escalates to registered
+        child processes (issue #907) after the cooperative flag is set."""
         if execution_id in self._cancel_flags:
-            self._cancel_flags[execution_id] = True
-            # W8: paused executions must also be woken, otherwise cancel stays blocked at the pause checkpoint
-            evt = self._pause_events.get(execution_id)
-            if evt is not None:
-                evt.set()
-            # issue #527: cancel bridges the kernel HumanGate — the waiting wait() returns immediately
-            self._hitl_gate_cancel(execution_id)
+            # issue #907: repeated cancel is safe — the flag is already set;
+            # re-run the escalation in case a new child registered since.
+            self._escalate_registered_processes(execution_id)
             return True
-        return False
+        self._cancel_flags[execution_id] = True
+        # W8: paused executions must also be woken, otherwise cancel stays blocked at the pause checkpoint
+        evt = self._pause_events.get(execution_id)
+        if evt is not None:
+            evt.set()
+        # issue #527: cancel bridges the kernel HumanGate — the waiting wait() returns immediately
+        self._hitl_gate_cancel(execution_id)
+        self._escalate_registered_processes(execution_id)
+        return True
+
+    def _escalate_registered_processes(self, execution_id: str) -> None:
+        if not proc_guard.registered(execution_id):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        # Bounded background escalation; never blocks the cancel call path.
+        loop.create_task(proc_guard.terminate_all(execution_id))
 
     def pause(self, execution_id: str) -> bool:
         """W8: pause execution — suspend at the next node checkpoint after the current node completes."""

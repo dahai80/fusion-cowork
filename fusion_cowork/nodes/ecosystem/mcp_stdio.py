@@ -35,6 +35,7 @@ async def stdio_tool_calls(
     args: List[Any],
     calls: List[Dict[str, Any]],
     timeout: float = 60.0,
+    execution_id: str = "",
 ) -> List[Dict[str, Any]]:
     # Spawn the MCP stdio server, initialize handshake, run tools/call sequence,
     # return [{"tool", "text", "content", "isError"}]. Raises RuntimeError on any
@@ -46,7 +47,12 @@ async def stdio_tool_calls(
         stdout=asyncio.subprocess.PIPE,
         # DEVNULL: a chatty stderr must not fill the pipe and deadlock the server
         stderr=asyncio.subprocess.DEVNULL,
+        # issue #907: own process group so run-cancel escalation can killpg
+        start_new_session=True,
     )
+    from fusion_cowork.engine import proc_guard
+
+    proc_guard.register(execution_id, f"mcp-stdio:{command}", proc)
     results: List[Dict[str, Any]] = []
 
     async def _request(req_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -109,6 +115,7 @@ async def stdio_tool_calls(
                 raise RuntimeError(f"stdio MCP tool {tool} reported isError: {results[-1]['text'][:200]}")
             logger.info(f"stdio MCP tools/call ok command={command} tool={tool} chars={len(results[-1]['text'])}")
     finally:
+        proc_guard.unregister(execution_id, f"mcp-stdio:{command}")
         try:
             proc.terminate()
         except ProcessLookupError:

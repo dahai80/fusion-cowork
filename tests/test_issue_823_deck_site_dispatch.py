@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json as _json
 import re
 import tomllib
@@ -118,41 +119,6 @@ async def test_harness_adapter_visual_uses_separate_studio_assessments():
 
 
 @pytest.mark.asyncio
-async def test_studio_adapter_prefers_total_token_usage():
-    from fusion_cowork.ai.mlx_client import LLMResponse
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
-
-    response = LLMResponse(
-        content=_json.dumps({"slides": []}),
-        finish_reason="stop",
-        usage={"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
-    )
-    adapter = StudioHttpAdapter()
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=response):
-        _, tokens = await adapter.plan_ast_chunked("j-total", "p", schema={}, dossier={})
-    assert tokens == 120
-
-
-@pytest.mark.asyncio
-async def test_studio_adapter_binds_deck_trace_and_restores_ambient_trace():
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
-    from fusion_cowork.observability.trace import get_trace_id, trace_context
-
-    adapter = StudioHttpAdapter(trace_id="deck.Trace_823")
-    seen = []
-
-    async def chat(**kwargs):
-        seen.append(get_trace_id())
-        return _make_llm_response({"facets_required": 1, "facets_satisfied": 1, "citations": []})
-
-    async with trace_context("ambient.Trace_823"):
-        with patch.object(adapter._mlx, "chat", new=chat):
-            await adapter.run_researcher("j-trace", "p")
-        assert get_trace_id() == "ambient.Trace_823"
-    assert seen == ["deck.Trace_823"]
-
-
-@pytest.mark.asyncio
 async def test_research_retry_normalizes_string_citations_and_fallback():
     from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
     from fusion_cowork.deck_pipeline.ports import ResearchGateResult
@@ -255,88 +221,128 @@ def _make_llm_response(content: dict | list, tokens: int = 42):
     )
 
 
+# issue #906: adapter tests target the studio role HTTP transport (submit /
+# poll / result) — the direct-MLX completions and duplicated prompts are gone.
+
+def _studio_stub(result_by_role):
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    captured = {}
+
+    async def submit(request: Request) -> JSONResponse:
+        role = request.url.path.split("/")[3]
+        captured["role"] = role
+        captured["headers"] = dict(request.headers)
+        captured["body"] = await request.json()
+        return JSONResponse({"run_id": "stub-run", "role": role, "status": "pending"}, status_code=202)
+
+    async def status(request: Request) -> JSONResponse:
+        return JSONResponse({"run_id": "stub-run", "status": "completed"})
+
+    async def result(request: Request) -> JSONResponse:
+        payload = result_by_role[captured["role"]]
+        return JSONResponse({"run_id": "stub-run", "status": "completed", "result": payload})
+
+    routes = [
+        Route("/v1/roles/researcher/runs", submit, methods=["POST"]),
+        Route("/v1/roles/editor/runs", submit, methods=["POST"]),
+        Route("/v1/roles/patch/runs", submit, methods=["POST"]),
+        Route("/v1/roles/visual-qa/runs", submit, methods=["POST"]),
+        Route("/v1/roles/runs/{run_id}", status, methods=["GET"]),
+        Route("/v1/roles/runs/{run_id}/result", result, methods=["GET"]),
+    ]
+    return Starlette(routes=routes), captured
+
+
+def _stub_adapter(app, **kw):
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
+
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://studio.test")
+    defaults = dict(base_url="http://studio.test", http_client=client, poll_interval=0.01, poll_timeout=5.0)
+    defaults.update(kw)
+    return StudioRoleAdapter(**defaults), client
+
+
 @pytest.mark.asyncio
-async def test_studio_adapter_run_researcher_calls_mlx_and_returns_dossier_and_tokens():
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
-
+async def test_studio_adapter_run_researcher_submits_role_and_maps_dossier():
     dossier = {"facets_required": 3, "facets_satisfied": 3, "citations": []}
-    mock_resp = _make_llm_response(dossier, tokens=55)
-
-    adapter = StudioHttpAdapter(trace_id="t-studio")
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp) as mock_chat:
+    app, captured = _studio_stub({"researcher": {"dossier": dossier, "total_tokens": 55}})
+    adapter, client = _stub_adapter(app, trace_id="t-studio")
+    try:
         result, tokens = await adapter.run_researcher("j1", "AI deck research")
-        mock_chat.assert_called_once()
-        call_kwargs = mock_chat.call_args
-        msgs = call_kwargs[1].get("messages") or call_kwargs[0][1]
-        assert any("AI deck research" in str(m) for m in msgs)
+    finally:
+        await client.aclose()
     assert result == dossier
     assert tokens == 55
+    assert captured["body"] == {"prompt": "AI deck research", "gap_queries": []}
+    headers = {k.lower(): v for k, v in captured["headers"].items()}
+    assert headers.get("x-trace-id") == "t-studio"
 
 
 @pytest.mark.asyncio
-async def test_studio_adapter_run_researcher_passes_gap_queries_in_prompt():
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
-
-    dossier = {"facets_required": 2, "facets_satisfied": 2, "citations": [], "gap_queries": []}
-    mock_resp = _make_llm_response(dossier)
-
-    adapter = StudioHttpAdapter()
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp) as mock_chat:
+async def test_studio_adapter_run_researcher_passes_gap_queries():
+    app, captured = _studio_stub({"researcher": {"dossier": {}, "total_tokens": 1}})
+    adapter, client = _stub_adapter(app)
+    try:
         await adapter.run_researcher("j2", "topic", gap_queries=["missing facet A"])
-        call_kwargs = mock_chat.call_args
-        msgs = call_kwargs[1].get("messages") or call_kwargs[0][1]
-        combined = " ".join(str(m) for m in msgs)
-        assert "missing facet A" in combined
+    finally:
+        await client.aclose()
+    assert captured["body"]["gap_queries"] == ["missing facet A"]
 
 
 @pytest.mark.asyncio
-async def test_studio_adapter_plan_ast_chunked_returns_ast_and_tokens():
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
-
+async def test_studio_adapter_plan_ast_chunked_maps_deck():
     ast = {"slides": [{"slide_id": "s1", "layout": "title", "content": {}}]}
-    mock_resp = _make_llm_response(ast, tokens=120)
-
-    adapter = StudioHttpAdapter()
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp):
+    app, _ = _studio_stub({"editor": {"deck": ast, "total_tokens": 120}})
+    adapter, client = _stub_adapter(app)
+    try:
         result, tokens = await adapter.plan_ast_chunked("j3", "make a deck", schema={}, dossier={})
+    finally:
+        await client.aclose()
     assert result == ast
     assert tokens == 120
 
 
 @pytest.mark.asyncio
-async def test_studio_adapter_generate_slide_patches_returns_ops_list():
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
-
+async def test_studio_adapter_generate_slide_patches_maps_operations():
     ops = [{"op": "replace_slide", "slide_id": "s1", "content": {}}]
-    mock_resp = _make_llm_response(ops, tokens=80)
-
-    adapter = StudioHttpAdapter()
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp):
+    app, captured = _studio_stub({"patch": {"operations": ops, "total_tokens": 80}})
+    adapter, client = _stub_adapter(app)
+    try:
         result, tokens = await adapter.generate_slide_patches(
             "j4",
             schema={},
             current_ast={"slides": []},
             dirty_slide_ids=["s1"],
-            diagnostics=[],
+            diagnostics=[{"code": "D1"}],
             visual_defects={},
-            l1_instructions={},
+            l1_instructions={"s1": "tighten"},
         )
+    finally:
+        await client.aclose()
     assert result == ops
     assert tokens == 80
+    body = captured["body"]
+    assert body["dirty_slide_ids"] == ["s1"]
+    assert body["gate_findings"] == [{"code": "D1"}]
+    assert body["patch_instructions"] == {"s1": "tighten"}
 
 
 @pytest.mark.asyncio
-async def test_studio_adapter_run_visual_qa_returns_report_and_tokens():
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
-
-    report = {"overall_score": 0.85, "slide_assessments": []}
-    mock_resp = _make_llm_response(report, tokens=200)
-
-    adapter = StudioHttpAdapter()
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp):
-        result, tokens = await adapter.run_visual_qa("j5", renders=[{"slide_id": "s1"}])
-    assert result == report
+async def test_studio_adapter_run_visual_qa_normalizes_report():
+    app, _ = _studio_stub({"visual-qa": {"slide_assessments": {"s1": {"issues": []}}, "total_tokens": 200}})
+    adapter, client = _stub_adapter(app)
+    try:
+        result, tokens = await adapter.run_visual_qa(
+            "j5", renders=[{"slide_id": "s1", "image_b64": "cG5n"}]
+        )
+    finally:
+        await client.aclose()
     assert tokens == 200
+    assert result["slide_assessments"] == [{"slide_id": "s1", "issues": []}]
 
 
 @pytest.mark.asyncio
@@ -389,7 +395,7 @@ async def test_deck_triage_node_sets_route_mode():
 async def test_deck_research_node_closes_research_and_gate(tmp_path, monkeypatch):
     monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
     from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
     from fusion_cowork.deck_pipeline.ports import ResearchGateResult
     from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
     from fusion_cowork.engine.node import NodeRegistry
@@ -404,7 +410,7 @@ async def test_deck_research_node_closes_research_and_gate(tmp_path, monkeypatch
         assert node is not None
         with (
             patch.object(
-                StudioHttpAdapter, "run_researcher", new_callable=AsyncMock, return_value=(dossier, 17)
+                StudioRoleAdapter, "run_researcher", new_callable=AsyncMock, return_value=(dossier, 17)
             ) as research,
             patch.object(
                 HarnessLocalAdapter,
@@ -428,7 +434,7 @@ async def test_deck_research_node_closes_research_and_gate(tmp_path, monkeypatch
 async def test_deck_plan_compile_node_builds_ast_and_compiles(tmp_path, monkeypatch):
     monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
     from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
     from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
     from fusion_cowork.engine.node import NodeRegistry
     from fusion_cowork.nodes import import_all_nodes
@@ -454,7 +460,7 @@ async def test_deck_plan_compile_node_builds_ast_and_compiles(tmp_path, monkeypa
         node = NodeRegistry.create("deck_plan_compile")
         assert node is not None
         with (
-            patch.object(StudioHttpAdapter, "plan_ast_chunked", new_callable=AsyncMock, return_value=(ast, 23)) as plan,
+            patch.object(StudioRoleAdapter, "plan_ast_chunked", new_callable=AsyncMock, return_value=(ast, 23)) as plan,
             patch.object(
                 OfficeHttpAdapter, "compile_deck", new_callable=AsyncMock, return_value=compiled
             ) as compile_deck,
@@ -477,7 +483,7 @@ async def test_deck_plan_compile_node_builds_ast_and_compiles(tmp_path, monkeypa
 async def test_resume_from_deck_state_skips_prior_phase(tmp_path, monkeypatch):
     monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
     from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
     from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
     from fusion_cowork.engine.node import NodeRegistry
     from fusion_cowork.nodes import import_all_nodes
@@ -497,8 +503,8 @@ async def test_resume_from_deck_state_skips_prior_phase(tmp_path, monkeypatch):
         node = NodeRegistry.create("deck_plan_compile")
         assert node is not None
         with (
-            patch.object(StudioHttpAdapter, "run_researcher", new_callable=AsyncMock) as research,
-            patch.object(StudioHttpAdapter, "plan_ast_chunked", new_callable=AsyncMock, return_value=(ast, 0)),
+            patch.object(StudioRoleAdapter, "run_researcher", new_callable=AsyncMock) as research,
+            patch.object(StudioRoleAdapter, "plan_ast_chunked", new_callable=AsyncMock, return_value=(ast, 0)),
             patch.object(OfficeHttpAdapter, "compile_deck", new_callable=AsyncMock, return_value=compiled),
         ):
             result = await node.execute({"deck_state": state.model_dump(mode="json"), "run_id": "r-resume"})
@@ -513,7 +519,7 @@ async def test_deck_static_patch_node_closes_static_retry_loop(tmp_path, monkeyp
     monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
     from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
     from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
     from fusion_cowork.deck_pipeline.ports import StaticGateResult
     from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
     from fusion_cowork.engine.node import NodeRegistry
@@ -554,7 +560,7 @@ async def test_deck_static_patch_node_closes_static_retry_loop(tmp_path, monkeyp
                 ],
             ),
             patch.object(
-                StudioHttpAdapter,
+                StudioRoleAdapter,
                 "generate_slide_patches",
                 new_callable=AsyncMock,
                 return_value=(
@@ -594,7 +600,7 @@ async def test_deck_visual_patch_node_closes_visual_retry_loop(tmp_path, monkeyp
     monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
     from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
     from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
     from fusion_cowork.deck_pipeline.ports import StaticGateResult, VisualGateResult
     from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
     from fusion_cowork.engine.node import NodeRegistry
@@ -627,7 +633,7 @@ async def test_deck_visual_patch_node_closes_visual_retry_loop(tmp_path, monkeyp
         assert node is not None
         with (
             patch.object(
-                StudioHttpAdapter, "run_visual_qa", new_callable=AsyncMock, return_value=({"overall_score": 0.95}, 19)
+                StudioRoleAdapter, "run_visual_qa", new_callable=AsyncMock, return_value=({"overall_score": 0.95}, 19)
             ),
             patch.object(
                 HarnessLocalAdapter,
@@ -639,7 +645,7 @@ async def test_deck_visual_patch_node_closes_visual_retry_loop(tmp_path, monkeyp
                 ],
             ),
             patch.object(
-                StudioHttpAdapter,
+                StudioRoleAdapter,
                 "generate_slide_patches",
                 new_callable=AsyncMock,
                 return_value=(
@@ -678,7 +684,7 @@ async def test_visual_patch_from_rendering_preview_reviews_new_preview(tmp_path,
     monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
     from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
     from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
     from fusion_cowork.deck_pipeline.ports import VisualGateResult
     from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
     from fusion_cowork.engine.node import NodeRegistry
@@ -708,7 +714,7 @@ async def test_visual_patch_from_rendering_preview_reviews_new_preview(tmp_path,
                 return_value={"renders": [{"slide_id": "s1", "render_sha256": "new"}]},
             ) as render,
             patch.object(
-                StudioHttpAdapter, "run_visual_qa", new_callable=AsyncMock, return_value=({"overall_score": 0.95}, 5)
+                StudioRoleAdapter, "run_visual_qa", new_callable=AsyncMock, return_value=({"overall_score": 0.95}, 5)
             ) as visual_qa,
             patch.object(
                 HarnessLocalAdapter,
@@ -1172,6 +1178,7 @@ def test_e2e_site_dispatch_delivers_downloadable_pptx_after_three_approvals(monk
     presentation.save(output)
     pptx_bytes = output.getvalue()
     office_requests = []
+    last_role = {"value": "researcher"}
     research_citations = [f"https://example.test/evidence-{index}" for index in range(5)]
     research_dossier = {
         "facets_required": 5,
@@ -1221,6 +1228,7 @@ def test_e2e_site_dispatch_delivers_downloadable_pptx_after_three_approvals(monk
                     "renders": [
                         {
                             "slide_id": "s1",
+                            "png_url": "/v1/artifacts/render-s1?sig=e2e",
                             "telemetry": {
                                 "estimated_overlap_pairs": 0,
                                 "margin_violation": False,
@@ -1239,24 +1247,25 @@ def test_e2e_site_dispatch_delivers_downloadable_pptx_after_three_approvals(monk
                 content=pptx_bytes,
                 headers={"content-type": "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
             )
-        if path.endswith("/chat/completions"):
-            payload = _json.loads(request.content)
-            system = payload["messages"][0]["content"]
-            if "research agent" in system:
-                content = research_dossier
-            elif "presentation editor agent" in system:
-                content = deck_ast
-            elif "visual QA agent" in system:
-                content = visual_report
-            else:
-                raise AssertionError(f"unexpected LLM request: {system[:100]}")
-            return httpx.Response(
-                200,
-                json={
-                    "choices": [{"message": {"role": "assistant", "content": _json.dumps(content)}}],
-                    "usage": {"completion_tokens": 11, "total_tokens": 23},
+        # issue #906: the deck pipeline submits real agent-studio role runs.
+        if path in ("/v1/roles/researcher/runs", "/v1/roles/editor/runs", "/v1/roles/patch/runs", "/v1/roles/visual-qa/runs"):
+            last_role["value"] = path.split("/")[3]
+            return httpx.Response(202, json={"run_id": "role-e2e", "role": "x", "status": "pending"})
+        if path == "/v1/roles/runs/role-e2e":
+            return httpx.Response(200, json={"run_id": "role-e2e", "status": "completed"})
+        if path == "/v1/roles/runs/role-e2e/result":
+            role_results = {
+                "researcher": {"dossier": research_dossier, "total_tokens": 23},
+                "editor": {"deck": deck_ast, "total_tokens": 23},
+                "patch": {"operations": [], "total_tokens": 0},
+                "visual-qa": {
+                    "slide_assessments": {"s1": visual_report["slide_assessments"][0]},
+                    "total_tokens": 11,
                 },
-            )
+            }
+            return httpx.Response(200, json={"run_id": "role-e2e", "status": "completed", "result": role_results[last_role["value"]]})
+        if path == "/v1/artifacts/render-s1":
+            return httpx.Response(200, content=b"\x89PNG-fake-render")
         return httpx.Response(404, json={"detail": f"unexpected upstream path {path}"})
 
     real_async_client = httpx.AsyncClient
@@ -1268,12 +1277,10 @@ def test_e2e_site_dispatch_delivers_downloadable_pptx_after_three_approvals(monk
         return real_async_client(*args, **kwargs)
 
     monkeypatch.setattr(office_http.httpx, "AsyncClient", mocked_async_client)
-    from fusion_cowork.ai.mlx_client import FusionMLXClient
+    # issue #906: the studio adapter rides the same mocked transport.
+    from fusion_cowork.deck_pipeline.adapters import studio_http
 
-    def studio_transport(self):
-        return real_async_client(base_url=self.base_url, transport=transport)
-
-    monkeypatch.setattr(FusionMLXClient, "_core_client", studio_transport)
+    monkeypatch.setattr(studio_http.httpx, "AsyncClient", mocked_async_client)
     monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "test-key-823")
     monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path / "web"))
     monkeypatch.setenv("FUSION_COWORK_RUN_WORKSPACE", "1")
@@ -1760,7 +1767,7 @@ async def test_static_patch_resume_does_not_recompile_deck(tmp_path, monkeypatch
     monkeypatch.setenv("FUSION_COWORK_WEB_DIR", str(tmp_path))
     from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
     from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioRoleAdapter
     from fusion_cowork.deck_pipeline.ports import StaticGateResult
     from fusion_cowork.deck_pipeline.state import DeckJobState, JobState
     from fusion_cowork.engine.node import NodeRegistry
@@ -1796,7 +1803,7 @@ async def test_static_patch_resume_does_not_recompile_deck(tmp_path, monkeypatch
                 ],
             ),
             patch.object(
-                StudioHttpAdapter,
+                StudioRoleAdapter,
                 "generate_slide_patches",
                 new_callable=AsyncMock,
                 return_value=([{"op": "replace_slide", "slide_id": "s1", "slide": {"slide_id": "s1"}}], 5),
@@ -1866,23 +1873,3 @@ async def test_verify_deck_artifact_rejects_malformed_best_revision():
         assert missing_deck_id.data["passed"] is False
     finally:
         NodeRegistry.restore(snap)
-
-
-async def test_studio_adapter_default_model_prefers_fusion_mlx_model(monkeypatch):
-    # issue #823: gateway keys may not allow the "default" alias (production 403
-    # "model not allowed for this key") — adapter default model must honor
-    # FUSION_MLX_MODEL before falling back to "default".
-    from fusion_cowork.deck_pipeline.adapters import studio_http
-
-    monkeypatch.delenv("FUSION_MLX_MODEL", raising=False)
-    assert studio_http._default_model() == "default"
-    monkeypatch.setenv("FUSION_MLX_MODEL", "glm-5.3-flash")
-    assert studio_http._default_model() == "glm-5.3-flash"
-    monkeypatch.setenv("FUSION_MLX_MODEL", "   ")
-    assert studio_http._default_model() == "default"
-
-    monkeypatch.setenv("FUSION_MLX_MODEL", "glm-5.3-flash")
-    adapter = studio_http.StudioHttpAdapter(mlx_client=object())
-    assert adapter._model == "glm-5.3-flash"
-    adapter_explicit = studio_http.StudioHttpAdapter(model="glm-5", mlx_client=object())
-    assert adapter_explicit._model == "glm-5"

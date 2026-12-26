@@ -1439,6 +1439,9 @@ BUILTIN_TEMPLATES = [
                     "default": "deep_research",
                 },
                 "trace_id": {"type": "string", "default": ""},
+                "job_id": {"type": "string", "default": "", "description": "Authoritative site job id (authenticated)"},
+                "caller_tenant_id": {"type": "string", "default": "", "description": "Authenticated tenant from the caller service, never a browser claim"},
+                "caller_owner_id": {"type": "string", "default": "", "description": "Authenticated owner from the caller service"},
             },
         },
         "workflow": {
@@ -1457,6 +1460,9 @@ BUILTIN_TEMPLATES = [
                             "route_mode": "${param.route_mode}",
                             "gates_human": "${param.gates_human}",
                             "trace_id": "${param.trace_id}",
+                            "site_job_id": "${param.job_id}",
+                            "caller_tenant_id": "${param.caller_tenant_id}",
+                            "caller_owner_id": "${param.caller_owner_id}",
                         }
                     },
                 },
