@@ -92,7 +92,7 @@ class FakeStudio:
         self.gate_visual = []
         self.patch_calls = []
 
-    async def run_researcher(self, job_id, prompt, gap_queries=None):
+    async def run_researcher(self, job_id, prompt, gap_queries=None, tenant_id=""):
         self.calls.append(("run_researcher", job_id, gap_queries))
         return {
             "sections": [{"title": "Research", "content": "Evidence"}],
@@ -345,6 +345,9 @@ def test_deck_pipeline_models_come_from_fusion_contracts():
         "started_monotonic",
         "active_wall_sec",  # issue #872: active time excludes inter-node HITL waits
         "ast_version",  # issue #831: AST schema migration hook
+        "tenant_id",  # issue #907: authenticated caller identity
+        "owner_id",  # issue #907: authenticated caller identity
+        "site_job_id",  # issue #907: site dispatch job correlation
     }
     assert dp_state.BudgetConfig is fc.BudgetConfig
     assert dp_state.DeliveryResult is fc.DeliveryResult

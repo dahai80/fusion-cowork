@@ -62,11 +62,16 @@ class StudioHttpAdapter(AgentStudioPort):
         poll_interval: float = 1.0,
         role_timeout: float | None = None,
         image_fetcher: Callable[[str], Awaitable[bytes]] | None = None,
+        tenant_id: str = "",
+        job_id: str = "",
     ):
         self._base_url = (
             base_url or os.environ.get("FUSION_AGENT_STUDIO_URL", "").strip() or _DEFAULT_STUDIO_URL
         ).rstrip("/")
         self._trace_id = trace_id
+        # issue #907: authenticated caller identity — never a browser claim.
+        self._tenant_id = tenant_id
+        self._job_id = job_id
         self._api_key = (api_key or os.environ.get("FUSION_AGENT_STUDIO_API_KEY", "")).strip()
         self._poll_interval = max(poll_interval, 0.1)
         # issue #890 heritage: deck role runs are long (research/AST 90-150s on
@@ -79,6 +84,7 @@ class StudioHttpAdapter(AgentStudioPort):
         self._client = httpx.AsyncClient(timeout=max(self._role_timeout, 60.0), transport=transport)
         logger.info(
             f"StudioHttpAdapter init base={self._base_url} trace={trace_id[:12] or '-'} "
+            f"tenant={tenant_id or '-'} job={job_id or '-'} "
             f"role_timeout={self._role_timeout:.0f} auth={'key' if self._api_key else 'trusted'}"
         )
 
@@ -91,6 +97,11 @@ class StudioHttpAdapter(AgentStudioPort):
             headers["x-api-key"] = self._api_key
         if self._trace_id:
             headers["x-trace-id"] = self._trace_id
+        # issue #907: end-user identity/trace chain on every studio call
+        if self._tenant_id:
+            headers["X-Tenant-Id"] = self._tenant_id
+        if self._job_id:
+            headers["X-Job-Id"] = self._job_id
         return headers
 
     async def _submit(self, role: str, body: dict[str, Any]) -> str:
@@ -116,9 +127,17 @@ class StudioHttpAdapter(AgentStudioPort):
                 if status == "failed":
                     detail = await self._fetch_result(role, run_id)
                     raise RoleRunFailed(role, detail.get("error") or {"message": "role run failed"})
+                # issue #907: studio-side cancellation (e.g. our own cancel call
+                # after a wall-timeout) is terminal — never keep polling.
+                if status == "cancelled":
+                    raise RoleRunFailed(
+                        role, {"code": "ROLE_RUN_CANCELLED", "message": f"role run {run_id} was cancelled"}
+                    )
             elif resp.status_code == 404:
                 raise RuntimeError(f"studio role run not found role={role} run_id={run_id}")
             if time.monotonic() > deadline:
+                # issue #907: cascade the cancellation to studio before failing
+                await self._cancel_run(role, run_id)
                 raise RoleRunTimeout(role, run_id, self._role_timeout)
             await asyncio.sleep(self._poll_interval)
 
@@ -127,6 +146,19 @@ class StudioHttpAdapter(AgentStudioPort):
         if resp.status_code != 200:
             raise RuntimeError(f"studio role result fetch failed role={role} run_id={run_id} status={resp.status_code}")
         return resp.json()
+
+    async def _cancel_run(self, role: str, run_id: str) -> None:
+        # issue #907: best-effort cancel — 404/405 on pre-#907 studio builds is
+        # not fatal, the wall-timeout error itself still surfaces.
+        try:
+            resp = await self._client.post(f"{self._base_url}/v1/roles/runs/{run_id}/cancel", headers=self._headers())
+        except Exception as exc:
+            logger.warning(f"studio role cancel failed role={role} run_id={run_id}: {exc}")
+            return
+        if resp.status_code >= 400:
+            logger.warning(f"studio role cancel not accepted role={role} run_id={run_id} status={resp.status_code}")
+        else:
+            logger.info(f"studio role cancelled role={role} run_id={run_id}")
 
     async def _run_role(self, role: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         run_id = await self._submit(role, body)

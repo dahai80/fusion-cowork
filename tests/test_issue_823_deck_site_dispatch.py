@@ -135,7 +135,7 @@ async def test_research_retry_normalizes_string_citations_and_fallback():
         def __init__(self):
             self.calls = 0
 
-        async def run_researcher(self, job_id, prompt, gap_queries=None):
+        async def run_researcher(self, job_id, prompt, gap_queries=None, tenant_id=""):
             self.calls += 1
             url = f"https://example.test/source-{self.calls}"
             return {"sections": [], "citations": [url], "inline_refs": []}, 1
