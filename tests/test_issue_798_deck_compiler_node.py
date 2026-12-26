@@ -105,7 +105,7 @@ def _patch_transports(monkeypatch, app):
         kwargs.pop("timeout", None)
         return real_async_client(transport=httpx.ASGITransport(app=app), base_url="http://stub")
 
-    monkeypatch.setattr(dn.httpx, "AsyncClient", factory)
+    monkeypatch.setattr(dn, "loopback_async_client", factory)  # issue #921: deck nodes build clients via the loopback helper
     return dn
 
 
