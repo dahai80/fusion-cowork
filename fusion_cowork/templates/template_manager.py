@@ -1605,6 +1605,47 @@ BUILTIN_TEMPLATES = [
             ],
         },
     },
+    {
+        # fusion-site#268: the primary office chat runs on the cowork control
+        # plane. One conversational agent node whose model-selected tool calls
+        # execute real fusion-office document operations.
+        "id": "office_chat",
+        "name": "Office chat agent",
+        "description": "Conversational office assistant with model-selected docx/pptx/xlsx tool calls",
+        "category": "office",
+        "tags": ["office", "chat", "agent", "docx", "pptx"],
+        "icon": "chat",
+        "difficulty": "intermediate",
+        "estimated_time": "1 minute",
+        "needs_ai": True,
+        "params": {
+            "type": "object",
+            "properties": {
+                "messages_json": {"type": "string", "default": "[]"},
+                "locale": {"type": "string", "enum": ["zh", "en"], "default": "zh"},
+                "max_turns": {"type": "integer", "default": 6},
+                "trace_id": {"type": "string", "default": ""},
+            },
+        },
+        "workflow": {
+            "name": "Office chat agent",
+            "description": "Model tool loop over real office document APIs",
+            "nodes": [
+                {
+                    "id": "chat",
+                    "name": "office_chat_agent",
+                    "config": {
+                        "params": {
+                            "messages_json": "${param.messages_json}",
+                            "locale": "${param.locale}",
+                            "max_turns": "${param.max_turns}",
+                        }
+                    },
+                },
+            ],
+            "edges": [],
+        },
+    },
 ]
 
 
