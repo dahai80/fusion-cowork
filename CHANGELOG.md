@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.199
+version: 0.5.200
 updated: 2026-12-26
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,11 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.200 (factory evidence auth + heartbeat test determinism)
+
+- fix(factory): bearer auth for the fusion-evidence HTTP plane + loopback proxy hardening (#920, closes #916) — token from FUSION_EVIDENCE_TOKEN / FUSION_EVIDENCE_TOKEN_FILE, trust_env=False for loopback calls
+- test: make heartbeat 401 re-registration test deterministic (#919) — bounded wait replaces fixed sleep window
 
 ## v0.5.199 (deck identity + cancellation contract hardening)
 
