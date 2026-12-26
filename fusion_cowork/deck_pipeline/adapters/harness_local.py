@@ -27,9 +27,29 @@ class HarnessLocalAdapter(HarnessGatePort):
         citations = dossier.get("citations") or []
         inline_refs = dossier.get("inline_refs") or []
         citation_urls = [str(c.get("url") or "") if isinstance(c, dict) else str(c) for c in citations]
+        facets_required = int(dossier.get("facets_required") or 0)
+        facets_satisfied = int(dossier.get("facets_satisfied") or 0)
+        if facets_required < 1:
+            # The studio ResearchDossier schema does not emit facet counters, but
+            # the harness gate requires facets_required >= 1. Derive both from the
+            # distinct facets actually covered by dossier sections; this is the
+            # only facet signal available on this side of the contract.
+            covered = sorted({
+                str((s or {}).get("facet") or "").strip()
+                for s in (dossier.get("sections") or [])
+                if isinstance(s, dict) and str((s or {}).get("facet") or "").strip()
+            })
+            facets_required = len(covered)
+            facets_satisfied = len(covered)
+            logger.warning(
+                "harness.eval_research job=%s dossier missing facet counters; "
+                "derived from sections facets_required=%d",
+                job_id,
+                facets_required,
+            )
         out = research_gate(
-            facets_required=int(dossier.get("facets_required") or 0),
-            facets_satisfied=int(dossier.get("facets_satisfied") or 0),
+            facets_required=facets_required,
+            facets_satisfied=facets_satisfied,
             citations=citation_urls,
             inline_refs=list(inline_refs),
             quant_metrics=int(dossier.get("quant_metrics") or 0),

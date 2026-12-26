@@ -78,6 +78,16 @@ class DeckTriageNode(BaseNode):
             site_job_id=str(params.get("site_job_id") or prior_state.get("site_job_id") or ""),
             state=JobState.INIT_TRIAGE,
         )
+        # Cloud-LLM deployments: the 180s wall default assumes local-GPU role
+        # runs (60-150s each). Deep research + AST planning on a remote model
+        # exceeds it and trips L3_GLOBAL_BUDGET_EXHAUSTED before any deck is
+        # compiled. Per-deployment override without touching the contract.
+        max_wall_sec = os.environ.get("FUSION_DECK_MAX_WALL_SEC", "").strip()
+        if max_wall_sec:
+            try:
+                state.budget = state.budget.model_copy(update={"max_wall_sec": float(max_wall_sec)})
+            except ValueError:
+                logger.warning("invalid FUSION_DECK_MAX_WALL_SEC=%r, keeping default budget", max_wall_sec)
         if prior_state.get("started_monotonic"):
             state.started_monotonic = float(prior_state["started_monotonic"])
         office = OfficeHttpAdapter(base_url=_office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id)
