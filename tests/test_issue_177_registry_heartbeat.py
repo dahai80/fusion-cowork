@@ -57,6 +57,19 @@ async def _drive(client, manifest, seconds=0.25):
         pass
 
 
+async def _drive_until(client, manifest, min_calls, timeout=5.0):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    task = asyncio.create_task(shell_registry._registry_loop_body(client, manifest, interval=0.02))
+    while len(client.calls) < min_calls and loop.time() < deadline:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
 def _heartbeats(calls):
     return [c for c in calls if "/heartbeat" in c["url"]]
 
@@ -138,7 +151,9 @@ class TestHeartbeatCarriesManifest:
         save_module_key("fm-stale")
         client = _UnauthorizedClient()
         manifest = shell_registry.load_manifest()
-        await _drive(client, manifest, seconds=0.15)
+        # issue #907 follow-up: a fixed 0.15s window flaked on slow CI runners
+        # (fewer than 3 calls -> IndexError). Wait until the expected calls exist.
+        await _drive_until(client, manifest, min_calls=3)
         urls = [c["url"] for c in client.calls]
         assert "/heartbeat" in urls[1]
         assert urls[2].endswith("/shell/manifests"), "401 后重注册"  # i18n: user-facing
