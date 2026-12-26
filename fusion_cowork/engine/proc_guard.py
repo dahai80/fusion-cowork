@@ -82,7 +82,7 @@ async def terminate_all(execution_id: str, grace_seconds: float = _GRACE_SECONDS
             await asyncio.wait_for(
                 asyncio.gather(*[_wait_exit(p) for _, p in survivors]), timeout=grace_seconds
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             for key, proc in survivors:
                 try:
                     if proc.returncode is None:

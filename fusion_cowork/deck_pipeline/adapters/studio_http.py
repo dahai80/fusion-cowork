@@ -229,7 +229,7 @@ class StudioRoleAdapter(AgentStudioPort):
             if not image_b64:
                 image_b64 = await self._fetch_render_b64(render)
             if not image_b64:
-                logger.warning(f"studio visual-qa render unavailable: job={job_id} slide={slide_id}")
+                logger.warning(f"studio visual-qa render unavailable: job={self._job_id} slide={slide_id}")
                 continue
             slides.append({"slide_id": slide_id, "image_b64": image_b64})
         if not slides:
