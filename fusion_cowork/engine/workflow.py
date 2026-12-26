@@ -3041,11 +3041,8 @@ class WorkflowEngine:
     def cancel(self, execution_id: str) -> bool:
         """Cancel a running workflow. Idempotent; escalates to registered
         child processes (issue #907) after the cooperative flag is set."""
-        if execution_id in self._cancel_flags:
-            # issue #907: repeated cancel is safe — the flag is already set;
-            # re-run the escalation in case a new child registered since.
-            self._escalate_registered_processes(execution_id)
-            return True
+        if execution_id not in self._cancel_flags:
+            return False
         self._cancel_flags[execution_id] = True
         # W8: paused executions must also be woken, otherwise cancel stays blocked at the pause checkpoint
         evt = self._pause_events.get(execution_id)
@@ -3053,6 +3050,8 @@ class WorkflowEngine:
             evt.set()
         # issue #527: cancel bridges the kernel HumanGate — the waiting wait() returns immediately
         self._hitl_gate_cancel(execution_id)
+        # issue #907: repeated cancel is safe — re-run the escalation in case
+        # a new child registered since the first cancel.
         self._escalate_registered_processes(execution_id)
         return True
 

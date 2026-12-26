@@ -48,6 +48,10 @@ _CLASSIFIED_SITES = {
         "executes; divergence documented in orchestrator/runner_pool.py)"
     ),
     "server/web_api.py": ("capability pitch definition fetch + spawn — graphs/agents live in the agent-studio daemon"),
+    "deck_pipeline/adapters/studio_http.py": (
+        "StudioRoleAdapter submits/polls deck role phases (researcher/editor/"
+        "patch/visual-qa) — role execution lives in the agent-studio daemon (issue #906)"
+    ),
     "templates/template_manager.py": ("template param default — approval task store lives in the agent-studio daemon"),
 }
 

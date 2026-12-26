@@ -191,7 +191,7 @@ def test_engine_cancel_triggers_escalation():
     from fusion_cowork.engine.workflow import WorkflowEngine
 
     engine = WorkflowEngine.__new__(WorkflowEngine)
-    engine._cancel_flags = {}
+    engine._cancel_flags = {"exec-esc": False}
     engine._pause_events = {}
 
     class _Gate:
@@ -210,6 +210,8 @@ def test_engine_cancel_triggers_escalation():
     proc = _Proc()
     proc_guard.register("exec-esc", "child", proc)
     try:
+        # unknown execution stays a no-op returning False
+        assert engine.cancel("exec-other") is False
         assert engine.cancel("exec-esc") is True
         # idempotent repeated cancel is safe
         assert engine.cancel("exec-esc") is True

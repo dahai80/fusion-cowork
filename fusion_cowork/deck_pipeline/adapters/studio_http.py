@@ -42,6 +42,9 @@ class StudioRoleTimeout(StudioRoleError):
 
 
 def default_base_url() -> str:
+    # product-level call (roadmap §6): role phase execution (researcher/editor/
+    # patch/visual-qa) lives in the agent-studio daemon per issue #906 — the
+    # deck pipeline consumes the role runs contract instead of MLX directly.
     return os.environ.get("FUSION_STUDIO_URL", "http://127.0.0.1:11442").rstrip("/")
 
 
