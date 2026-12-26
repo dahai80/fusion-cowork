@@ -200,7 +200,7 @@ class TestFixtureRun:
         pm = _pm(monkeypatch)
         posted = []
 
-        async def fake_post(url, payload, timeout=10.0):
+        async def fake_post(url, payload, timeout=10.0, headers=None):
             posted.append((url, payload))
             if "/v1/evidence/append" in url:
                 return {"event_id": "ev-1", "chain_hash": "cafe01"}
@@ -208,6 +208,8 @@ class TestFixtureRun:
 
         monkeypatch.setattr(fn, "_post_json", fake_post)
         monkeypatch.setenv("FUSION_FACTORY_API_URL", "http://factory.test")
+        # issue #916: the evidence HTTP plane requires a bearer token
+        monkeypatch.setenv("FUSION_EVIDENCE_TOKEN", "t-899")
         monkeypatch.setenv("FUSION_EVIDENCE_URL", "http://evidence.test")
         eng = WorkflowEngine(permission_manager=pm)
         node = NodeRegistry.create("factory_scout")
