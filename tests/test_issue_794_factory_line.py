@@ -291,6 +291,41 @@ async def test_runner_verify_gates_deliver(tmp_path, monkeypatch):
     assert result["ci_passed"] is False and result["first_pass_ci"] is False
 
 
+async def test_runner_production_register_precedes_build(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_TRACES_DIR", str(tmp_path / "traces"))
+    calls = []
+
+    async def executor(station, ctx):
+        calls.append(station)
+        if station == "production_register":
+            return {"ok": True, "detail": {"run_id": "run-1", "build_version": 1}}
+        return {"ok": True, "detail": {}}
+
+    runner = FactoryLineRunner(_cfg(), station_executor=executor)
+    result = await runner.run({"issue_ref": "r#1", "issue_body": "x", "task_type": "bugfix", "base_commit": "abc"})
+    assert result["line_state"] == LINE_DONE
+    assert "production_register" in calls
+    assert calls.index("production_register") < calls.index("build")
+
+
+async def test_runner_production_register_failure_blocks_build(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUSION_TRACES_DIR", str(tmp_path / "traces"))
+    calls = []
+
+    async def executor(station, ctx):
+        calls.append(station)
+        if station == "production_register":
+            return {"ok": False, "detail": {"reason": "registration rejected: no frozen manifest"}}
+        return {"ok": True, "detail": {}}
+
+    runner = FactoryLineRunner(_cfg(), station_executor=executor)
+    result = await runner.run({"issue_ref": "r#1", "issue_body": "x", "task_type": "bugfix", "base_commit": "abc"})
+    assert result["line_state"] == LINE_FAILED
+    assert result["failed_station"] == "build"
+    assert "build" not in calls
+    assert result["detail"]["reason"] == "production_register_failed"
+
+
 async def test_runner_build_retries_bounded(tmp_path):
     attempts = {"n": 0}
 

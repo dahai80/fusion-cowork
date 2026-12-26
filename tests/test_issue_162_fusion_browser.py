@@ -251,8 +251,11 @@ def test_launch_isolated_config_and_env(monkeypatch, tmp_path, engine):
     assert proc.kwargs["env"]["FUSION_BROWSER_CONFIG"] == str(managed.config_path)
     config = json.loads(managed.config_path.read_text(encoding="utf-8"))
     assert config["authToken"] == managed.token
-    assert config["tokenCapabilities"] == ["all"]
-    assert "https://login.example.com" in config["allowedOrigins"]
+    # V2.2.1 execution-gateway: no blanket grant, no implicit origin from the
+    # requested URL — capabilities are an explicit list, origins explicit only
+    assert config["tokenCapabilities"] == fb.DEFAULT_TOKEN_CAPABILITIES
+    assert config["tokenCapabilities"] != ["all"]
+    assert "https://login.example.com" not in config["allowedOrigins"]
     assert config["socketPath"] == managed.socket_path
     assert (os.stat(managed.config_path).st_mode & 0o777) == 0o600
     assert str(managed.socket_path).startswith(str(managed.run_dir))

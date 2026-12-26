@@ -118,6 +118,18 @@ class FactoryLineRunner:
         return {"ok": True, "detail": {"lease_id": lease_id}}
 
     async def _station_build(self, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        # Production registration gate (V2.2.1 Task 19): the production run
+        # must be registered (frozen version, isolation, owner) before any
+        # build attempt is dispatched. Failure is fail-visible and blocks
+        # all build attempts.
+        registration = await self.executor("production_register", ctx)
+        if not registration.get("ok"):
+            logger.error(f"factory production registration rejected: {registration.get('detail')}")
+            return {
+                "ok": False,
+                "detail": {"reason": "production_register_failed", "registration": registration.get("detail", {})},
+            }
+        ctx["production_registration"] = registration.get("detail", {})
         last: Dict[str, Any] = {"ok": False, "detail": {"reason": "no_attempts"}}
         for attempt in range(1, self.config.max_retries + 1):
             result = await self.executor("build", ctx)
