@@ -17,6 +17,8 @@ from typing import Any, AsyncIterator
 
 import httpx
 
+from fusion_cowork._loopback_http import loopback_async_client
+
 from ..auth.identity_propagation import friendly_quota_error, identity_auth_headers
 from ..observability.trace import trace_propagation_headers
 
@@ -166,7 +168,7 @@ class FusionMLXClient:
     @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(
+            self._client = loopback_async_client(
                 base_url=self.base_url,
                 timeout=self.timeout,
                 headers=self._auth_headers,
@@ -552,7 +554,7 @@ class KBClient:
     @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(
+            self._client = loopback_async_client(
                 base_url=self.base_url,
                 timeout=self.timeout,
             )

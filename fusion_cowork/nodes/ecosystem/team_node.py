@@ -27,6 +27,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from fusion_cowork._loopback_http import loopback_async_client
+
 from ...engine.node import (
     BaseNode,
     NodeCategory,
@@ -244,7 +246,7 @@ class TeamCallNode(BaseNode):
             timeout,
         )
         try:
-            async with httpx.AsyncClient(
+            async with loopback_async_client(
                 base_url=_get_base_url(),
                 headers=_build_headers(),
                 timeout=60.0,

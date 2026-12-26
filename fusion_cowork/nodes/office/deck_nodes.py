@@ -14,8 +14,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List
 
-import httpx
-
+from fusion_cowork._loopback_http import loopback_async_client
 from fusion_cowork.deck_pipeline.adapters.office_http import _caller_identity_header
 from fusion_cowork.engine.node import NodeResult, NodeStatus, register_node
 
@@ -136,7 +135,7 @@ class OfficeDeckNode(OfficeBaseNode):
             options["auto_shrink_font"] = True
         if params.get("min_font_pt"):
             options["min_font_pt"] = params.get("min_font_pt")
-        async with httpx.AsyncClient(timeout=_DECK_TIMEOUT) as client:
+        async with loopback_async_client(timeout=_DECK_TIMEOUT) as client:
             resp = await client.post(
                 f"{_office_base(params)}/v1/decks/compile",
                 json={"ast": ast, "options": options},
@@ -190,7 +189,7 @@ class OfficeDeckNode(OfficeBaseNode):
             return await self._fail(params, "deck_id is required", "missing deck_id")
         if not isinstance(operations, list) or not operations:
             return await self._fail(params, "operations must be a non-empty list", "missing patch operations")
-        async with httpx.AsyncClient(timeout=_DECK_TIMEOUT) as client:
+        async with loopback_async_client(timeout=_DECK_TIMEOUT) as client:
             resp = await client.patch(
                 f"{_office_base(params)}/v1/decks/{deck_id}/slides",
                 json={"expected_revision": params.get("expected_revision"), "operations": operations},
@@ -233,7 +232,7 @@ class OfficeDeckNode(OfficeBaseNode):
         deck_id = str(params.get("deck_id") or "")
         if not deck_id:
             return await self._fail(params, "deck_id is required", "missing deck_id")
-        async with httpx.AsyncClient(timeout=_DECK_TIMEOUT) as client:
+        async with loopback_async_client(timeout=_DECK_TIMEOUT) as client:
             resp = await client.get(f"{_office_base(params)}/v1/decks/{deck_id}/artifact", headers=_deck_headers())
         if resp.status_code != 200:
             return await self._fail(
@@ -253,7 +252,7 @@ class OfficeDeckNode(OfficeBaseNode):
         if not deck_id:
             return await self._fail(params, "deck_id is required", "missing deck_id")
         slide_ids = params.get("slide_ids") if isinstance(params.get("slide_ids"), list) else []
-        async with httpx.AsyncClient(timeout=_DECK_TIMEOUT) as client:
+        async with loopback_async_client(timeout=_DECK_TIMEOUT) as client:
             resp = await client.post(
                 f"{_office_base(params)}/v1/decks/{deck_id}/preview",
                 json={"slide_ids": slide_ids},
@@ -290,7 +289,7 @@ class OfficeDeckNode(OfficeBaseNode):
         return await self._finish(params, result)
 
     async def _op_schema(self, params: Dict[str, Any]) -> NodeResult:
-        async with httpx.AsyncClient(timeout=_DECK_TIMEOUT) as client:
+        async with loopback_async_client(timeout=_DECK_TIMEOUT) as client:
             resp = await client.get(f"{_office_base(params)}/v1/decks/schema", headers=_deck_headers())
         if resp.status_code != 200:
             return await self._fail(

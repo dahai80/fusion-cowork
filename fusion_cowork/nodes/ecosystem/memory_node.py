@@ -18,6 +18,8 @@ from typing import Any, Dict, List
 
 import httpx
 
+from fusion_cowork._loopback_http import loopback_async_client
+
 from ...engine.node import (
     BaseNode,
     NodeCategory,
@@ -141,7 +143,7 @@ class MemoryCommitNode(BaseNode):
 
         logger.info(f"MemoryCommitNode commit session={session_id}")
         try:
-            async with httpx.AsyncClient(
+            async with loopback_async_client(
                 base_url=_get_base_url(),
                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                 timeout=timeout,
@@ -269,7 +271,7 @@ class MemoryRetrieveNode(BaseNode):
 
         logger.info(f"MemoryRetrieveNode retrieve query={text!r} top_k={top_k}")
         try:
-            async with httpx.AsyncClient(
+            async with loopback_async_client(
                 base_url=_get_base_url(),
                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                 timeout=timeout,

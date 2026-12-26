@@ -16,6 +16,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
+from fusion_cowork._loopback_http import loopback_async_client
 from fusion_cowork.deck_pipeline.ports import AgentStudioPort
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ class StudioHttpAdapter(AgentStudioPort):
             role_timeout if role_timeout is not None else _env_float("FUSION_DECK_ROLE_TIMEOUT", "600")
         )
         self._image_fetcher = image_fetcher
-        self._client = httpx.AsyncClient(timeout=max(self._role_timeout, 60.0), transport=transport)
+        self._client = loopback_async_client(timeout=max(self._role_timeout, 60.0), transport=transport)
         logger.info(
             f"StudioHttpAdapter init base={self._base_url} trace={trace_id[:12] or '-'} "
             f"tenant={tenant_id or '-'} job={job_id or '-'} "

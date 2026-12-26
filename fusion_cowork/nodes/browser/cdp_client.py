@@ -7,6 +7,8 @@ import os
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
+from fusion_cowork._loopback_http import loopback_async_client
+
 logger = logging.getLogger(__name__)
 
 # CR-14: navigate allows http/https only; rejects dangerous schemes (file/javascript/chrome/data/about)
@@ -44,7 +46,7 @@ def _resolve_cdp_origin() -> Optional[str]:
 
 
 try:
-    import httpx
+    import httpx  # noqa: F401 - availability probe, used by CDP paths below
 
     HAS_HTTPX = True
 except ImportError:
@@ -177,7 +179,7 @@ class CDPClient:
         headers = {}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
-        async with httpx.AsyncClient() as client:
+        async with loopback_async_client() as client:
             resp = await client.get(f"http://{self.host}:{self.port}/json", headers=headers)
             resp.raise_for_status()
             targets = resp.json()
@@ -374,7 +376,7 @@ class CDPClient:
         return list(self._console_buffer)
 
     async def list_pages(self) -> List[Dict[str, Any]]:
-        async with httpx.AsyncClient() as client:
+        async with loopback_async_client() as client:
             resp = await client.get(f"http://{self.host}:{self.port}/json")
             resp.raise_for_status()
             targets = resp.json()
@@ -383,7 +385,7 @@ class CDPClient:
         return pages
 
     async def new_page(self, url: str = "about:blank") -> Dict[str, Any]:
-        async with httpx.AsyncClient() as client:
+        async with loopback_async_client() as client:
             resp = await client.put(f"http://{self.host}:{self.port}/json/new?{url}")
             resp.raise_for_status()
             target = resp.json()
@@ -391,14 +393,14 @@ class CDPClient:
         return target
 
     async def close_page(self, target_id: str) -> bool:
-        async with httpx.AsyncClient() as client:
+        async with loopback_async_client() as client:
             resp = await client.get(f"http://{self.host}:{self.port}/json/close/{target_id}")
             ok = resp.status_code == 200
         logger.info(f"CDP close page: {target_id} ok={ok}")
         return ok
 
     async def select_page(self, target_id: str) -> None:
-        async with httpx.AsyncClient() as client:
+        async with loopback_async_client() as client:
             resp = await client.get(f"http://{self.host}:{self.port}/json")
             resp.raise_for_status()
             targets = resp.json()

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from fusion_cowork._loopback_http import loopback_async_client
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONNECTOR_DIR = Path.home() / ".fusion-cowork" / "connectors"
@@ -322,14 +324,13 @@ def _template_items() -> List[Dict[str, Any]]:
 async def _studio_items(
     studio_base_url: Optional[str], studio_api_key: Optional[str], transport: Any
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    import httpx
 
     base = (studio_base_url or os.environ.get("FUSION_AGENT_STUDIO_URL", DEFAULT_STUDIO_URL)).rstrip("/")
     key = (studio_api_key or os.environ.get("FUSION_AGENT_STUDIO_API_KEY", "")).strip()
     headers = {"x-api-key": key} if key else {}
     items: List[Dict[str, Any]] = []
     try:
-        async with httpx.AsyncClient(
+        async with loopback_async_client(
             base_url=base, headers=headers, timeout=_STUDIO_TIMEOUT, transport=transport
         ) as client:
             graphs: List[Dict[str, Any]] = []

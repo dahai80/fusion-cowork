@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any, Dict
 from urllib.parse import urlparse
 
+from fusion_cowork._loopback_http import loopback_async_client
+
 logger = logging.getLogger(__name__)
 
 GATEWAY_URL_ENV = "FUSION_SHELL_GATEWAY_URL"
@@ -334,9 +336,7 @@ async def shell_registry_loop(client: Any = None, interval: float = REGISTER_INT
         logger.error(f"shell registration disabled (manifest unavailable): {e}")
         return
     if client is None:
-        import httpx
-
-        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as own:
+        async with loopback_async_client(timeout=HTTP_TIMEOUT_SECONDS) as own:
             await _registry_loop_body(own, manifest, interval)
     else:
         await _registry_loop_body(client, manifest, interval)

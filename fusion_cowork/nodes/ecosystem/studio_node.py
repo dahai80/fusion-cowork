@@ -24,6 +24,8 @@ from typing import Any, Dict, List
 
 import httpx
 
+from fusion_cowork._loopback_http import loopback_async_client
+
 from ...engine.node import (
     BaseNode,
     NodeCategory,
@@ -180,7 +182,7 @@ async def _reconcile_cancel_intents() -> Dict[str, Any]:
         return {"canceled": [], "pending": []}
     canceled: List[str] = []
     still_pending: List[str] = []
-    async with httpx.AsyncClient(base_url=_get_base_url(), headers=_build_headers(), timeout=5.0) as client:
+    async with loopback_async_client(base_url=_get_base_url(), headers=_build_headers(), timeout=5.0) as client:
         for rid in pending:
             try:
                 await _cancel_run(client, rid)
@@ -368,7 +370,7 @@ class StudioRunNode(BaseNode):
             poll_interval,
         )
         try:
-            async with httpx.AsyncClient(
+            async with loopback_async_client(
                 base_url=_get_base_url(),
                 headers=headers,
                 timeout=timeout if timeout > 0 else 300.0,

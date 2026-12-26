@@ -14,8 +14,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict
 
-import httpx
-
+from fusion_cowork._loopback_http import loopback_async_client
 from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
 
 logger = logging.getLogger(__name__)
@@ -51,7 +50,7 @@ async def _emit_outcome(base: str, rollout_id: str, signal: str, summary: str) -
             ],
             "outcome": {"signal": signal},
         }
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with loopback_async_client(timeout=10.0) as client:
             resp = await client.post(f"{base}/v1/outcomes", json=record)
         logger.info(f"[office] outcome recorded rollout={rollout_id} signal={signal} status={resp.status_code}")
     except Exception as e:
@@ -134,7 +133,7 @@ class OfficeSpreadsheetNode(OfficeBaseNode):
             return await self._fail(params, "file_path is required", "missing file_path")
         try:
             data = _read_file(file_path)
-            async with httpx.AsyncClient(timeout=60.0) as client:
+            async with loopback_async_client(timeout=60.0) as client:
                 resp = await client.post(
                     f"{_office_base(params)}/v1/xlsx/parse",
                     files={
@@ -190,7 +189,7 @@ class OfficeDocumentNode(OfficeBaseNode):
         op = str(params.get("op") or "write")
         base = _office_base(params)
         try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
+            async with loopback_async_client(timeout=60.0) as client:
                 if op == "write":
                     markdown = str(params.get("markdown") or "")
                     if not markdown.strip():
@@ -285,7 +284,7 @@ class OfficeSlidesNode(OfficeBaseNode):
         op = str(params.get("op") or "write")
         base = _office_base(params)
         try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
+            async with loopback_async_client(timeout=60.0) as client:
                 if op == "parse":
                     file_path = str(params.get("file_path") or "")
                     if not file_path:
@@ -434,7 +433,7 @@ class OfficeArtifactNode(OfficeBaseNode):
         if api_key:
             headers["X-API-Key"] = api_key
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with loopback_async_client(timeout=30.0) as client:
                 resp = await client.post(
                     _artifacts_base(params),
                     json={"jsonrpc": "2.0", "id": 1, "method": method, "params": rpc_params},

@@ -151,7 +151,9 @@ def _patch_transports(monkeypatch, office_app=None, artifacts_app=None):
 
     app = artifacts_app if artifacts_app is not None else office_app
     if app is not None:
-        monkeypatch.setattr(on.httpx, "AsyncClient", make(app))
+        monkeypatch.setattr(
+            on, "loopback_async_client", make(app)
+        )  # issue #921: nodes build clients via the loopback helper
     return on
 
 
