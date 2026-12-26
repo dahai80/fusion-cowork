@@ -107,6 +107,13 @@ def parse_cookie_file(path: Path) -> List[Dict[str, Any]]:
     return cookies
 
 
+def _cdp_allow_origins() -> list[str]:
+    # V2.2.1 execution-gateway: CDP remote origins are restricted to explicit
+    # test/own-site configuration — no wildcard grant.
+    raw = os.environ.get("FUSION_BROWSER_CDP_ALLOW_ORIGINS", "")
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
 class ManagedBrowser:
     def __init__(
         self,
@@ -131,6 +138,25 @@ class ManagedBrowser:
             return {"running": False}
         return self._state.to_dict()
 
+    def _build_args(self, url: str, port: int, headless: bool) -> List[str]:
+        binary = self.binary or find_chromium_binary()
+        args = [
+            binary,
+            f"--remote-debugging-port={port}",
+            f"--user-data-dir={self.profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+        ]
+        # V2.2.1 execution-gateway: only explicitly configured origins are
+        # allowed for the CDP remote — never a wildcard
+        for origin in _cdp_allow_origins():
+            args.append(f"--remote-allow-origins={origin}")
+        if headless:
+            args.append("--headless=new")
+        if url:
+            args.append(url)
+        return args
+
     async def launch(
         self,
         url: str = "about:blank",
@@ -141,21 +167,9 @@ class ManagedBrowser:
         if self.status().get("running"):
             logger.info(f"managed browser already running: port={self._state.port}")
             return self._state.to_dict()
-        binary = self.binary or find_chromium_binary()
         port = port or _free_port()
         self.profile_dir.mkdir(parents=True, exist_ok=True)
-        args = [
-            binary,
-            f"--remote-debugging-port={port}",
-            f"--user-data-dir={self.profile_dir}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--remote-allow-origins=*",
-        ]
-        if headless:
-            args.append("--headless=new")
-        if url:
-            args.append(url)
+        args = self._build_args(url=url, port=port, headless=headless)
         logger.info(f"launching managed browser: port={port} headless={headless} profile={self.profile_dir}")
         self._proc = subprocess.Popen(
             args,

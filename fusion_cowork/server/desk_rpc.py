@@ -2438,6 +2438,14 @@ class DeskRPCServer:
         from ..engine import Workflow
         from ..templates import TemplateManager
 
+        # V2.2.1 execution-gateway: commercial (production) dispatch is not a
+        # plain workflow start — it must go through execution.start, which
+        # persists correlation BEFORE any downstream execution.
+        if params.get("production") is not None:
+            return {
+                "error": "commercial dispatch must use execution.start (correlation registry)",
+                "code": "production_use_execution_start",
+            }
         workflow_id = str(params.get("workflow_id", ""))
         tpl_params = params.get("params")
         if tpl_params is None:

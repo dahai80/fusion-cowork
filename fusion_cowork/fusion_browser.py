@@ -66,10 +66,21 @@ def resolve_allowed_origins(url: Optional[str] = None) -> list[str]:
         item = item.strip()
         if item:
             origins.append(item)
-    derived = _origin_of(url)
-    if derived and derived not in origins:
-        origins.append(derived)
+    # V2.2.1 execution-gateway: the requested URL's origin is NOT granted
+    # implicitly (blanket capability grant from requested origins removed).
+    # Explicit test/own-site opt-in only.
+    if os.environ.get("FUSION_BROWSER_TRUST_REQUESTED_ORIGIN", "") == "1":
+        derived = _origin_of(url)
+        if derived and derived not in origins:
+            origins.append(derived)
     return origins
+
+
+# V2.2.1 execution-gateway: no blanket commercial capabilities — the engine
+# token only carries the observation/session surface by default; commercial
+# capabilities must be explicitly enumerated per deployment.
+DEFAULT_TOKEN_CAPABILITIES = ["session.create", "session.close", "observe", "screenshot"]
+CAPABILITIES_ENV = "FUSION_BROWSER_TOKEN_CAPABILITIES"
 
 
 class FusionBrowserManaged:
@@ -79,6 +90,8 @@ class FusionBrowserManaged:
         allowed_origins: Optional[list[str]] = None,
         state_root: Optional[Path] = None,
         mode: str = "headless",
+        gate: Optional[Any] = None,
+        reconcile: bool = False,
     ):
         self.binary = binary
         self.allowed_origins = list(allowed_origins or [])
@@ -92,7 +105,36 @@ class FusionBrowserManaged:
         self._client: Optional[FusionBrowserClient] = None
         self.sessions: dict[str, dict] = {}
         self.profiles: dict[str, str] = {}
+        # V2.2.1 execution-gateway: optional downstream gate — when attached,
+        # every commercial execute() requires a valid binding checked
+        # immediately before the actual browser/input effect.
+        self.gate = gate
+        if reconcile:
+            leftovers = self.reconcile_leftovers(self.state_root)
+            if leftovers:
+                raise FusionBrowserError(
+                    f"leftover fusion-browser engine processes detected, failing closed: {leftovers}"
+                )
         self._load_profiles()
+
+    @staticmethod
+    def reconcile_leftovers(state_root: Path) -> list[str]:
+        # V2.2.1 execution-gateway: startup reconciliation — detect engine
+        # processes left behind by a crashed session and fail closed.
+        leftovers: list[str] = []
+        root = Path(state_root)
+        if not root.is_dir():
+            return leftovers
+        for pid_file in root.glob("*/engine.pid"):
+            try:
+                pid = int(pid_file.read_text(encoding="utf-8").strip())
+                os.kill(pid, 0)
+                leftovers.append(str(pid_file.parent))
+            except (ValueError, ProcessLookupError, PermissionError):
+                continue
+            except OSError:
+                continue
+        return leftovers
 
     def _profiles_file(self) -> Path:
         return self.state_root / "profiles.json"
@@ -133,6 +175,19 @@ class FusionBrowserManaged:
             "allowed_origins": list(self.allowed_origins),
         }
 
+    def _engine_config(self, run_dir: Path) -> dict[str, Any]:
+        # V2.2.1 execution-gateway: engine token capabilities are an explicit,
+        # enumerated list — never the blanket ["all"] grant.
+        raw = os.environ.get(CAPABILITIES_ENV, "")
+        capabilities = [c.strip() for c in raw.split(",") if c.strip()] or list(DEFAULT_TOKEN_CAPABILITIES)
+        return {
+            "socketPath": str(run_dir / "engine.sock"),
+            "authToken": self.token,
+            "tokenCapabilities": capabilities,
+            "allowedOrigins": list(self.allowed_origins),
+            "logLevel": os.environ.get("FUSION_BROWSER_LOG_LEVEL", "info"),
+        }
+
     def launch(self, url: Optional[str] = None) -> dict[str, Any]:
         if self.proc is not None and self.proc.poll() is None:
             return self.status()
@@ -153,13 +208,7 @@ class FusionBrowserManaged:
         self.socket_path = str(socket_path)
         self.token = uuid.uuid4().hex + uuid.uuid4().hex
         self.config_path = run_dir / "config.json"
-        config = {
-            "socketPath": self.socket_path,
-            "authToken": self.token,
-            "tokenCapabilities": ["all"],
-            "allowedOrigins": list(self.allowed_origins),
-            "logLevel": os.environ.get("FUSION_BROWSER_LOG_LEVEL", "info"),
-        }
+        config = self._engine_config(run_dir)
         self.config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
         os.chmod(self.config_path, 0o600)
         log_path = run_dir / "engine.log"
@@ -171,6 +220,8 @@ class FusionBrowserManaged:
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+        # V2.2.1 execution-gateway: engine pid file enables leftover reconciliation
+        (run_dir / "engine.pid").write_text(str(self.proc.pid), encoding="utf-8")
         logger.info(f"fusion-browser launched pid={self.proc.pid} socket={self.socket_path} log={log_path}")
         try:
             self._wait_socket()
@@ -286,10 +337,24 @@ class FusionBrowserManaged:
         action: str,
         target_node_id: Optional[str] = None,
         payload_text: Optional[str] = None,
+        binding: Optional[dict] = None,
     ) -> dict[str, Any]:
         if action not in ("navigate", "click", "type_text", "scroll", "screenshot", "evaluate", "state", "close"):
             # i18n: user-facing
             raise FusionBrowserError(f"未知 action: {action}")
+        # V2.2.1 execution-gateway: pre-effect gate — when the downstream gate is
+        # attached, the binding is re-checked IMMEDIATELY before the actual
+        # browser/input effect, so a lease expiry or ownership rollback that
+        # happened after enqueue/dequeue still cannot fire the action.
+        if self.gate is not None:
+            if binding is None:
+                from .server.execution_gate import BindingDenied
+
+                raise BindingDenied(
+                    "binding_required",
+                    "commercial execute requires a gate binding (gate attached)",
+                )
+            self.gate.check("pre_effect", dict(binding))
         info = self._call(
             f"execute:{action}",
             self._require_client().execute,

@@ -28,6 +28,32 @@ source_of_truth:
 
 </div>
 
+## 商业执行关联（V2.2.1）
+
+商业（production）运行以 `(tenant_id, run_id)` 为键，记录在持久化关联注册表
+中（`~/.fusion-cowork/production_correlation.json`，可用
+`FUSION_COWORK_CORRELATION_PATH` 覆盖）。记录在任何下游执行之前先落盘并
+fsync；同键同输入重放原始运行，同键不同输入拒绝，取消墓碑永远优先。启动
+响应丢失变为 `start_unknown`——只允许 `execution.lookup` 继续推进，绝不立即
+重试。未验证的执行器保持 `unsupported`（绝不静默成功）；机器执行要求在
+`~/.fusion-cowork/production_capabilities.json`
+（`FUSION_COWORK_PRODUCTION_CAPABILITIES`，由 factory-ai
+`production.capability` 同步）中记录已验证能力。
+
+Desk UDS 方法（由 `fusion-cowork desk rpc` 安装）：
+
+- `execution.start` —— 先持久化关联，再派发 cowork 工作流；派发被拒或传输
+  丢失都以 `start_unknown` 呈现（只能 lookup）。
+- `execution.lookup` —— `(tenant_id, run_id)` 的持久化 RunFact（未知为
+  `absent`）。
+- `execution.cancel` —— 先写墓碑，再幂等取消下游；传输错误绝不算终态，未知
+  执行器绝不被当作已取消。
+- `execution.capability` —— 查询已验证执行器，或记录一条
+  （`{record: {executor, capability_hash, verified_at}}`）。
+
+普通 `cowork.dispatch` 拒绝携带 `production` 块的请求
+（`production_use_execution_start`），商业运行无法绕过注册表。
+
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-brightgreen" alt="macOS">
   <img src="https://img.shields.io/badge/Python-3.11%2B-blue" alt="Python">

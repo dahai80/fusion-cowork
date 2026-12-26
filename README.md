@@ -1717,6 +1717,37 @@ Fusion-Cowork builds upon patterns from the open-source ecosystem:
 
 ---
 
+## Commercial execution correlation (V2.2.1)
+
+Commercial (production) runs are keyed by `(tenant_id, run_id)` in a durable
+correlation registry (`~/.fusion-cowork/production_correlation.json`,
+override with `FUSION_COWORK_CORRELATION_PATH`). The record is persisted and
+fsynced BEFORE any downstream dispatch; same key + same input replays the
+original run, same key + different input is rejected, and a cancel tombstone
+always wins. Start response loss becomes `start_unknown` — only
+`execution.lookup` may proceed, never an immediate retry. Unverified executors
+stay `unsupported` (never silent success); machine execution requires a
+verified capability recorded in
+`~/.fusion-cowork/production_capabilities.json`
+(`FUSION_COWORK_PRODUCTION_CAPABILITIES`, synced from factory-ai
+`production.capability`).
+
+Desk UDS methods (installed by `fusion-cowork desk rpc`):
+
+- `execution.start` — persist correlation, then dispatch the cowork workflow;
+  dispatch rejection or transport loss surfaces `start_unknown` (lookup only).
+- `execution.lookup` — durable RunFact for `(tenant_id, run_id)` (`absent`
+  when unknown).
+- `execution.cancel` — tombstone first, then idempotent downstream cancel;
+  transport errors never count as terminal, and an unknown executor is never
+  assumed cancelled.
+- `execution.capability` — query verified executors, or record one
+  (`{record: {executor, capability_hash, verified_at}}`).
+
+Plain `cowork.dispatch` rejects a `production` block
+(`production_use_execution_start`) so commercial runs cannot bypass the
+registry.
+
 <p align="center">
   <b>Fusion-Cowork — Let your Mac do the work, locally and privately.</b>
 </p>

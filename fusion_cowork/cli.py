@@ -1140,6 +1140,17 @@ def desk_rpc(sock: str, http_port: int):
         space_store=rt["space_store"],
     )
 
+    # V2.2.1 execution-gateway: durable commercial correlation on the desk daemon —
+    # execution.start persists before dispatch; capability store is fail-closed.
+    from .server.correlation import CorrelationRegistry
+    from .server.correlation_rpc import install_execution_handlers
+
+    correlation_path = os.environ.get("FUSION_COWORK_CORRELATION_PATH") or str(
+        Path.home() / ".fusion-cowork" / "production_correlation.json"
+    )
+    correlation_registry = CorrelationRegistry(path=Path(correlation_path))
+    install_execution_handlers(rpc, registry=correlation_registry)
+
     async def _run():
         import signal
 
