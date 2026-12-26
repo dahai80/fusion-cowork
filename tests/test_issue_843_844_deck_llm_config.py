@@ -1,7 +1,7 @@
 # issues #843/#844: deck pipeline LLM config failure modes.
-# #843 — StudioHttpAdapter._default_mlx_url default must target the gateway
-# OpenAI surface (base URL without /v1 makes FusionMLXClient post to
-# /chat/completions at the gateway root -> "no route" 404).
+# #843 — since issue #906 the studio adapter talks to the agent-studio role
+# HTTP service and no longer builds a direct gateway client; the gateway-URL
+# contract below now guards the env fallback used by other direct callers.
 # #844 — silent-until-run-time gateway auth: start.sh doctor must flag a
 # missing FUSION_CLIENT_KEY (outbound gateway key), and the chat() no-choices
 # fallback must surface the auth hint instead of hiding it behind
@@ -16,7 +16,6 @@ import httpx
 import pytest
 
 from fusion_cowork.ai.mlx_client import FusionMLXClient
-from fusion_cowork.deck_pipeline.adapters.studio_http import _default_mlx_url
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,14 +27,17 @@ def _force_fallback_client(monkeypatch):
     monkeypatch.setattr(mlx_client, "_HAS_FUSION_CORE", False)
 
 
-def test_default_mlx_url_targets_gateway_v1(monkeypatch):
-    monkeypatch.delenv("FUSION_MLX_URL", raising=False)
-    assert _default_mlx_url() == "http://127.0.0.1:11432/v1"
+def test_studio_adapter_has_no_direct_model_path():
+    # issue #906: no direct model completion may remain in the studio adapter —
+    # model calls live in agent-studio behind the role HTTP service.
+    import inspect
 
+    from fusion_cowork.deck_pipeline.adapters import studio_http
 
-def test_default_mlx_url_honors_env_verbatim(monkeypatch):
-    monkeypatch.setenv("FUSION_MLX_URL", "http://gw.example:11432/v1/")
-    assert _default_mlx_url() == "http://gw.example:11432/v1/"
+    source = inspect.getsource(studio_http)
+    assert "FusionMLXClient" not in source
+    assert "_RESEARCHER_SYSTEM" not in source
+    assert "_EDITOR_SYSTEM" not in source
 
 
 def _client_with(responder) -> FusionMLXClient:

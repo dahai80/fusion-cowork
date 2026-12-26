@@ -1,79 +1,55 @@
-# issue #823: AgentStudioPort adapter calling fusion-mlx LLM directly via FusionMLXClient.
-# fusion-agent-studio exposes ResearcherAgent/EditorAgent/VisualQAAgent as Python classes
-# only — no HTTP routes exist for run_researcher/plan_ast_chunked/generate_slide_patches/
-# run_visual_qa. This adapter reproduces the prompt contracts inline so the deck pipeline
-# has a real production path. An upstream issue requests studio expose these as HTTP
-# routes; when available, this adapter can be swapped for an HTTP transport.
+# issue #906: AgentStudioPort transport over the fusion-agent-studio role HTTP
+# service (studio#921). The four roles (researcher/editor/patch/visual-qa) run
+# as authenticated async jobs: submit (202) -> poll status -> fetch result.
+# Cowork owns no role prompts and performs no direct model completions —
+# cognitive ownership stays with agent-studio per the frozen architecture.
+# Failure paths fail visible: submit errors, poll timeouts and role failures
+# raise; callers degrade via explicit flags, never silently.
 
 from __future__ import annotations
 
-import json
+import asyncio
 import logging
 import os
-from typing import Any
+import time
+from typing import Any, Awaitable, Callable
 
-from fusion_cowork.ai.mlx_client import FusionMLXClient
-from fusion_cowork.ai.nl_parser import extract_json_object
+import httpx
+
 from fusion_cowork.deck_pipeline.ports import AgentStudioPort
-from fusion_cowork.deck_pipeline.sanitize import REFUSAL_RULE
-from fusion_cowork.observability.trace import trace_context
 
 logger = logging.getLogger(__name__)
 
+_DEFAULT_STUDIO_URL = "http://127.0.0.1:11442"  # product-level call (roadmap §6)
 
-def _default_model() -> str:
-    # issue #823: gateway keys may not allow the "default" alias (403 model not
-    # allowed for this key) — prefer the deployed FUSION_MLX_MODEL, fall back
-    # to "default" for dev environments without gateway scoping.
-    return os.environ.get("FUSION_MLX_MODEL", "default").strip() or "default"
-
-
-_RESEARCHER_SYSTEM = (
-    "You are a research agent. Given a topic, produce a JSON dossier with keys: "
-    "facets_required (int), facets_satisfied (int), citations (list of URL strings), "
-    "inline_refs (list of strings), quant_metrics (int), gap_queries (list of strings). "
-    "Respond ONLY with valid JSON, no markdown fences. " + REFUSAL_RULE
-)
-
-_EDITOR_SYSTEM = (
-    "You are a presentation editor agent. Given a user prompt, deck schema, and research "
-    "dossier, produce a JSON DeckAST with key 'slides' (list of slide objects). "
-    "Each slide has slide_id, layout, and content. Respond ONLY with valid JSON. " + REFUSAL_RULE
-)
-
-_PATCH_SYSTEM = (
-    "You are a slide patch agent. Given the current AST, dirty slide IDs, diagnostics, "
-    "and visual defects, produce a JSON array of patch operations. Each operation has "
-    "'op' and relevant fields. Respond ONLY with a valid JSON array."
-)
-
-_VISUAL_QA_SYSTEM = (
-    "You are a visual QA agent. Given slide render metadata, produce a JSON report with "
-    "keys: overall_score (float 0-1), slide_assessments (list of objects with slide_id "
-    "and issues). Respond ONLY with valid JSON."
-)
+# port method -> studio role name -> key holding the payload in the result body
+_ROLE_RESULT_KEYS = {
+    "run_researcher": ("researcher", "dossier"),
+    "plan_ast_chunked": ("editor", "deck"),
+    "generate_slide_patches": ("patch", "operations"),
+    "run_visual_qa": ("visual-qa", "slide_assessments"),
+}
 
 
-def _tokens_from_response(resp) -> int:
-    usage = getattr(resp, "usage", {}) or {}
-    return int(usage.get("total_tokens") or usage.get("completion_tokens") or 0)
+class RoleRunFailed(RuntimeError):
+    # studio reported the role run failed; carries the studio error object
+    def __init__(self, role: str, error: dict[str, Any]):
+        message = str(error.get("message") or error)
+        super().__init__(f"studio role run failed role={role}: {message}")
+        self.role = role
+        self.error = error
 
 
-def _parse_llm_json(content: str) -> Any:
-    text = content.strip()
-    if text.startswith("["):
-        start = text.find("[")
-        depth = 0
-        for i, ch in enumerate(text[start:], start):
-            if ch == "[":
-                depth += 1
-            elif ch == "]":
-                depth -= 1
-                if depth == 0:
-                    return json.loads(text[start : i + 1])
-        raise ValueError("unterminated JSON array in LLM output")
-    text = extract_json_object(text)
-    return json.loads(text)
+class RoleRunTimeout(RuntimeError):
+    def __init__(self, role: str, run_id: str, timeout_s: float):
+        super().__init__(f"studio role run did not finish in {timeout_s:.0f}s role={role} run_id={run_id}")
+        self.role = role
+        self.run_id = run_id
+
+
+def _env_float(name: str, default: str) -> float:
+    raw = os.environ.get(name, "").strip()
+    return float(raw) if raw else float(default)
 
 
 class StudioHttpAdapter(AgentStudioPort):
@@ -81,63 +57,106 @@ class StudioHttpAdapter(AgentStudioPort):
         self,
         base_url: str = "",
         trace_id: str = "",
-        model: str = "",
-        mlx_client: FusionMLXClient | None = None,
+        api_key: str = "",
+        transport: httpx.AsyncBaseTransport | None = None,
+        poll_interval: float = 1.0,
+        role_timeout: float | None = None,
+        image_fetcher: Callable[[str], Awaitable[bytes]] | None = None,
     ):
+        self._base_url = (
+            base_url or os.environ.get("FUSION_AGENT_STUDIO_URL", "").strip() or _DEFAULT_STUDIO_URL
+        ).rstrip("/")
         self._trace_id = trace_id
-        self._model = model or _default_model()
-        # issue #890: deck research/AST prompts run 90-150s on real local-GPU
-        # models — the shared 120s default exhausted the phase budget after
-        # retries. Deck calls get a 600s ceiling, overridable via env.
-        deck_timeout: float | None = None
-        if mlx_client is None:
-            import os as _os
-
-            deck_timeout = float(_os.environ.get("FUSION_DECK_LLM_TIMEOUT", "600"))
-            mlx_client = FusionMLXClient(base_url=base_url or None or _default_mlx_url(), timeout=deck_timeout)
-        self._mlx = mlx_client
+        self._api_key = (api_key or os.environ.get("FUSION_AGENT_STUDIO_API_KEY", "")).strip()
+        self._poll_interval = max(poll_interval, 0.1)
+        # issue #890 heritage: deck role runs are long (research/AST 90-150s on
+        # local-GPU models) — 600s budget, overridable; applies to the whole
+        # submit->result window now that studio owns the model call.
+        self._role_timeout = float(
+            role_timeout if role_timeout is not None else _env_float("FUSION_DECK_ROLE_TIMEOUT", "600")
+        )
+        self._image_fetcher = image_fetcher
+        self._client = httpx.AsyncClient(timeout=max(self._role_timeout, 60.0), transport=transport)
         logger.info(
-            f"StudioHttpAdapter init trace={trace_id[:12] or '-'} model={model}"
-            + (f" timeout={deck_timeout}" if deck_timeout is not None else "")
+            f"StudioHttpAdapter init base={self._base_url} trace={trace_id[:12] or '-'} "
+            f"role_timeout={self._role_timeout:.0f} auth={'key' if self._api_key else 'trusted'}"
         )
 
-    async def _chat(self, *, messages: list[dict[str, Any]], max_tokens: int):
-        if not self._trace_id:
-            return await self._mlx.chat(model=self._model, messages=messages, max_tokens=max_tokens)
-        async with trace_context(self._trace_id):
-            return await self._mlx.chat(model=self._model, messages=messages, max_tokens=max_tokens)
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    def _headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if self._api_key:
+            headers["x-api-key"] = self._api_key
+        if self._trace_id:
+            headers["x-trace-id"] = self._trace_id
+        return headers
+
+    async def _submit(self, role: str, body: dict[str, Any]) -> str:
+        resp = await self._client.post(f"{self._base_url}/v1/roles/{role}/runs", json=body, headers=self._headers())
+        if resp.status_code != 202:
+            raise RuntimeError(
+                f"studio role submit failed role={role} status={resp.status_code} body={resp.text[:200]}"
+            )
+        run_id = str(resp.json().get("run_id") or "")
+        if not run_id:
+            raise RuntimeError(f"studio role submit returned no run_id role={role}")
+        logger.info(f"studio role submitted role={role} run_id={run_id} trace={self._trace_id[:12] or '-'}")
+        return run_id
+
+    async def _wait_result(self, role: str, run_id: str) -> dict[str, Any]:
+        deadline = time.monotonic() + self._role_timeout
+        while True:
+            resp = await self._client.get(f"{self._base_url}/v1/roles/runs/{run_id}", headers=self._headers())
+            if resp.status_code == 200:
+                status = str(resp.json().get("status") or "")
+                if status == "completed":
+                    return await self._fetch_result(role, run_id)
+                if status == "failed":
+                    detail = await self._fetch_result(role, run_id)
+                    raise RoleRunFailed(role, detail.get("error") or {"message": "role run failed"})
+            elif resp.status_code == 404:
+                raise RuntimeError(f"studio role run not found role={role} run_id={run_id}")
+            if time.monotonic() > deadline:
+                raise RoleRunTimeout(role, run_id, self._role_timeout)
+            await asyncio.sleep(self._poll_interval)
+
+    async def _fetch_result(self, role: str, run_id: str) -> dict[str, Any]:
+        resp = await self._client.get(f"{self._base_url}/v1/roles/runs/{run_id}/result", headers=self._headers())
+        if resp.status_code != 200:
+            raise RuntimeError(f"studio role result fetch failed role={role} run_id={run_id} status={resp.status_code}")
+        return resp.json()
+
+    async def _run_role(self, role: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        run_id = await self._submit(role, body)
+        result_body = await self._wait_result(role, run_id)
+        result = result_body.get("result") or {}
+        tokens = int(result.get("total_tokens") or 0)
+        logger.info(f"studio role completed role={role} run_id={run_id} tokens={tokens}")
+        return result, tokens
 
     async def run_researcher(
-        self, job_id: str, prompt: str, gap_queries: list[str] | None = None
+        self, job_id: str, prompt: str, gap_queries: list[str] | None = None, tenant_id: str = ""
     ) -> tuple[dict[str, Any], int]:
         logger.info(f"studio.run_researcher job={job_id} gaps={len(gap_queries or [])}")
-        user_content = prompt
-        if gap_queries:
-            user_content += "\n\nGap queries to address:\n" + "\n".join(f"- {q}" for q in gap_queries)
-        messages = [
-            {"role": "system", "content": _RESEARCHER_SYSTEM},
-            {"role": "user", "content": user_content},
-        ]
-        resp = await self._chat(messages=messages, max_tokens=2048)
-        dossier = _parse_llm_json(resp.content)
-        tokens = _tokens_from_response(resp)
-        logger.info(f"studio.run_researcher job={job_id} tokens={tokens}")
+        body: dict[str, Any] = {"prompt": prompt, "gap_queries": list(gap_queries or [])}
+        # issue #934 privacy fence: tenant_id switches studio retrieval to the
+        # private MCP mode; absent tenant = public bounded search.
+        if tenant_id:
+            body["tenant_id"] = tenant_id
+        result, tokens = await self._run_role(_ROLE_RESULT_KEYS["run_researcher"][0], body)
+        dossier = result.get(_ROLE_RESULT_KEYS["run_researcher"][1]) or {}
         return dossier, tokens
 
     async def plan_ast_chunked(
         self, job_id: str, prompt: str, schema: dict[str, Any], dossier: dict[str, Any] | None
     ) -> tuple[dict[str, Any], int]:
         logger.info(f"studio.plan_ast_chunked job={job_id}")
-        user_content = f"Prompt: {prompt}\n\nSchema: {json.dumps(schema)}\n\nDossier: {json.dumps(dossier or {})}"
-        messages = [
-            {"role": "system", "content": _EDITOR_SYSTEM},
-            {"role": "user", "content": user_content},
-        ]
-        resp = await self._chat(messages=messages, max_tokens=4096)
-        ast = _parse_llm_json(resp.content)
-        tokens = _tokens_from_response(resp)
-        logger.info(f"studio.plan_ast_chunked job={job_id} tokens={tokens}")
-        return ast, tokens
+        body = {"prompt": prompt, "schema": schema, "dossier": dossier or {}}
+        result, tokens = await self._run_role(_ROLE_RESULT_KEYS["plan_ast_chunked"][0], body)
+        deck = result.get(_ROLE_RESULT_KEYS["plan_ast_chunked"][1]) or {}
+        return deck, tokens
 
     async def generate_slide_patches(
         self,
@@ -150,45 +169,60 @@ class StudioHttpAdapter(AgentStudioPort):
         l1_instructions: dict[str, str],
     ) -> tuple[list[dict[str, Any]], int]:
         logger.info(f"studio.generate_slide_patches job={job_id} dirty={len(dirty_slide_ids)}")
-        user_content = json.dumps(
-            {
-                "schema": schema,
-                "current_ast": current_ast,
-                "dirty_slide_ids": dirty_slide_ids,
-                "diagnostics": diagnostics,
-                "visual_defects": visual_defects,
-                "l1_instructions": l1_instructions,
-            }
-        )
-        messages = [
-            {"role": "system", "content": _PATCH_SYSTEM},
-            {"role": "user", "content": user_content},
-        ]
-        resp = await self._chat(messages=messages, max_tokens=4096)
-        ops = _parse_llm_json(resp.content)
-        if isinstance(ops, dict):
-            ops = ops.get("operations") or ops.get("patches") or []
-        tokens = _tokens_from_response(resp)
-        logger.info(f"studio.generate_slide_patches job={job_id} ops={len(ops)} tokens={tokens}")
-        return ops, tokens
+        body = {
+            "schema": schema,
+            "current_ast": current_ast,
+            "dirty_slide_ids": dirty_slide_ids,
+            "gate_findings": diagnostics,
+            "visual_defects": visual_defects,
+            "patch_instructions": l1_instructions,
+        }
+        result, tokens = await self._run_role(_ROLE_RESULT_KEYS["generate_slide_patches"][0], body)
+        operations = result.get(_ROLE_RESULT_KEYS["generate_slide_patches"][1]) or []
+        if isinstance(operations, dict):
+            operations = operations.get("operations") or operations.get("patches") or []
+        return list(operations), tokens
 
-    async def run_visual_qa(self, job_id: str, renders: list[dict[str, Any]]) -> tuple[dict[str, Any], int]:
+    async def run_visual_qa(
+        self,
+        job_id: str,
+        renders: list[dict[str, Any]],
+        image_fetcher: Callable[[str], Awaitable[bytes]] | None = None,
+    ) -> tuple[dict[str, Any], int]:
         logger.info(f"studio.run_visual_qa job={job_id} renders={len(renders)}")
-        user_content = json.dumps({"renders": renders})
-        messages = [
-            {"role": "system", "content": _VISUAL_QA_SYSTEM},
-            {"role": "user", "content": user_content},
-        ]
-        resp = await self._chat(messages=messages, max_tokens=2048)
-        report = _parse_llm_json(resp.content)
-        tokens = _tokens_from_response(resp)
-        logger.info(f"studio.run_visual_qa job={job_id} tokens={tokens}")
-        return report, tokens
+        fetcher = image_fetcher or self._image_fetcher
+        slides = []
+        for render in renders:
+            slide_id = str(render.get("slide_id") or "")
+            if not slide_id:
+                continue
+            slides.append({"slide_id": slide_id, "image_b64": await self._render_image_b64(render, fetcher)})
+        if not slides:
+            raise RuntimeError(f"studio visual-qa requires at least one render with slide_id job={job_id}")
+        body = {"slides": slides}
+        result, tokens = await self._run_role(_ROLE_RESULT_KEYS["run_visual_qa"][0], body)
+        keyed = result.get(_ROLE_RESULT_KEYS["run_visual_qa"][1]) or {}
+        # studio returns assessments keyed by slide_id; the harness gate
+        # consumes the list shape with slide_id present on each item.
+        if isinstance(keyed, dict):
+            assessments = []
+            for slide_id, assessment in keyed.items():
+                item = dict(assessment) if isinstance(assessment, dict) else {"assessment": assessment}
+                item.setdefault("slide_id", slide_id)
+                assessments.append(item)
+        else:
+            assessments = list(keyed)
+        return {"slide_assessments": assessments}, tokens
 
+    async def _render_image_b64(self, render: dict[str, Any], fetcher: Callable[[str], Awaitable[bytes]] | None) -> str:
+        import base64
 
-def _default_mlx_url() -> str:
-    import os
-
-    # issue #843: gateway OpenAI surface lives under /v1 — FusionMLXClient
-    # appends only /chat/completions, so a bare gateway root yields 404 "no route".
-    return os.environ.get("FUSION_MLX_URL", "http://127.0.0.1:11432/v1")
+        if render.get("image_b64"):
+            return str(render["image_b64"])
+        uri = str(render.get("image_uri") or "")
+        if not uri:
+            raise RuntimeError(f"render for slide {render.get('slide_id')} has neither image_b64 nor image_uri")
+        if fetcher is None:
+            raise RuntimeError("no image fetcher attached; cannot resolve render image_uri")
+        raw = await fetcher(uri)
+        return base64.b64encode(raw).decode("ascii")

@@ -82,7 +82,7 @@ TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "write_slides",
-            "description": "Create a real .pptx file. Input is JSON: [{\"title\": str, \"lines\": [str]}]. Call it when the user approves a deck draft you have shown.",
+            "description": 'Create a real .pptx file. Input is JSON: [{"title": str, "lines": [str]}]. Call it when the user approves a deck draft you have shown.',
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -249,7 +249,7 @@ class OfficeChatAgentNode(BaseNode):
             if not reply:
                 reply = resp.content or ""
             for i, tc in enumerate(resp.tool_calls):
-                fn = (tc.get("function") or {})
+                fn = tc.get("function") or {}
                 tool_name = str(fn.get("name") or "")
                 try:
                     args = json.loads(fn.get("arguments") or "{}")
@@ -260,9 +260,17 @@ class OfficeChatAgentNode(BaseNode):
                 result_payload = await self._run_tool(params, tool_name, args)
                 ok = result_payload.get("ok") is True
                 if ok and tool_name in ("write_document", "fill_document"):
-                    artifact = {"kind": "docx", "path": result_payload.get("output_path", ""), "sha256": result_payload.get("sha256", "")}
+                    artifact = {
+                        "kind": "docx",
+                        "path": result_payload.get("output_path", ""),
+                        "sha256": result_payload.get("sha256", ""),
+                    }
                 if ok and tool_name == "write_slides":
-                    artifact = {"kind": "pptx", "path": result_payload.get("output_path", ""), "sha256": result_payload.get("sha256", "")}
+                    artifact = {
+                        "kind": "pptx",
+                        "path": result_payload.get("output_path", ""),
+                        "sha256": result_payload.get("sha256", ""),
+                    }
                 tool_trace.append(
                     {
                         "tool": tool_name,
@@ -327,10 +335,14 @@ class OfficeChatAgentNode(BaseNode):
                     resp = await client.post(f"{base}/v1/docx/write", data={"markdown": markdown})
                     if resp.status_code != 200:
                         return {"ok": False, "error": f"docx/write {resp.status_code}: {resp.text[:200]}"}
-                    bad = self._doc_response(resp, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx/write")
+                    bad = self._doc_response(
+                        resp, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx/write"
+                    )
                     if bad:
                         return bad
-                    out_path = _write_output(await self._write_output_path(args, "chat-document.docx"), resp.content, "chat-document.docx")
+                    out_path = _write_output(
+                        await self._write_output_path(args, "chat-document.docx"), resp.content, "chat-document.docx"
+                    )
                     return {
                         "ok": True,
                         "output_path": out_path,
@@ -356,10 +368,14 @@ class OfficeChatAgentNode(BaseNode):
                     )
                     if resp.status_code != 200:
                         return {"ok": False, "error": f"docx/fill {resp.status_code}: {resp.text[:200]}"}
-                    bad = self._doc_response(resp, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx/fill")
+                    bad = self._doc_response(
+                        resp, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx/fill"
+                    )
                     if bad:
                         return bad
-                    out_path = _write_output(await self._write_output_path(args, "chat-filled.docx"), resp.content, "chat-filled.docx")
+                    out_path = _write_output(
+                        await self._write_output_path(args, "chat-filled.docx"), resp.content, "chat-filled.docx"
+                    )
                     unfilled = [p for p in resp.headers.get("X-Office-Unfilled", "").split(",") if p]
                     return {
                         "ok": True,
@@ -397,10 +413,14 @@ class OfficeChatAgentNode(BaseNode):
                     resp = await client.post(f"{base}/v1/pptx/write", data={"slides": slides_raw})
                     if resp.status_code != 200:
                         return {"ok": False, "error": f"pptx/write {resp.status_code}: {resp.text[:200]}"}
-                    bad = self._doc_response(resp, "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx/write")
+                    bad = self._doc_response(
+                        resp, "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx/write"
+                    )
                     if bad:
                         return bad
-                    out_path = _write_output(await self._write_output_path(args, "chat-slides.pptx"), resp.content, "chat-slides.pptx")
+                    out_path = _write_output(
+                        await self._write_output_path(args, "chat-slides.pptx"), resp.content, "chat-slides.pptx"
+                    )
                     return {
                         "ok": True,
                         "output_path": out_path,

@@ -27,6 +27,10 @@ PACKAGE_ROOT = Path(__file__).resolve().parent.parent / "fusion_cowork"
 # product-level rationale for each site (classified in issue #494 Part C,
 # PR #501; re-verified against the 2026-11-18 kernel capability audit).
 _CLASSIFIED_SITES = {
+    "deck_pipeline/adapters/studio_http.py": (
+        "deck pipeline consumes the agent-studio role HTTP service (studio#921, "
+        "issue #906) — role prompts/model selection live in the agent-studio daemon"
+    ),
     "capabilities/catalog.py": (
         "capability discovery lists agent-studio-side entities (graphs/agents) — "
         "the catalog lives in the agent-studio daemon"

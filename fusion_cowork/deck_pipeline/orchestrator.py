@@ -231,7 +231,11 @@ class DeckOrchestrator:
                 return JobState.DELIVERED_DEGRADED
         try:
             try:
-                vlm_report, tokens = await self._studio.run_visual_qa(state.job_id, state.pending_previews)
+                vlm_report, tokens = await self._studio.run_visual_qa(
+                    state.job_id,
+                    state.pending_previews,
+                    image_fetcher=getattr(self._office, "fetch_render_bytes", None),
+                )
                 state.used_tokens += tokens
             except Exception as exc:
                 logger.warning(f"deck VLM unavailable: job={state.job_id} error={exc}")

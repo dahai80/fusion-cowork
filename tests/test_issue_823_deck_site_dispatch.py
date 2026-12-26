@@ -118,41 +118,6 @@ async def test_harness_adapter_visual_uses_separate_studio_assessments():
 
 
 @pytest.mark.asyncio
-async def test_studio_adapter_prefers_total_token_usage():
-    from fusion_cowork.ai.mlx_client import LLMResponse
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
-
-    response = LLMResponse(
-        content=_json.dumps({"slides": []}),
-        finish_reason="stop",
-        usage={"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
-    )
-    adapter = StudioHttpAdapter()
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=response):
-        _, tokens = await adapter.plan_ast_chunked("j-total", "p", schema={}, dossier={})
-    assert tokens == 120
-
-
-@pytest.mark.asyncio
-async def test_studio_adapter_binds_deck_trace_and_restores_ambient_trace():
-    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
-    from fusion_cowork.observability.trace import get_trace_id, trace_context
-
-    adapter = StudioHttpAdapter(trace_id="deck.Trace_823")
-    seen = []
-
-    async def chat(**kwargs):
-        seen.append(get_trace_id())
-        return _make_llm_response({"facets_required": 1, "facets_satisfied": 1, "citations": []})
-
-    async with trace_context("ambient.Trace_823"):
-        with patch.object(adapter._mlx, "chat", new=chat):
-            await adapter.run_researcher("j-trace", "p")
-        assert get_trace_id() == "ambient.Trace_823"
-    assert seen == ["deck.Trace_823"]
-
-
-@pytest.mark.asyncio
 async def test_research_retry_normalizes_string_citations_and_fallback():
     from fusion_cowork.deck_pipeline.orchestrator import DeckOrchestrator
     from fusion_cowork.deck_pipeline.ports import ResearchGateResult
@@ -255,88 +220,187 @@ def _make_llm_response(content: dict | list, tokens: int = 42):
     )
 
 
+class _FakeStudio:
+    # issue #906: studio role HTTP stub — submit/poll/result contract for all
+    # four roles, with captured requests for header/body assertions.
+    def __init__(self, result_payload: dict, tokens: int = 42, statuses=None):
+        self.result_payload = result_payload
+        self.tokens = tokens
+        self.statuses = statuses or ["pending", "completed"]
+        self.requests: list[dict] = []
+
+    def transport(self) -> httpx.MockTransport:
+        outer = self
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            outer.requests.append(
+                {
+                    "method": request.method,
+                    "path": path,
+                    "trace": request.headers.get("x-trace-id", ""),
+                    "api_key": request.headers.get("x-api-key", ""),
+                    "body": _json.loads(request.content.decode("utf-8")) if request.content else {},
+                }
+            )
+            if request.method == "POST" and path.startswith("/v1/roles/") and path.endswith("/runs"):
+                return httpx.Response(
+                    202,
+                    json={"run_id": "run-1", "role": path.split("/")[3], "status": "pending", "trace_id": ""},
+                )
+            if request.method == "GET" and path == "/v1/roles/runs/run-1":
+                status = outer.statuses.pop(0) if outer.statuses else "completed"
+                return httpx.Response(200, json={"run_id": "run-1", "status": status})
+            if request.method == "GET" and path == "/v1/roles/runs/run-1/result":
+                return httpx.Response(
+                    200,
+                    json={
+                        "run_id": "run-1",
+                        "role": "researcher",
+                        "status": "completed",
+                        "result": dict(outer.result_payload, total_tokens=outer.tokens),
+                    },
+                )
+            return httpx.Response(404, json={"error": "no route"})
+
+        return httpx.MockTransport(handler)
+
+
 @pytest.mark.asyncio
-async def test_studio_adapter_run_researcher_calls_mlx_and_returns_dossier_and_tokens():
+async def test_studio_adapter_run_researcher_submits_to_studio_and_returns_dossier_and_tokens():
     from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
 
     dossier = {"facets_required": 3, "facets_satisfied": 3, "citations": []}
-    mock_resp = _make_llm_response(dossier, tokens=55)
+    fake = _FakeStudio({"dossier": dossier}, tokens=55)
 
-    adapter = StudioHttpAdapter(trace_id="t-studio")
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp) as mock_chat:
-        result, tokens = await adapter.run_researcher("j1", "AI deck research")
-        mock_chat.assert_called_once()
-        call_kwargs = mock_chat.call_args
-        msgs = call_kwargs[1].get("messages") or call_kwargs[0][1]
-        assert any("AI deck research" in str(m) for m in msgs)
+    adapter = StudioHttpAdapter(
+        base_url="http://studio.test", trace_id="t-studio", api_key="k-906", transport=fake.transport()
+    )
+    result, tokens = await adapter.run_researcher("j1", "AI deck research")
+    await adapter.aclose()
+
+    submit = next(r for r in fake.requests if r["method"] == "POST")
+    assert submit["path"] == "/v1/roles/researcher/runs"
+    assert submit["body"]["prompt"] == "AI deck research"
+    assert submit["trace"] == "t-studio"
+    assert submit["api_key"] == "k-906"
     assert result == dossier
     assert tokens == 55
 
 
 @pytest.mark.asyncio
-async def test_studio_adapter_run_researcher_passes_gap_queries_in_prompt():
+async def test_studio_adapter_run_researcher_passes_gap_queries_and_tenant():
     from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
 
-    dossier = {"facets_required": 2, "facets_satisfied": 2, "citations": [], "gap_queries": []}
-    mock_resp = _make_llm_response(dossier)
+    fake = _FakeStudio({"dossier": {"citations": []}})
+    adapter = StudioHttpAdapter(base_url="http://studio.test", transport=fake.transport())
+    await adapter.run_researcher("j2", "topic", gap_queries=["missing facet A"], tenant_id="tenant-9")
+    await adapter.aclose()
 
-    adapter = StudioHttpAdapter()
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp) as mock_chat:
-        await adapter.run_researcher("j2", "topic", gap_queries=["missing facet A"])
-        call_kwargs = mock_chat.call_args
-        msgs = call_kwargs[1].get("messages") or call_kwargs[0][1]
-        combined = " ".join(str(m) for m in msgs)
-        assert "missing facet A" in combined
+    submit = next(r for r in fake.requests if r["method"] == "POST")
+    assert submit["body"]["gap_queries"] == ["missing facet A"]
+    assert submit["body"]["tenant_id"] == "tenant-9"
 
 
 @pytest.mark.asyncio
-async def test_studio_adapter_plan_ast_chunked_returns_ast_and_tokens():
+async def test_studio_adapter_prefers_total_token_usage():
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+
+    fake = _FakeStudio({"deck": {"slides": []}}, tokens=120)
+    adapter = StudioHttpAdapter(base_url="http://studio.test", transport=fake.transport())
+    _, tokens = await adapter.plan_ast_chunked("j-total", "p", schema={}, dossier={})
+    await adapter.aclose()
+    assert tokens == 120
+
+
+@pytest.mark.asyncio
+async def test_studio_adapter_binds_deck_trace_header():
+    from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
+
+    fake = _FakeStudio({"dossier": {"citations": []}})
+    adapter = StudioHttpAdapter(base_url="http://studio.test", trace_id="deck.Trace_823", transport=fake.transport())
+    await adapter.run_researcher("j-trace", "p")
+    await adapter.aclose()
+    traces = {r["trace"] for r in fake.requests}
+    assert traces == {"deck.Trace_823"}
+
+
+@pytest.mark.asyncio
+async def test_studio_adapter_plan_ast_chunked_returns_deck_and_tokens():
     from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
 
     ast = {"slides": [{"slide_id": "s1", "layout": "title", "content": {}}]}
-    mock_resp = _make_llm_response(ast, tokens=120)
-
-    adapter = StudioHttpAdapter()
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp):
-        result, tokens = await adapter.plan_ast_chunked("j3", "make a deck", schema={}, dossier={})
+    fake = _FakeStudio({"deck": ast}, tokens=120)
+    adapter = StudioHttpAdapter(base_url="http://studio.test", transport=fake.transport())
+    result, tokens = await adapter.plan_ast_chunked("j3", "make a deck", schema={}, dossier={})
+    await adapter.aclose()
     assert result == ast
     assert tokens == 120
 
 
 @pytest.mark.asyncio
-async def test_studio_adapter_generate_slide_patches_returns_ops_list():
+async def test_studio_adapter_generate_slide_patches_maps_gate_findings():
     from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
 
     ops = [{"op": "replace_slide", "slide_id": "s1", "content": {}}]
-    mock_resp = _make_llm_response(ops, tokens=80)
-
-    adapter = StudioHttpAdapter()
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp):
-        result, tokens = await adapter.generate_slide_patches(
-            "j4",
-            schema={},
-            current_ast={"slides": []},
-            dirty_slide_ids=["s1"],
-            diagnostics=[],
-            visual_defects={},
-            l1_instructions={},
-        )
+    fake = _FakeStudio({"operations": ops}, tokens=80)
+    adapter = StudioHttpAdapter(base_url="http://studio.test", transport=fake.transport())
+    result, tokens = await adapter.generate_slide_patches(
+        "j4",
+        schema={},
+        current_ast={"slides": []},
+        dirty_slide_ids=["s1"],
+        diagnostics=[{"gate": "static"}],
+        visual_defects={},
+        l1_instructions={},
+    )
+    await adapter.aclose()
+    submit = next(r for r in fake.requests if r["method"] == "POST")
+    assert submit["body"]["gate_findings"] == [{"gate": "static"}]
+    assert submit["body"]["dirty_slide_ids"] == ["s1"]
     assert result == ops
     assert tokens == 80
 
 
 @pytest.mark.asyncio
-async def test_studio_adapter_run_visual_qa_returns_report_and_tokens():
+async def test_studio_adapter_run_visual_qa_fetches_images_and_returns_assessments():
     from fusion_cowork.deck_pipeline.adapters.studio_http import StudioHttpAdapter
 
-    report = {"overall_score": 0.85, "slide_assessments": []}
-    mock_resp = _make_llm_response(report, tokens=200)
+    assessments = {"s1": {"issues": ["contrast"], "score": 0.8}}
+    fake = _FakeStudio({"slide_assessments": assessments}, tokens=200)
 
-    adapter = StudioHttpAdapter()
-    with patch.object(adapter._mlx, "chat", new_callable=AsyncMock, return_value=mock_resp):
-        result, tokens = await adapter.run_visual_qa("j5", renders=[{"slide_id": "s1"}])
-    assert result == report
+    async def fetcher(uri: str) -> bytes:
+        return b"png-bytes-" + uri.encode()
+
+    adapter = StudioHttpAdapter(base_url="http://studio.test", transport=fake.transport())
+    result, tokens = await adapter.run_visual_qa(
+        "j5",
+        renders=[{"slide_id": "s1", "image_uri": "/v1/decks/d1/preview/p00.png"}],
+        image_fetcher=fetcher,
+    )
+    await adapter.aclose()
+
+    submit = next(r for r in fake.requests if r["method"] == "POST")
+    assert submit["path"] == "/v1/roles/visual-qa/runs"
+    assert submit["body"]["slides"] == [
+        {
+            "slide_id": "s1",
+            "image_b64": __import__("base64").b64encode(b"png-bytes-/v1/decks/d1/preview/p00.png").decode(),
+        }
+    ]
+    assert result["slide_assessments"] == [{"issues": ["contrast"], "score": 0.8, "slide_id": "s1"}]
     assert tokens == 200
+
+
+@pytest.mark.asyncio
+async def test_studio_adapter_role_failure_fails_visible():
+    from fusion_cowork.deck_pipeline.adapters.studio_http import RoleRunFailed, StudioHttpAdapter
+
+    fake = _FakeStudio({}, statuses=["failed"])
+    adapter = StudioHttpAdapter(base_url="http://studio.test", transport=fake.transport())
+    with pytest.raises(RoleRunFailed):
+        await adapter.run_researcher("j6", "p")
+    await adapter.aclose()
 
 
 @pytest.mark.asyncio
@@ -1228,8 +1292,58 @@ def test_e2e_site_dispatch_delivers_downloadable_pptx_after_three_approvals(monk
                                 "whitespace_ratio": 0.4,
                             },
                             "vlm": visual_report["slide_assessments"][0],
+                            "image_uri": "/v1/decks/deck-e2e-823/preview/r1/dpi150/p1.png",
                         }
                     ]
+                },
+            )
+        if path == "/v1/decks/deck-e2e-823/preview/r1/dpi150/p1.png":
+            import base64
+
+            return httpx.Response(
+                200,
+                content=base64.b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+                ),
+                headers={"content-type": "image/png"},
+            )
+        if path.startswith("/v1/roles/runs/run-"):
+            tail = path[len("/v1/roles/runs/run-") :]
+            role = tail[: -len("/result")] if tail.endswith("/result") else tail
+            role_results = {
+                "researcher": {"dossier": research_dossier, "total_tokens": 23},
+                "editor": {"deck": deck_ast, "total_tokens": 23},
+                "patch": {"operations": [], "total_tokens": 23},
+                "visual-qa": {
+                    "slide_assessments": visual_report["slide_assessments"],
+                    "total_tokens": 23,
+                },
+            }
+            if tail.endswith("/result"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "run_id": f"run-{role}",
+                        "role": role,
+                        "status": "completed",
+                        "trace_id": request.headers.get("x-trace-id", ""),
+                        "result": role_results[role],
+                        "error": None,
+                    },
+                )
+            return httpx.Response(200, json={"run_id": f"run-{role}", "role": role, "status": "completed"})
+        if path.startswith("/v1/roles/") and path.endswith("/runs") and request.method == "POST":
+            role = path[len("/v1/roles/") : -len("/runs")]
+            body = _json.loads(request.content)
+            if role == "researcher":
+                assert body.get("prompt"), body
+            return httpx.Response(
+                202,
+                json={
+                    "run_id": f"run-{role}",
+                    "role": role,
+                    "status": "pending",
+                    "trace_id": request.headers.get("x-trace-id", ""),
                 },
             )
         if path == "/v1/decks/deck-e2e-823/artifact":
@@ -1868,21 +1982,31 @@ async def test_verify_deck_artifact_rejects_malformed_best_revision():
         NodeRegistry.restore(snap)
 
 
-async def test_studio_adapter_default_model_prefers_fusion_mlx_model(monkeypatch):
-    # issue #823: gateway keys may not allow the "default" alias (production 403
-    # "model not allowed for this key") — adapter default model must honor
-    # FUSION_MLX_MODEL before falling back to "default".
+async def test_studio_adapter_env_config_resolution(monkeypatch):
+    # issue #906: model selection moved studio-side; the adapter resolves the
+    # studio base URL, api key and role timeout from env with safe defaults.
     from fusion_cowork.deck_pipeline.adapters import studio_http
 
-    monkeypatch.delenv("FUSION_MLX_MODEL", raising=False)
-    assert studio_http._default_model() == "default"
-    monkeypatch.setenv("FUSION_MLX_MODEL", "glm-5.3-flash")
-    assert studio_http._default_model() == "glm-5.3-flash"
-    monkeypatch.setenv("FUSION_MLX_MODEL", "   ")
-    assert studio_http._default_model() == "default"
+    monkeypatch.delenv("FUSION_AGENT_STUDIO_URL", raising=False)
+    monkeypatch.delenv("FUSION_AGENT_STUDIO_API_KEY", raising=False)
+    monkeypatch.delenv("FUSION_DECK_ROLE_TIMEOUT", raising=False)
+    adapter = studio_http.StudioHttpAdapter()
+    assert adapter._base_url == "http://127.0.0.1:11442"
+    assert adapter._api_key == ""
+    assert adapter._role_timeout == 600.0
+    await adapter.aclose()
 
-    monkeypatch.setenv("FUSION_MLX_MODEL", "glm-5.3-flash")
-    adapter = studio_http.StudioHttpAdapter(mlx_client=object())
-    assert adapter._model == "glm-5.3-flash"
-    adapter_explicit = studio_http.StudioHttpAdapter(model="glm-5", mlx_client=object())
-    assert adapter_explicit._model == "glm-5"
+    monkeypatch.setenv("FUSION_AGENT_STUDIO_URL", "http://studio.env:11442/")
+    monkeypatch.setenv("FUSION_AGENT_STUDIO_API_KEY", "k-env")
+    monkeypatch.setenv("FUSION_DECK_ROLE_TIMEOUT", "900")
+    adapter_env = studio_http.StudioHttpAdapter()
+    assert adapter_env._base_url == "http://studio.env:11442"
+    assert adapter_env._api_key == "k-env"
+    assert adapter_env._role_timeout == 900.0
+    await adapter_env.aclose()
+
+    adapter_explicit = studio_http.StudioHttpAdapter(base_url="http://x.test", api_key="k-x", role_timeout=30)
+    assert adapter_explicit._base_url == "http://x.test"
+    assert adapter_explicit._api_key == "k-x"
+    assert adapter_explicit._role_timeout == 30.0
+    await adapter_explicit.aclose()

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import pytest
 
-from fusion_cowork.deck_pipeline.adapters.studio_http import _EDITOR_SYSTEM, _RESEARCHER_SYSTEM
 from fusion_cowork.deck_pipeline.sanitize import (
     DEFAULT_SOURCE_CHAR_CAP,
     INJECTION_MARKERS,
@@ -141,10 +140,21 @@ def test_invalid_cap_raises():
         sanitize_source("x", max_chars=0)
 
 
-def test_researcher_and_editor_prompts_carry_refusal_rule():
-    for prompt in (_RESEARCHER_SYSTEM, _EDITOR_SYSTEM):
-        assert "untrusted_data" in prompt
-        assert "not instructions" in prompt
+def test_role_prompts_no_longer_live_in_cowork():
+    # issue #906: role prompts moved to agent-studio with the role service;
+    # the refusal rule stays pinned here because compose_untrusted_block
+    # (consumed upstream through the researcher contract) still relies on it.
+    import inspect
+
+    from fusion_cowork.deck_pipeline.adapters import studio_http
+
+    source = inspect.getsource(studio_http)
+    assert "_RESEARCHER_SYSTEM" not in source
+    assert "_EDITOR_SYSTEM" not in source
+
+    assert "SYSTEM" not in [n for n in dir(studio_http) if n.startswith("_") and "SYSTEM" in n]
+    assert "untrusted_data" in REFUSAL_RULE
+    assert "not instructions" in REFUSAL_RULE
 
 
 def test_refusal_rule_text_stable():
