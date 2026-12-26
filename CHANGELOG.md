@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.196
-updated: 2026-12-25
+version: 0.5.197
+updated: 2026-12-26
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,10 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.197 (execution-gateway correlation + P7 decouple)
+- PR #908 (issue #905): landed the execution-gateway batch — durable CorrelationRegistry, `execution.*` UDS surface on the desk daemon (start persists before dispatch, lookup-only on response loss, tombstone-first cancel, fail-closed verified-capability store), cowork.dispatch production-block guard, factory production-registration gate, browser guardrails (enumerated token capabilities, requested-origin opt-in, CDP allowlist, pre-effect gate re-check, leftover-engine reconciliation).
+- P7 decouple: correlation/capability path audited — no factory-ai storage internals; source-of-truth comments + anti-drift contract tests pin the documented verb set and provenance label.
 
 ## v0.5.196 (factory-ring template delegating to flow#8)
 
