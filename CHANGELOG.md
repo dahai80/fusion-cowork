@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.198
+version: 0.5.199
 updated: 2026-12-26
 owner: "@dahai"
 source_of_truth:
@@ -16,6 +16,13 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.199 (deck identity + cancellation contract hardening)
+
+- Run cancellation is now an explicit, observable contract: `RunRegistry.cancel` returns `not_found` / `terminal` / `requested` (idempotent), records expose a `cancel_state` lifecycle (`requested` -> `cancelled` / `partially_cancelled` / `failed`), and `POST /api/runs/{id}/cancel` maps 404 / 409 / 200.
+- Pre-start cancel race fixed: cancelling before the executor coroutine was first scheduled no longer leaves the run record stuck in `running` (guarded spawn wrapper).
+- Studio role runs cascade cancellation on upstream task cancellation (not just wall-timeout), so no role task keeps burning tokens after the caller gave up.
+- Deck job state carries the tenant/owner/site-job identity chain; the web run-create endpoint resolves identity only from the authenticated transport contract (gateway headers + identity JWT) and overwrites body-supplied claims.
 
 ## v0.5.198 (deck pipeline on agent-studio role service)
 
