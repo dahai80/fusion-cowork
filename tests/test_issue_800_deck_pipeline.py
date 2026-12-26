@@ -108,7 +108,7 @@ class FakeStudio:
         self.patch_calls.append(copy.deepcopy(kwargs))
         return [{"op": "replace_slide", "slide_id": "s1"}], 10
 
-    async def run_visual_qa(self, job_id, renders):
+    async def run_visual_qa(self, job_id, renders, image_fetcher=None):
         self.calls.append(("run_visual_qa", job_id))
         return {"pages": [{"slide_id": "s1", "score": 4.5}]}, 10
 

@@ -39,7 +39,7 @@ class OfficeMCPPort(Protocol):
 
 class AgentStudioPort(Protocol):
     async def run_researcher(
-        self, job_id: str, prompt: str, gap_queries: list[str] | None = None
+        self, job_id: str, prompt: str, gap_queries: list[str] | None = None, tenant_id: str = ""
     ) -> tuple[dict[str, Any], int]: ...
     async def plan_ast_chunked(
         self, job_id: str, prompt: str, schema: dict[str, Any], dossier: dict[str, Any] | None
@@ -54,7 +54,12 @@ class AgentStudioPort(Protocol):
         visual_defects: dict[str, list[str]],
         l1_instructions: dict[str, str],
     ) -> tuple[list[dict[str, Any]], int]: ...
-    async def run_visual_qa(self, job_id: str, renders: list[dict[str, Any]]) -> tuple[dict[str, Any], int]: ...
+    async def run_visual_qa(
+        self,
+        job_id: str,
+        renders: list[dict[str, Any]],
+        image_fetcher: Any = None,
+    ) -> tuple[dict[str, Any], int]: ...
 
 
 class HarnessGatePort(Protocol):

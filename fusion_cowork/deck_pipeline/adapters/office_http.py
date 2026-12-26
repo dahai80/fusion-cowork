@@ -200,6 +200,16 @@ class OfficeHttpAdapter(OfficeMCPPort):
         logger.info(f"office.get_manifest job={job_id} deck={deck_id}")
         return await _manifest(self._client, self._base_url, deck_id, self._trace_id)
 
+    async def fetch_render_bytes(self, uri: str) -> bytes:
+        # issue #906: studio visual-qa needs slide PNGs; preview renders carry
+        # relative image_uri values on the same office origin. Absolute URLs
+        # pass through untouched; relative ones resolve against the base URL.
+        url = uri if uri.startswith("http://") or uri.startswith("https://") else f"{self._base_url}{uri}"
+        logger.info(f"office.fetch_render uri={uri[:120]}")
+        resp = await self._client.get(url, headers=_headers(self._trace_id))
+        resp.raise_for_status()
+        return resp.content
+
     async def download_artifact(self, deck_id: str, revision: int | None = None) -> bytes:
         logger.info(f"office.download_artifact deck={deck_id} revision={revision or 'latest'}")
         return await _artifact(self._client, self._base_url, deck_id, self._trace_id, revision)

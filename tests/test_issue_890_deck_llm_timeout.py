@@ -2,8 +2,9 @@
 
 Real research prompts on local GPU models (Qwen4-35B) take 90-150s per call;
 three 120s timeouts exhaust the 180s deck phase budget. FusionMLXClient gets
-a FUSION_MLX_TIMEOUT env override, and StudioHttpAdapter passes a deck-grade
-timeout (FUSION_DECK_LLM_TIMEOUT, default 600s).
+a FUSION_MLX_TIMEOUT env override. Since issue #906 the studio adapter calls
+the agent-studio role HTTP service, so the deck-grade ceiling applies to the
+whole submit->result window: FUSION_DECK_ROLE_TIMEOUT (default 600s).
 """
 
 from __future__ import annotations
@@ -36,14 +37,14 @@ def test_client_timeout_invalid_env_falls_back(monkeypatch):
     assert client.timeout == 120.0
 
 
-def test_deck_adapter_default_timeout_600(monkeypatch):
-    monkeypatch.delenv("FUSION_DECK_LLM_TIMEOUT", raising=False)
+def test_deck_adapter_default_role_timeout_600(monkeypatch):
+    monkeypatch.delenv("FUSION_DECK_ROLE_TIMEOUT", raising=False)
     monkeypatch.delenv("FUSION_MLX_TIMEOUT", raising=False)
-    adapter = StudioHttpAdapter(base_url="http://test/v1")
-    assert adapter._mlx.timeout == 600.0
+    adapter = StudioHttpAdapter(base_url="http://test")
+    assert adapter._role_timeout == 600.0
 
 
-def test_deck_adapter_timeout_env_override(monkeypatch):
-    monkeypatch.setenv("FUSION_DECK_LLM_TIMEOUT", "900")
-    adapter = StudioHttpAdapter(base_url="http://test/v1")
-    assert adapter._mlx.timeout == 900.0
+def test_deck_adapter_role_timeout_env_override(monkeypatch):
+    monkeypatch.setenv("FUSION_DECK_ROLE_TIMEOUT", "900")
+    adapter = StudioHttpAdapter(base_url="http://test")
+    assert adapter._role_timeout == 900.0
