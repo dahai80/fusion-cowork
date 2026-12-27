@@ -123,6 +123,17 @@ class DeckOrchestrator:
         )
         state.used_tokens += tokens
         state.research_dossier = self._merge_dossier(state.research_dossier, dossier)
+        # issue #935: ground the fact verifier with real page excerpts for the
+        # citations the researcher just produced (bounded, failure-tolerant).
+        try:
+            from .verify import fetch_source_excerpts
+
+            excerpts = await fetch_source_excerpts(state.research_dossier)
+            if excerpts:
+                seen = {entry.get("url") for entry in state.source_corpus}
+                state.source_corpus.extend(e for e in excerpts if e.get("url") not in seen)
+        except Exception as exc:
+            logger.warning(f"deck source excerpt fetch skipped: job={state.job_id} error={exc}")
         return JobState.GATE_RESEARCH
 
     async def _on_gate_research(self, state: DeckJobState) -> JobState:
@@ -156,6 +167,19 @@ class DeckOrchestrator:
             return JobState.FAILED_SAFE
         state.current_ast = ast
         state.dirty_slide_ids = [str(s["slide_id"]) for s in ast["slides"]]
+        # issue #935: deterministic external fact verification — every numeric
+        # claim in the AST is checked against the retrieved source corpus.
+        # High unverifiable ratio on a grounded corpus is flagged honestly;
+        # an empty corpus (offline retrieval) skips flagging to avoid noise.
+        try:
+            from .verify import verify_ast
+
+            report = verify_ast(ast, state.research_dossier, state.source_corpus)
+            state.verification = report
+            if report["corpus_chars"] > 0 and report["total_claims"] >= 4 and report["unverified_ratio"] > 0.5:
+                self._flag(state, "L3_UNVERIFIED_CLAIMS_HIGH")
+        except Exception as exc:
+            logger.warning(f"deck fact verification skipped: job={state.job_id} error={exc}")
         return JobState.COMPILING
 
     @staticmethod
