@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Any, Dict, List
 
 from fusion_cowork.observability.trace import get_trace_id
@@ -32,11 +33,23 @@ class MCPToolRegistry:
 
     def _retrieval_private_client(self):
         # issue #829: private source = fusion-rag KB when reachable; None keeps
-        # the searcher private-empty (public-only deploys never fabricate hits)
+        # the searcher private-empty (public-only deploys never fabricate hits).
+        # issue #935: KBClient.search requires kb_id; adapt the signature and
+        # never let a private-leg failure break the public retrieval response.
         try:
             from ..ai.mlx_client import KBClient
 
-            return KBClient()
+            kb_id = os.environ.get("FUSION_RETRIEVAL_KB_ID", "default")
+            client = KBClient()
+
+            async def _private_search(query: str) -> list[dict[str, Any]]:
+                try:
+                    return await client.search(kb_id, query)
+                except Exception as exc:
+                    logger.warning(f"retrieval private search failed: {exc}")
+                    return []
+
+            return _private_search
         except Exception as exc:
             logger.warning(f"retrieval private client unavailable: {exc}")
             return None
