@@ -22,6 +22,9 @@ source_of_truth:
 
 # 🧹 Fusion-Cowork
 
+
+Part of the **Fusion** ecosystem: local-first AI infrastructure for Apple Silicon. 🧹 Fusion-Cowork — Local-first, zero-code desktop automation platform for macOS Apple Silicon. 100% offline, AI-powered via fusion-mlx. Explore the full stack on the [dahai80 GitHub profile](https://github.com/dahai80).
+<!-- readme-search-keywords -->
 **Local-first, zero-code desktop automation platform for macOS Apple Silicon**
 
 *Let your Mac do the work — 100% offline, AI-powered, privacy-first.*
