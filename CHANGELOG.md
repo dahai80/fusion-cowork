@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.200
-updated: 2026-12-26
+version: 0.5.201
+updated: 2026-12-27
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,13 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.201 (factory admit contract + loopback proxy isolation)
+
+- fix(factory): admit via factory stage proxy carries the guard material contract (#927, closes #926) — tenant/source/kind set explicitly on the proxy admit path
+- fix: loopback httpx clients must not honor the system proxy (#930, closes #921) — new `loopback_async_client` helper (trust_env=False) for all internal-service HTTP clients; external egress keeps proxy support; upstream fusion-core tracked as dahai80/fusion-core#78
+- test: pin FUSION_DECK_MAX_WALL_SEC triage budget override (#929)
+- style: ruff format harness_local adapter (#928)
 
 ## v0.5.200 (factory evidence auth + heartbeat test determinism)
 
