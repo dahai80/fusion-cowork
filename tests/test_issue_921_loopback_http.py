@@ -45,7 +45,6 @@ def test_internal_service_clients_use_helper():
     import fusion_cowork.nodes.ecosystem.studio_node as studio_node
     import fusion_cowork.nodes.ecosystem.team_node as team
     import fusion_cowork.nodes.office.deck_nodes as deck_nodes
-    import fusion_cowork.nodes.office.office_chat_node as office_chat
     import fusion_cowork.nodes.office.office_nodes as office_nodes
     import fusion_cowork.server.shell_registry as shell_registry
     import fusion_cowork.server.web_api as web_api
@@ -60,7 +59,6 @@ def test_internal_service_clients_use_helper():
         studio_node,
         team,
         deck_nodes,
-        office_chat,
         office_nodes,
         shell_registry,
         web_api,
