@@ -75,7 +75,11 @@ def test_normalize_number_strips_separators_and_case():
 def test_verify_ast_tags_verified_and_unverified_claims():
     ast = {
         "slides": [
-            {"slide_id": "s1", "title": "Result", "body": {"kind": "kpi_grid", "items": ["+18.4% return", "2.3x Sharpe"]}},
+            {
+                "slide_id": "s1",
+                "title": "Result",
+                "body": {"kind": "kpi_grid", "items": ["+18.4% return", "2.3x Sharpe"]},
+            },
             {"slide_id": "s2", "title": "Outlook", "body": {"kind": "card_grid", "text": "cost fell 77%"}},
         ]
     }
@@ -172,9 +176,7 @@ async def test_researching_persists_corpus_and_planning_computes_verification(mo
 async def test_planning_flags_high_unverified_ratio_when_corpus_grounded(monkeypatch):
     state, orchestrator, studio = _pipeline_with_dossier()
     state.deck_schema = {"layout_budgets": {}}
-    state.research_dossier = {
-        "citations": [{"ref_id": "R1", "label": "Report", "url": "https://example.com/report"}]
-    }
+    state.research_dossier = {"citations": [{"ref_id": "R1", "label": "Report", "url": "https://example.com/report"}]}
     state.source_corpus = [{"ref_id": "R1", "url": "https://example.com/report", "text": "unrelated text"}]
 
     async def fake_ast(*a, **k):

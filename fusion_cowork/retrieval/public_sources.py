@@ -21,8 +21,7 @@ _FETCH_TIMEOUT = 10.0
 _MAX_FETCH_CHARS = 5000
 _MAX_PAGE_BYTES = 2 * 1024 * 1024
 _UA = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 )
 _ARXIV_API_URL = "https://export.arxiv.org/api/query"
 _BING_HOSTS = ("https://www.bing.com", "https://cn.bing.com")
@@ -35,7 +34,7 @@ _ANY_TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s{2,}")
 _ALGO_BLOCK_RE = re.compile(r'<li class="b_algo".*?</li>', re.DOTALL)
 _HREF_RE = re.compile(r'<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
-_SNIPPET_RE = re.compile(r'<p[^>]*>(.*?)</p>', re.DOTALL)
+_SNIPPET_RE = re.compile(r"<p[^>]*>(.*?)</p>", re.DOTALL)
 _ENTITY_RE = re.compile(r"&(#?\w+);")
 
 _ARXIV_NS = "http://arxiv.org/schemas/atom"
@@ -122,7 +121,7 @@ def parse_arxiv_feed(xml_bytes: bytes, max_results: int = _MAX_RESULTS) -> list[
         if not title or not summary or not url.startswith("http"):
             continue
         if url.startswith("http://arxiv.org/"):
-            url = "https://arxiv.org/" + url[len("http://arxiv.org/"):]
+            url = "https://arxiv.org/" + url[len("http://arxiv.org/") :]
         url = re.sub(r"v\d+$", "", url)
         authors = ", ".join(
             name
@@ -213,9 +212,7 @@ async def fetch_page_text(url: str, max_chars: int = _MAX_FETCH_CHARS) -> str:
 
 
 async def probe_public_reachable(timeout: float = 5.0) -> bool:
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(timeout), trust_env=False, follow_redirects=True
-    ) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout), trust_env=False, follow_redirects=True) as client:
         for url in _PROBE_URLS:
             try:
                 resp = await client.head(url)

@@ -108,8 +108,7 @@ def verify_ast(
         "slide_flags": slide_verified_flags,
     }
     logger.info(
-        f"deck fact verification: total={total} verified={verified} unverified_ratio={ratio}"
-        f" corpus_chars={len(corpus)}"
+        f"deck fact verification: total={total} verified={verified} unverified_ratio={ratio} corpus_chars={len(corpus)}"
     )
     return report
 
