@@ -34,16 +34,17 @@ class HarnessLocalAdapter(HarnessGatePort):
             # the harness gate requires facets_required >= 1. Derive both from the
             # distinct facets actually covered by dossier sections; this is the
             # only facet signal available on this side of the contract.
-            covered = sorted({
-                str((s or {}).get("facet") or "").strip()
-                for s in (dossier.get("sections") or [])
-                if isinstance(s, dict) and str((s or {}).get("facet") or "").strip()
-            })
+            covered = sorted(
+                {
+                    str((s or {}).get("facet") or "").strip()
+                    for s in (dossier.get("sections") or [])
+                    if isinstance(s, dict) and str((s or {}).get("facet") or "").strip()
+                }
+            )
             facets_required = len(covered)
             facets_satisfied = len(covered)
             logger.warning(
-                "harness.eval_research job=%s dossier missing facet counters; "
-                "derived from sections facets_required=%d",
+                "harness.eval_research job=%s dossier missing facet counters; derived from sections facets_required=%d",
                 job_id,
                 facets_required,
             )
