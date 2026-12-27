@@ -1,0 +1,44 @@
+name: CI rerun guard
+
+# issue #915: macOS runners intermittently kill jobs mid-run with
+# conclusion "cancelled" (no failed step, no test failure). A run cannot
+# rerun itself from inside (`gh run rerun` rejects with "This workflow is
+# already running" while any of its jobs — including the caller — is
+# active), so the guard lives in a separate workflow triggered by
+# `workflow_run` after the CI run completes.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun-cancelled:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # failure covers runs with cancelled or failed jobs; a run cancelled
+    # wholesale by the concurrency group (superseded push) concludes
+    # "cancelled" and must not be resurrected.
+    if: github.event.workflow_run.conclusion == 'failure'
+    steps:
+      - name: Rerun cancelled jobs (infra flake guard, issue #915)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          attempt=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .run_attempt)
+          cancelled=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --paginate --jq '.jobs[] | select(.conclusion == "cancelled") | .id' | wc -l)
+          echo "run=$RUN_ID attempt=$attempt cancelled_jobs=$cancelled"
+          if [ "$cancelled" -eq 0 ]; then
+            echo "No cancelled jobs - real failure, leaving run as-is"
+            exit 0
+          fi
+          if [ "$attempt" -ge 3 ]; then
+            echo "Max reruns reached - leaving run as-is"
+            exit 0
+          fi
+          gh run rerun "$RUN_ID" --failed
