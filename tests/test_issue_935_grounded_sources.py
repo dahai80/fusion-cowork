@@ -201,3 +201,29 @@ def _ast_result():
         },
         10,
     )
+
+
+async def test_private_kb_client_failure_does_not_break_retrieval(monkeypatch):
+    # issue #935: KBClient.search requires kb_id; the adapter must translate
+    # and swallow private-leg failures so the public response survives.
+    from fusion_cowork.server.mcp_server import MCPToolRegistry
+
+    class _BrokenKB:
+        async def search(self, *args, **kwargs):
+            raise TypeError("KBClient.search() missing 1 required positional argument: 'query'")
+
+    import fusion_cowork.ai.mlx_client as mlx_mod
+
+    monkeypatch.setattr(mlx_mod, "KBClient", lambda *a, **k: _BrokenKB())
+    server = MCPToolRegistry.__new__(MCPToolRegistry)
+    fn = MCPToolRegistry._retrieval_private_client(server)
+    assert fn is not None
+    assert await fn("any query") == []
+
+
+async def test_eval_research_empty_dossier_returns_failed_gate_not_raise():
+    from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
+
+    gate = await HarnessLocalAdapter().eval_research("job-935", {"sections": [], "citations": [], "degraded": True})
+    assert gate.passed is False
+    assert gate.gap_queries

@@ -48,6 +48,23 @@ class HarnessLocalAdapter(HarnessGatePort):
                 job_id,
                 facets_required,
             )
+            if facets_required < 1:
+                # issue #935: an empty or degraded dossier (offline retrieval,
+                # zero sections) has no facet signal at all. Failing the gate
+                # softly routes the orchestrator into its bounded retry loop
+                # and finally DEGRADED_PARTIAL_RESEARCH; raising here crashed
+                # the whole phase with BusinessFailure instead.
+                logger.warning(
+                    "harness.eval_research job=%s empty dossier; returning failed gate for retry path",
+                    job_id,
+                )
+                return ResearchGateResult(
+                    passed=False,
+                    citation_count=len(citations),
+                    gap_queries=[
+                        "research dossier empty: retry retrieval for papers, benchmarks, best_practices, risks"
+                    ],
+                )
         out = research_gate(
             facets_required=facets_required,
             facets_satisfied=facets_satisfied,
