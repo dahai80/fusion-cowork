@@ -12,7 +12,7 @@ from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
-_PUBLIC_PROBE_URL = "https://arxiv.org"
+_PUBLIC_PROBE_URLS = ("https://www.bing.com", "https://cn.bing.com", "https://arxiv.org")
 _PROBE_CACHE_TTL = 5.0
 _HIT_CACHE_TTL = 3600.0
 
@@ -103,10 +103,13 @@ class Searcher:
         if self._prober is None:
             self._probe_cache = (now, True)
             return True
-        try:
-            reachable = bool(await self._prober.probe(_PUBLIC_PROBE_URL))
-        except Exception as exc:
-            logger.warning(f"retrieval reachability probe failed: {exc}")
-            reachable = False
+        reachable = False
+        for url in _PUBLIC_PROBE_URLS:
+            try:
+                if bool(await self._prober.probe(url)):
+                    reachable = True
+                    break
+            except Exception as exc:
+                logger.warning(f"retrieval reachability probe failed url={url}: {exc}")
         self._probe_cache = (now, reachable)
         return reachable

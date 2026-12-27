@@ -351,6 +351,8 @@ def test_deck_pipeline_models_come_from_fusion_contracts():
         "tenant_id",  # issue #907: authenticated caller identity
         "owner_id",  # issue #907: authenticated caller identity
         "site_job_id",  # issue #907: site dispatch job correlation
+        "source_corpus",  # issue #935: fetched source excerpts for fact verification
+        "verification",  # issue #935: deterministic claim verification report
     }
     assert dp_state.BudgetConfig is fc.BudgetConfig
     assert dp_state.DeliveryResult is fc.DeliveryResult

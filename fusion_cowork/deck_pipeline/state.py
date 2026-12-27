@@ -52,6 +52,11 @@ class DeckJobState(CanonicalDeckJobState):
     tenant_id: str = ""
     owner_id: str = ""
     site_job_id: str = ""
+    # issue #935: grounded-source corpus (fetched page excerpts keyed by
+    # citation ref) plus the deterministic fact-verification report computed
+    # over the planned AST. Both persist for resume and site surfacing.
+    source_corpus: list[dict[str, Any]] = []
+    verification: dict[str, Any] | None = None
 
 
 TERMINAL_STATES = frozenset({JobState.DELIVERED, JobState.DELIVERED_DEGRADED, JobState.FAILED_SAFE})

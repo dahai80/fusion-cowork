@@ -305,11 +305,19 @@ class MCPToolRegistry:
         # issue #829: dual-source retrieval with privacy fence — never a raw
         # passthrough to web_search; attachment text stays out of public queries
         if tool_name == "fusion_retrieval_search":
+            from ..retrieval.public_sources import search_web as _public_web_search
             from ..retrieval.search import Searcher
 
             if not str(args.get("query", "")).strip():
                 raise ValueError("query is required")
-            searcher = Searcher(private_client=self._retrieval_private_client())
+
+            async def _public_search(query: str) -> list[dict[str, Any]]:
+                # issue #935: real public web leg (Bing HTML). Previously the
+                # Searcher was built without a public_search callable, so the
+                # public tier silently returned zero hits in production.
+                return await _public_web_search(query, max_results=6)
+
+            searcher = Searcher(public_search=_public_search, private_client=self._retrieval_private_client())
             return await searcher.search(
                 str(args.get("query", "")),
                 mode=str(args.get("mode", "both")),
