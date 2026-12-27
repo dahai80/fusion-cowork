@@ -2010,3 +2010,32 @@ async def test_studio_adapter_env_config_resolution(monkeypatch):
     assert adapter_explicit._api_key == "k-x"
     assert adapter_explicit._role_timeout == 30.0
     await adapter_explicit.aclose()
+
+
+@pytest.mark.asyncio
+async def test_deck_triage_honors_max_wall_sec_env(monkeypatch):
+    # issue #923: cloud-LLM deployments need a wall budget above the 180s
+    # default; FUSION_DECK_MAX_WALL_SEC overrides state.budget before the
+    # orchestrator runs. Invalid values keep the default (visible warning).
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    snap = NodeRegistry.snapshot()
+    try:
+        for env_value, expected in ((None, 180.0), ("1200", 1200.0), ("not-a-number", 180.0)):
+            if env_value is None:
+                monkeypatch.delenv("FUSION_DECK_MAX_WALL_SEC", raising=False)
+            else:
+                monkeypatch.setenv("FUSION_DECK_MAX_WALL_SEC", env_value)
+            node = NodeRegistry.create("deck_triage")
+            assert node is not None
+            with patch.object(
+                OfficeHttpAdapter, "get_deck_schema", new_callable=AsyncMock, return_value={"themes": []}
+            ):
+                result = await node.execute({"task_prompt": "deck for X", "trace_id": "t-wall"})
+            assert result.status.value == "success"
+            assert result.data["deck_state"]["budget"]["max_wall_sec"] == expected
+    finally:
+        NodeRegistry.restore(snap)
