@@ -176,11 +176,7 @@ class DeckOrchestrator:
 
             report = verify_ast(ast, state.research_dossier, state.source_corpus)
             state.verification = report
-            if (
-                report["corpus_chars"] > 0
-                and report["total_claims"] >= 4
-                and report["unverified_ratio"] > 0.5
-            ):
+            if report["corpus_chars"] > 0 and report["total_claims"] >= 4 and report["unverified_ratio"] > 0.5:
                 self._flag(state, "L3_UNVERIFIED_CLAIMS_HIGH")
         except Exception as exc:
             logger.warning(f"deck fact verification skipped: job={state.job_id} error={exc}")
