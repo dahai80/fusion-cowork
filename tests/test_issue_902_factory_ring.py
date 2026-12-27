@@ -265,7 +265,16 @@ class TestGuardLiveAdmit:
         monkeypatch.setenv("FUSION_EVIDENCE_TOKEN", "test-token")
 
         node_cls = NodeRegistry.get("factory_admit")
-        node = node_cls(config=NodeConfig(params={"fixtures_dir": "", "project_ref": PROJECT_REF, "evidence_url": "http://evidence.test", "payload": {"project_ref": PROJECT_REF}}))
+        node = node_cls(
+            config=NodeConfig(
+                params={
+                    "fixtures_dir": "",
+                    "project_ref": PROJECT_REF,
+                    "evidence_url": "http://evidence.test",
+                    "payload": {"project_ref": PROJECT_REF},
+                }
+            )
+        )
         result = await node.execute({})
         assert result.status == NodeStatus.SUCCESS
         admit_calls = [(u, b) for u, b in posted if u.endswith("/v1/factory/stages/admit")]
