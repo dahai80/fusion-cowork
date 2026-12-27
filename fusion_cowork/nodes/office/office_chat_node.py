@@ -18,6 +18,7 @@ from typing import Any, Dict, List
 
 import httpx
 
+from fusion_cowork._loopback_http import loopback_async_client
 from fusion_cowork.ai.mlx_client import FusionMLXClient
 from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
 from fusion_cowork.nodes.office.office_nodes import _office_base, _read_file, _write_output
@@ -327,7 +328,7 @@ class OfficeChatAgentNode(BaseNode):
     async def _run_tool(self, params: Dict[str, Any], tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         base = _office_base(params)
         try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
+            async with loopback_async_client(timeout=60.0) as client:
                 if tool_name == "write_document":
                     markdown = str(args.get("markdown") or "")
                     if not markdown.strip():

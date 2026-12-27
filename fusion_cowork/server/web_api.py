@@ -25,6 +25,8 @@ from datetime import UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from fusion_cowork._loopback_http import loopback_async_client
+
 logger = logging.getLogger(__name__)
 
 # issue #463: fire-and-forget audit tasks need a strong ref or the loop GC's them mid-run
@@ -409,9 +411,7 @@ async def _fetch_artifact_card_with_status(
     api_key = os.environ.get("FUSION_ARTIFACTS_API_KEY", "")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        import httpx
-
-        async with httpx.AsyncClient(timeout=5.0, transport=transport) as client:
+        async with loopback_async_client(timeout=5.0, transport=transport) as client:
             resp = await client.get(f"{base_url}/api/v1/artifacts/{artifact_id}", headers=headers)
         if resp.status_code != 200:
             logger.warning("[artifacts] card fetch %s -> HTTP %s", artifact_id, resp.status_code)

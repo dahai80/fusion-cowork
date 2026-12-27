@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 
+from fusion_cowork._loopback_http import loopback_async_client
 from fusion_cowork.deck_pipeline.ports import OfficeMCPPort
 
 logger = logging.getLogger(__name__)
@@ -190,7 +191,7 @@ class OfficeHttpAdapter(OfficeMCPPort):
         # issue #907: authenticated caller tenant (never a browser claim);
         # falls back to the service-level tenant env for peer deployments.
         self._tenant_id = tenant_id or os.environ.get("FUSION_OFFICE_TENANT_ID", "")
-        self._client = httpx.AsyncClient(timeout=timeout, transport=transport)
+        self._client = loopback_async_client(timeout=timeout, transport=transport)
         logger.info(
             f"OfficeHttpAdapter init base={self._base_url} trace={trace_id[:12] or '-'} tenant={self._tenant_id or '-'}"
         )
