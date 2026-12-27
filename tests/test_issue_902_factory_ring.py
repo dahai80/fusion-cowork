@@ -243,6 +243,48 @@ class TestGuardLiveAdmit:
         admit_event = next(e for e in events if e["kind"] == "factory.stage" and e["facts"]["stage"] == "admit")
         assert admit_event["facts"]["source"] == "guard"
 
+    async def test_factory_api_admit_carries_guard_material_defaults(self, tmp_path, monkeypatch):
+        # Live-mode admit that routes through the factory-ai stage proxy must
+        # send the same guard material contract as the direct guard path
+        # (tenant_id/source/kind): the proxy forwards payload fields verbatim,
+        # and a missing kind reaches fusion-guard as "" -> blocked_scope
+        # unknown_scope (observed live 2026-12-26, run 0d2a1f7530a9).
+        import fusion_cowork.nodes.factory.factory_nodes as fn
+        from fusion_cowork.engine.node import NodeConfig
+
+        posted = []
+
+        async def fake_post(url, payload, timeout=10.0, headers=None):
+            posted.append((url, payload))
+            return {"result": {"decision": "admit", "admit_id": "adm-2"}}
+
+        monkeypatch.setattr(fn, "_post_json", fake_post)
+        monkeypatch.setenv("FUSION_FACTORY_API_URL", "http://factory.test")
+        # #920: the evidence bearer token is resolved (and required) before any
+        # HTTP call — without it the node fails visibly at evidence recording
+        monkeypatch.setenv("FUSION_EVIDENCE_TOKEN", "test-token")
+
+        node_cls = NodeRegistry.get("factory_admit")
+        node = node_cls(
+            config=NodeConfig(
+                params={
+                    "fixtures_dir": "",
+                    "project_ref": PROJECT_REF,
+                    "evidence_url": "http://evidence.test",
+                    "payload": {"project_ref": PROJECT_REF},
+                }
+            )
+        )
+        result = await node.execute({})
+        assert result.status == NodeStatus.SUCCESS
+        admit_calls = [(u, b) for u, b in posted if u.endswith("/v1/factory/stages/admit")]
+        assert admit_calls, "admit stage must call the factory-ai stage proxy"
+        payload = admit_calls[0][1]["payload"]
+        assert payload["tenant_id"] == "default"
+        assert payload["source"] == "cowork-factory-ring"
+        assert payload["kind"] == "acquisition_material"
+        assert payload["facts"] == {"project_ref": PROJECT_REF}
+
 
 class TestBoundaries:
     def test_ring_nodes_never_register_run_dispatch(self):

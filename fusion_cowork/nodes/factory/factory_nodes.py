@@ -178,6 +178,17 @@ class _FactoryStageBase(BaseNode):
             return {"source": "fixture", "result": json.loads(fixture.read_text(encoding="utf-8"))}
         if urls["factory_api_url"]:
             payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
+            if self.stage == "admit":
+                # the stage proxy forwards payload fields verbatim into
+                # guard.admit.material — a bare run payload would reach guard
+                # with kind="" and fail blocked_scope unknown_scope; send the
+                # same material contract defaults the direct guard path uses
+                payload = {
+                    "tenant_id": str(payload.get("tenant_id") or "default"),
+                    "source": str(payload.get("source") or "cowork-factory-ring"),
+                    "kind": str(payload.get("kind") or "acquisition_material"),
+                    "facts": payload.get("facts") if isinstance(payload.get("facts"), dict) else payload,
+                }
             result = await _post_json(f"{urls['factory_api_url']}/v1/factory/stages/{self.stage}", {"payload": payload})
             return {"source": "factory-api", "result": result}
         raise RuntimeError(
