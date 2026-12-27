@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from fusion_cowork.deck_pipeline import DeckJobState, DeckOrchestrator, JobState
 from fusion_cowork.deck_pipeline.verify import (
     build_corpus,
@@ -216,9 +218,86 @@ async def test_private_kb_client_failure_does_not_break_retrieval(monkeypatch):
 
     monkeypatch.setattr(mlx_mod, "KBClient", lambda *a, **k: _BrokenKB())
     server = MCPToolRegistry.__new__(MCPToolRegistry)
-    fn = MCPToolRegistry._retrieval_private_client(server)
-    assert fn is not None
-    assert await fn("any query") == []
+    client = MCPToolRegistry._retrieval_private_client(server)
+    assert client is not None
+    assert await client.search("any query") == []
+
+
+@pytest.mark.asyncio
+async def test_private_client_adapter_exposes_search_contract(monkeypatch):
+    # Searcher calls `await client.search(query)`; the KB adapter must expose
+    # that exact shape (a bare async function caused AttributeError in prod).
+    from fusion_cowork.server.mcp_server import MCPToolRegistry
+
+    seen = {}
+
+    class _KB:
+        async def search(self, kb_id, query, top_k=5):
+            seen["args"] = (kb_id, query, top_k)
+            return [{"title": "kb hit", "url": "kb://x", "snippet": "s"}]
+
+    import fusion_cowork.ai.mlx_client as mlx_mod
+
+    monkeypatch.setattr(mlx_mod, "KBClient", lambda *a, **k: _KB())
+    server = MCPToolRegistry.__new__(MCPToolRegistry)
+    client = MCPToolRegistry._retrieval_private_client(server)
+    hits = await client.search("q1")
+    assert hits and hits[0]["title"] == "kb hit"
+    assert seen["args"][0] == "default"
+
+
+@pytest.mark.asyncio
+async def test_tenant_public_fallback_opt_in(monkeypatch):
+    # Fence stays hard by default; with FUSION_RETRIEVAL_TENANT_PUBLIC_FALLBACK=1
+    # an empty private tier may fall back to public sources (query text only).
+    from fusion_cowork.retrieval.search import Searcher
+
+    async def _public(query):
+        return [{"title": "web", "url": "https://x", "snippet": "s"}]
+
+    class _EmptyKB:
+        async def search(self, query):
+            return []
+
+    monkeypatch.setenv("FUSION_RETRIEVAL_TENANT_PUBLIC_FALLBACK", "1")
+    searcher = Searcher(public_search=_public, private_client=_EmptyKB())
+    out = await searcher.search("quantify vllm gains", mode="both", tenant_id="community")
+    assert [h["source_tier"] for h in out["hits"]] == ["public"]
+    assert out["degraded_mode"] == "tenant_public_fallback"
+
+    monkeypatch.delenv("FUSION_RETRIEVAL_TENANT_PUBLIC_FALLBACK")
+    searcher2 = Searcher(public_search=_public, private_client=_EmptyKB())
+    out2 = await searcher2.search("q", mode="both", tenant_id="community")
+    assert out2["hits"] == []
+    assert out2["degraded_mode"] == ""
+
+
+@pytest.mark.asyncio
+async def test_tenant_public_fallback_never_runs_for_attachments():
+    # Attachment content must never leak: fallback is skipped when
+    # attachments are present, even with the opt-in enabled.
+    from fusion_cowork.retrieval.search import Searcher
+
+    public_calls = []
+
+    async def _public(query):
+        public_calls.append(query)
+        return []
+
+    class _EmptyKB:
+        async def search(self, query):
+            return []
+
+    import os
+
+    os.environ["FUSION_RETRIEVAL_TENANT_PUBLIC_FALLBACK"] = "1"
+    try:
+        searcher = Searcher(public_search=_public, private_client=_EmptyKB())
+        out = await searcher.search("q", mode="both", tenant_id="t", attachments=["secret doc text"])
+        assert out["hits"] == []
+        assert public_calls == []
+    finally:
+        os.environ.pop("FUSION_RETRIEVAL_TENANT_PUBLIC_FALLBACK", None)
 
 
 async def test_eval_research_empty_dossier_returns_failed_gate_not_raise():
