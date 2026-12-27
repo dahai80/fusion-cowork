@@ -16,6 +16,22 @@ from fusion_cowork.observability.trace import get_trace_id
 logger = logging.getLogger(__name__)
 
 
+class _KBSearchAdapter:
+    # issue #935: Searcher's private-client contract is
+    # `await client.search(query)`; KBClient.search takes kb_id first.
+    # Adapt the signature and degrade private-leg failures to zero hits.
+    def __init__(self, client: Any, kb_id: str):
+        self._client = client
+        self._kb_id = kb_id
+
+    async def search(self, query: str) -> list[dict[str, Any]]:
+        try:
+            return await self._client.search(self._kb_id, query)
+        except Exception as exc:
+            logger.warning(f"retrieval private search failed: {exc}")
+            return []
+
+
 class MCPToolRegistry:
     """MCP tool registry — manages tool definitions and invocation."""
 
@@ -40,16 +56,7 @@ class MCPToolRegistry:
             from ..ai.mlx_client import KBClient
 
             kb_id = os.environ.get("FUSION_RETRIEVAL_KB_ID", "default")
-            client = KBClient()
-
-            async def _private_search(query: str) -> list[dict[str, Any]]:
-                try:
-                    return await client.search(kb_id, query)
-                except Exception as exc:
-                    logger.warning(f"retrieval private search failed: {exc}")
-                    return []
-
-            return _private_search
+            return _KBSearchAdapter(KBClient(), kb_id)
         except Exception as exc:
             logger.warning(f"retrieval private client unavailable: {exc}")
             return None

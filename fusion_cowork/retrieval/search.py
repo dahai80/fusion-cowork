@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import Any, Awaitable, Callable
 
@@ -28,6 +29,10 @@ class Searcher:
         self._public_search = public_search
         self._private_client = private_client
         self._prober = prober
+        # issue #935: deployment opt-in — when a tenant-scoped search finds
+        # nothing in the private tier, fall back to public sources (the query
+        # text only, never attachment content). Default off: fence stays hard.
+        self._tenant_public_fallback = os.environ.get("FUSION_RETRIEVAL_TENANT_PUBLIC_FALLBACK", "") == "1"
         self._cache_ttl = cache_ttl
         self._hit_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._probe_cache: tuple[float, bool] | None = None
@@ -65,6 +70,20 @@ class Searcher:
         if effective_mode in ("private", "both") and self._private_client is not None:
             for hit in await self._private_client.search(query):
                 hits.append({**hit, "source_tier": "private"})
+        if (
+            effective_mode == "private"
+            and not hits
+            and self._tenant_public_fallback
+            and not attachments
+            and not internal_only
+            and self._public_search is not None
+        ):
+            reachable = await self._public_reachable()
+            if reachable:
+                logger.info("retrieval tenant public fallback: private tier empty, querying public sources")
+                for hit in await self._public_cached(self._redact(query, attachments)):
+                    hits.append({**hit, "source_tier": "public"})
+                degraded = degraded or "tenant_public_fallback"
         logger.info(
             f"retrieval search done: mode={mode} effective={effective_mode} degraded={degraded or '-'} hits={len(hits)}"
         )
