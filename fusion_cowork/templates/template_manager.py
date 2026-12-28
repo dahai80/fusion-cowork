@@ -2049,6 +2049,8 @@ def _factory_main_loop_template() -> List[Dict[str, Any]]:
             "config": {
                 "params": {
                     "project_ref": "${param.project_ref}",
+                    "project_id": "${param.project_id}",
+                    "factory_api_url": "${param.factory_api_url}",
                     "fixtures_dir": "${param.fixtures_dir}",
                 }
             },
@@ -2101,6 +2103,16 @@ def _factory_main_loop_template() -> List[Dict[str, Any]]:
                         "type": "string",
                         "default": "",
                         "description": "项目引用标识 (G1 审批与证据事件携带)",
+                    },
+                    "project_id": {
+                        "type": "string",
+                        "default": "",
+                        "description": "factory-ai 项目 ID (ai-XXXX，G1 审批记录绑定)",
+                    },
+                    "factory_api_url": {
+                        "type": "string",
+                        "default": "",
+                        "description": "factory-ai 控制面基址 (G1 审批记录落在 factory-ai approval 库; 留空则仅本地 HITL 卡)",
                     },
                 },
             },
@@ -2172,6 +2184,7 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
                 "params": {
                     "project_ref": "${param.project_ref}",
                     "project_id": "${param.project_id}",
+                    "factory_api_url": "${param.factory_api_url}",
                     "fixtures_dir": "${param.fixtures_dir}",
                 }
             },
@@ -2232,6 +2245,11 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
                         "type": "string",
                         "default": "",
                         "description": "fusion-guard 基址 (准入阶段材料门; 留空则用 FUSION_GUARD_URL)",
+                    },
+                    "factory_api_url": {
+                        "type": "string",
+                        "default": "",
+                        "description": "factory-ai 控制面基址 (G1 审批记录落在 factory-ai approval 库; 留空则仅本地 HITL 卡)",
                     },
                 },
             },

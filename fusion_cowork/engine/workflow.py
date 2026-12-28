@@ -3544,7 +3544,46 @@ class WorkflowEngine:
             )
         logger.info(f"[{exec_id}] HITL: node '{node.name}' paused at the boundary, waiting for human approval")
         self._fire_hitl_email(exec_id, node, check_input, "pending", "")
+        # factory-ai approval bridge (G1): when the parked gate carries a
+        # factory binding, the approval record lives in the factory-ai store
+        # and the console Business card decides there. Registration is
+        # best-effort — a daemon outage leaves the local HITL card deciding.
+        gate_binding = None
+        gate_approval_id = None
+        gate_poll_state = {"last": 0.0}
+        if node.name == "factory_gate":
+            from .factory_gate_bridge import (
+                gate_factory_binding,
+                poll_factory_decision_throttled,
+                request_factory_approval,
+            )
+
+            gate_binding = gate_factory_binding(exec_id, node.id, node.config.params or {})
+            if gate_binding:
+                gate_approval_id = await request_factory_approval(gate_binding)
+                if gate_approval_id is not None:
+                    logger.info(
+                        f"[{exec_id}] HITL: factory gate approval row registered id={gate_approval_id} "
+                        f"project={gate_binding['project_id']} (factory-ai card decides)"
+                    )
         timed_out = False
+
+        async def _poll_factory_decision() -> None:
+            # factory-ai approval bridge: the G1 record lives in the factory-ai
+            # approval store (console card decides there via approval.decide);
+            # the parked gate consumes that decision. Every bridge failure keeps
+            # waiting — the local card stays authoritative, never a silent allow.
+            if not (gate_binding and gate_approval_id is not None):
+                return
+            decided = await poll_factory_decision_throttled(gate_binding, gate_approval_id, gate_poll_state)
+            if decided is None:
+                return
+            self._hitl_decisions[exec_id] = decided
+            self._hitl_attributions[exec_id] = {
+                "decided_by": "factory-ai",
+                "approval_id": str(gate_approval_id),
+            }
+            evt.set()
         while True:
             # issue #453: resolve_hitl may arrive early during the NOTIFICATION hook / email await above —
             # the event is set and the decision already in _hitl_decisions. Check the decision before clearing: only clear the event and enter the
@@ -3571,9 +3610,18 @@ class WorkflowEngine:
                         # land on the cowork-side sleep, clean semantics; the inner task is explicitly canceled leaving no orphan.
                         gate_task = asyncio.ensure_future(self._hitl_gate.wait(question_id, timeout=remaining))
                         try:
+                            reply = None
                             while not gate_task.done():
                                 await asyncio.sleep(0.05)
-                            reply = gate_task.result()
+                                await _poll_factory_decision()
+                                if exec_id in self._hitl_decisions or self._cancel_flags.get(exec_id):
+                                    # factory-ai decision landed — the kernel question
+                                    # will never resolve now; drop the pending wait and
+                                    # fall through to the decision check below
+                                    gate_task.cancel()
+                                    break
+                            if not gate_task.cancelled():
+                                reply = gate_task.result()
                         except asyncio.CancelledError:
                             gate_task.cancel()
                             raise
@@ -3604,6 +3652,7 @@ class WorkflowEngine:
                         if time.time() >= deadline_ts:
                             raise TimeoutError()
                         await asyncio.sleep(0.05)
+                        await _poll_factory_decision()
             except TimeoutError:
                 timed_out = True
                 break
@@ -3668,6 +3717,13 @@ class WorkflowEngine:
             timed_out = False
         else:
             approved = self._hitl_decisions.pop(exec_id, None)
+        # a local-card decision must not leave the factory-ai approval row
+        # pending forever — mirror it so ledger and run agree whichever
+        # surface decided (best-effort, bridge failures are logged)
+        if gate_binding:
+            from .factory_gate_bridge import mirror_local_decision
+
+            await mirror_local_decision(gate_binding, gate_approval_id, bool(approved))
         # issue #507: decision consumed on use — resolve_hitl already journaled (resolve_run), here the engine adopts the decision;
         # not consuming it would make the revision loop (issue #328) replay the old decision on its next gate evaluation, denying without approval
         if journal is not None:
