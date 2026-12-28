@@ -78,17 +78,35 @@ class TestTemplateShape:
         tpl = TemplateManager().get_template("factory_ring")
         assert tpl is not None
         nodes = tpl["workflow"]["nodes"]
+        # 2026-12-28 operator decision: the G1 approval must see the prepared
+        # bid material — the bid stage (quote preparation) now runs BEFORE the
+        # gate, and the gate is the single human stop of the ring.
         assert [n["name"] for n in nodes] == [
             "factory_scout",
             "factory_admit",
-            "factory_gate",
             "factory_bid",
+            "factory_gate",
             "factory_build",
             "factory_deliver",
             "factory_accept",
             "factory_watch",
         ]
         assert len(tpl["workflow"]["edges"]) == 7
+
+    def test_ring_bid_stage_continues_past_unauthorized_execution(self):
+        # The ring is tenant-level: factory-ai's bid stage needs a bound
+        # project id the tenant dispatch does not carry. With the gate moved
+        # after the bid stage, an unauthorized/failed bid execution must not
+        # kill the loop before the gate — the bid step records the denial and
+        # the run continues to the single G1 stop.
+        from fusion_cowork.nodes import import_all_nodes
+
+        import_all_nodes()
+        tpl = TemplateManager().get_template("factory_ring")
+        bid = next(n for n in tpl["workflow"]["nodes"] if n["name"] == "factory_bid")
+        assert bid["config"].get("continue_on_error") is True
+        gate = next(n for n in tpl["workflow"]["nodes"] if n["name"] == "factory_gate")
+        assert gate["config"].get("continue_on_error", False) is False
 
     def test_ring_template_assembles_executable_workflow(self, tmp_path):
         wf = _workflow_from_template(
@@ -112,20 +130,19 @@ class TestFixtureRun:
         wf = _workflow_from_template("factory_ring", {"fixtures_dir": str(fixtures), "project_ref": PROJECT_REF})
         exec_id = "run-902-ring"
         task = asyncio.create_task(eng.execute(wf, execution_id=exec_id))
-        # pause 1: the G1 gate itself (no durable rule persisted)
+        # single human stop: the G1 gate, now positioned after the bid stage.
+        # The bid node stays HIGH_RISK but the ring marks it continue_on_error:
+        # its denial is recorded as a step and the loop reaches the gate.
         action_id = await _wait_hitl(eng, exec_id, pm, "factory_gate")
         assert action_id
         assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
         assert eng.resolve_hitl(exec_id, True)
-        # pause 2: every bid requires its own explicit human approval
-        action_id = await _wait_hitl(eng, exec_id, pm, "factory_bid")
-        assert action_id
-        assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
-        assert eng.resolve_hitl(exec_id, True)
         execution = await asyncio.wait_for(task, timeout=10)
-        assert execution.status == WorkflowStatus.SUCCESS
+        # the denied bid execution marks the run completed_with_denials: the
+        # loop finishes, the denial stays visible
+        assert execution.status == WorkflowStatus.COMPLETED_WITH_DENIALS
         bid_steps = [s for s in execution.steps if s.node_name == "factory_bid"]
-        assert [s.status for s in bid_steps] == [NodeStatus.BLOCKED, NodeStatus.SUCCESS]
+        assert [s.status for s in bid_steps] == [NodeStatus.DENIED]
         watch_steps = [s for s in execution.steps if s.node_name == "factory_watch"]
         assert [s.status for s in watch_steps] == [NodeStatus.SUCCESS]
         events = _read_evidence(fixtures)
@@ -138,10 +155,9 @@ class TestFixtureRun:
             "factory.stage",
             "factory.stage",
             "factory.stage",
-            "factory.stage",
         ]
         stages = [e["facts"]["stage"] for e in events if e["kind"] == "factory.stage"]
-        assert stages == list(RING_STAGES)
+        assert stages == ["scout", "admit", "build", "deliver", "accept", "watch"]
 
     async def test_guard_blocked_scope_fails_visible_with_reject_evidence(self, tmp_path, monkeypatch):
         import fusion_cowork.nodes.factory.factory_nodes as fn
@@ -221,17 +237,16 @@ class TestGuardLiveAdmit:
         )
         exec_id = "run-902-admit"
         task = asyncio.create_task(eng.execute(wf, execution_id=exec_id))
-        # full run with the two human approvals (G1 gate, then the bid)
+        # single human stop: the G1 gate after the bid stage (bid denial
+        # continues, the gate is the ring's one approval point)
         action_id = await _wait_hitl(eng, exec_id, pm, "factory_gate")
         assert action_id
         assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
         assert eng.resolve_hitl(exec_id, True)
-        action_id = await _wait_hitl(eng, exec_id, pm, "factory_bid")
-        assert action_id
-        assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
-        assert eng.resolve_hitl(exec_id, True)
         execution = await asyncio.wait_for(task, timeout=10)
-        assert execution.status == WorkflowStatus.SUCCESS
+        # the denied bid execution marks the run completed_with_denials; the
+        # admit assertion below is what this test protects
+        assert execution.status == WorkflowStatus.COMPLETED_WITH_DENIALS
         admit_steps = [s for s in execution.steps if s.node_name == "factory_admit"]
         assert admit_steps and admit_steps[-1].status == NodeStatus.SUCCESS
         assert admit_steps[-1].output_data["result"] == {"decision": "admit", "admit_id": "adm-1"}

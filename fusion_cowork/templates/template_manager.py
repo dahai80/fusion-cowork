@@ -2121,13 +2121,19 @@ BUILTIN_TEMPLATES.extend(_factory_main_loop_template())
 
 def _factory_ring_template() -> List[Dict[str, Any]]:
     # issue #902 (P7 settlement, flow#8 consumer): factory ring template delegating to
-    # the flow#8 node capabilities — scout -> guard admit -> G1 -> bid -> build ->
-    # deliver -> accept -> watch. Same hard constraints as factory_main_loop: read-only
-    # collection before mutation, every commercial mutation behind an explicit human
-    # approval gate (HITL interrupt/resolve, no automatic/batch bidding), evidence
-    # append at every stage boundary, unknown/failed stage states fail visible. The
-    # admit stage delegates to the fusion-guard material gate (guard#62: POST
-    # /v1/admit/material; blocked_scope records its reject evidence then fails visible).
+    # the flow#8 node capabilities — scout -> guard admit -> bid (quote preparation) ->
+    # G1 -> build -> deliver -> accept -> watch. 2026-12-28 operator decision: the G1
+    # approval must see the prepared bid material, so the bid stage runs BEFORE the
+    # gate and the gate is the ring's single human stop. Same hard constraints as
+    # factory_main_loop: read-only collection before mutation, every commercial
+    # mutation behind an explicit human approval gate (HITL interrupt/resolve, no
+    # automatic/batch bidding), evidence append at every stage boundary,
+    # unknown/failed stage states fail visible. The admit stage delegates to the
+    # fusion-guard material gate (guard#62: POST /v1/admit/material; blocked_scope
+    # records its reject evidence then fails visible). The bid stage is marked
+    # continue_on_error: the tenant-level ring dispatch carries no factory-ai
+    # project binding, so an unauthorized/failed bid preparation is recorded as a
+    # step and the loop still reaches the G1 gate instead of dying before it.
     stage_params = {"fixtures_dir": "${param.fixtures_dir}", "payload": {"project_ref": "${param.project_ref}"}}
     nodes = [
         {
@@ -2141,6 +2147,13 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
     ]
     nodes.append(
         {
+            "id": "stage_bid",
+            "name": "factory_bid",
+            "config": {"params": dict(stage_params), "continue_on_error": True},
+        }
+    )
+    nodes.append(
+        {
             "id": "gate_g1",
             "name": "factory_gate",
             "config": {
@@ -2151,7 +2164,7 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
             },
         }
     )
-    for suffix in ("bid", "build", "deliver", "accept", "watch"):
+    for suffix in ("build", "deliver", "accept", "watch"):
         nodes.append(
             {
                 "id": f"stage_{suffix}",
@@ -2163,7 +2176,7 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
         {
             "id": "factory_ring",
             "name": "工厂商业环",  # i18n: user-facing
-            "description": "软件工厂商业环 (flow#8 委托): 侦察→guard材料准入→G1人工审批→投标→构建→交付→验收→盯单; 每步证据上链, blocked_scope 显式失败, 投标必须人工批准",  # i18n: user-facing
+            "description": "软件工厂商业环 (flow#8 委托): 侦察→guard材料准入→投标准备→G1人工审批→构建→交付→验收→盯单; 每步证据上链, blocked_scope 显式失败, 投标提交必须人工批准",  # i18n: user-facing
             "category": "软件工厂",  # i18n: user-facing
             "tags": ["工厂", "商业环", "guard", "盯单", "证据"],  # i18n: user-facing
             "icon": "🏭",
