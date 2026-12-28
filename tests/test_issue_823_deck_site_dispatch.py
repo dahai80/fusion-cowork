@@ -2039,3 +2039,58 @@ async def test_deck_triage_honors_max_wall_sec_env(monkeypatch):
             assert result.data["deck_state"]["budget"]["max_wall_sec"] == expected
     finally:
         NodeRegistry.restore(snap)
+
+
+@pytest.mark.asyncio
+async def test_eval_visual_maps_assessment_fields_to_gate_shape():
+    from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
+
+    adapter = HarnessLocalAdapter()
+    vlm_report = {
+        "slide_assessments": [
+            {
+                "slide_id": "s1",
+                "critical_defects": ["text_truncated"],
+                "actionable_fixes": [],
+                "readability": 4.0,
+                "hierarchy": 4.0,
+                "alignment": 4.0,
+                "density_balance": 4.0,
+            },
+            {
+                "slide_id": "s2",
+                "critical_defects": [],
+                "actionable_fixes": [],
+                "readability": 4.5,
+                "hierarchy": 4.0,
+                "alignment": 4.5,
+                "density_balance": 4.0,
+            },
+        ]
+    }
+    renders = [{"slide_id": "s1"}, {"slide_id": "s2"}]
+    out = await adapter.eval_visual("j-vis", renders, vlm_report)
+    assert out.passed is False
+    assert "s1" in out.failed_slide_defects
+    assert "s2" not in out.failed_slide_defects
+
+
+@pytest.mark.asyncio
+async def test_eval_visual_assessment_without_mapping_does_not_score_zero():
+    from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
+
+    adapter = HarnessLocalAdapter()
+    vlm_report = {
+        "slide_assessments": [
+            {
+                "slide_id": "s1",
+                "critical_defects": [],
+                "readability": 5.0,
+                "hierarchy": 5.0,
+                "alignment": 5.0,
+                "density_balance": 5.0,
+            }
+        ]
+    }
+    out = await adapter.eval_visual("j-clean", [{"slide_id": "s1"}], vlm_report)
+    assert out.passed is True
