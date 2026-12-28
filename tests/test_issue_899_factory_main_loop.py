@@ -239,7 +239,8 @@ class TestFixtureRun:
         monkeypatch.setattr(fn, "_post_json", fake_post)
         monkeypatch.setenv("FUSION_FACTORY_API_URL", "http://factory.test")
         eng = WorkflowEngine(permission_manager=pm)
-        node = NodeRegistry.create("factory_accept")
+        # work stages refuse factory-api (studio-direct now); scout keeps the ledger read
+        node = NodeRegistry.create("factory_scout")
         node.config.params = {}
         from fusion_cowork.engine.workflow import Workflow
 
@@ -247,7 +248,7 @@ class TestFixtureRun:
         wf.add_node(node)
         execution = await eng.execute(wf, execution_id="run-899-noev")
         assert execution.status == WorkflowStatus.FAILED
-        step = next(s for s in execution.steps if s.node_name == "factory_accept")
+        step = next(s for s in execution.steps if s.node_name == "factory_scout")
         assert "no evidence sink" in (step.error or "")
 
     def test_factory_nodes_never_register_run_dispatch(self):
