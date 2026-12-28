@@ -218,6 +218,11 @@ class MCPToolRegistry:
                             "enum": ["public", "private", "both"],
                             "description": "Source selection; tenant/internal_only/attachments force private",
                         },
+                        "source_kind": {
+                            "type": "string",
+                            "enum": ["web", "academic"],
+                            "description": "Public retrieval channel: Bing web or arXiv academic",
+                        },
                         "tenant_id": {"type": "string", "description": "Tenant scope; presence forces private-only"},
                         "internal_only": {
                             "type": "boolean",
@@ -325,16 +330,20 @@ class MCPToolRegistry:
         # issue #829: dual-source retrieval with privacy fence — never a raw
         # passthrough to web_search; attachment text stays out of public queries
         if tool_name == "fusion_retrieval_search":
+            from ..retrieval.public_sources import search_arxiv as _public_academic_search
             from ..retrieval.public_sources import search_web as _public_web_search
             from ..retrieval.search import Searcher
 
             if not str(args.get("query", "")).strip():
                 raise ValueError("query is required")
 
+            source_kind = str(args.get("source_kind", "web"))
+            if source_kind not in ("web", "academic"):
+                raise ValueError("source_kind must be web or academic")
+
             async def _public_search(query: str) -> list[dict[str, Any]]:
-                # issue #935: real public web leg (Bing HTML). Previously the
-                # Searcher was built without a public_search callable, so the
-                # public tier silently returned zero hits in production.
+                if source_kind == "academic":
+                    return await _public_academic_search(query, max_results=8)
                 return await _public_web_search(query, max_results=6)
 
             searcher = Searcher(public_search=_public_search, private_client=self._retrieval_private_client())

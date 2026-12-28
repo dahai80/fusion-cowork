@@ -212,11 +212,25 @@ async def test_research_circuit_breaks_after_two_stagnant_rounds():
         ResearchGateResult(passed=False, citation_count=1, gap_queries=["r1"]),
     ]
     result = await orchestrator.run(state)
-    assert result.status == JobState.DELIVERED
+    assert result.status == JobState.FAILED_SAFE
     assert state.retries.research == 2
     assert state.research_stagnant_rounds == 2
     assert len([call for call in studio.calls if call[0] == "run_researcher"]) == 3
     assert "DEGRADED_PARTIAL_RESEARCH" in state.degradation_flags
+
+
+async def test_research_gate_failure_cannot_author_a_deck_after_retries():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    harness.research_results = [
+        ResearchGateResult(passed=False, citation_count=0, gap_queries=["relevant technical evidence missing"]),
+        ResearchGateResult(passed=False, citation_count=0, gap_queries=["relevant technical evidence missing"]),
+        ResearchGateResult(passed=False, citation_count=0, gap_queries=["relevant technical evidence missing"]),
+    ]
+    result = await orchestrator.run(state)
+    assert result.status == JobState.FAILED_SAFE
+    assert result.degradation_flags == ["DEGRADED_PARTIAL_RESEARCH"]
+    assert not any(call[0] == "plan_ast_chunked" for call in studio.calls)
+    assert not any(call[0] == "compile_deck" for call in office.calls)
 
 
 async def test_revision_conflict_realigns_and_replays():
@@ -251,11 +265,11 @@ async def test_l1_forces_split_instruction_on_repeated_slide():
     assert any(flag.startswith("L1_FORCE_SIMPLIFY:s1") for flag in state.degradation_flags)
 
 
-async def test_marginal_gain_rolls_back_to_high_water_revision():
+async def test_marginal_gain_with_different_slide_rolls_back_to_high_water_revision():
     state, orchestrator, office, studio, harness, store = make_pipeline()
     harness.visual_results = [
         VisualGateResult(passed=False, visual_score=0.8, failed_slide_defects={"s1": ["overlap"]}),
-        VisualGateResult(passed=False, visual_score=0.6, failed_slide_defects={"s1": ["overlap", "overflow"]}),
+        VisualGateResult(passed=False, visual_score=0.6, failed_slide_defects={"s2": ["overlap", "overflow"]}),
     ]
     result = await orchestrator.run(state)
     assert result.status == JobState.DELIVERED_DEGRADED
@@ -341,7 +355,7 @@ def test_deck_pipeline_models_come_from_fusion_contracts():
 
     assert issubclass(dp_state.BestRevision, fc.BestRevision)
     assert issubclass(dp_state.DeckJobState, fc.DeckJobState)
-    assert set(dp_state.BestRevision.model_fields) - set(fc.BestRevision.model_fields) == {"ast"}
+    assert set(dp_state.BestRevision.model_fields) - set(fc.BestRevision.model_fields) == {"ast", "visual_score"}
     assert set(dp_state.DeckJobState.model_fields) - set(fc.DeckJobState.model_fields) == {
         "trace_id",
         "gates_human",
@@ -370,3 +384,20 @@ def test_deck_pipeline_models_come_from_fusion_contracts():
         frozenset({fc.JobState.DELIVERED, fc.JobState.DELIVERED_DEGRADED, fc.JobState.FAILED_SAFE})
         == dp_state.TERMINAL_STATES
     )
+
+
+async def test_regressed_visual_patch_forces_l1_before_exhausting_rounds():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    harness.visual_results = [
+        VisualGateResult(passed=False, visual_score=0.8, failed_slide_defects={"s1": ["overlap"]}),
+        VisualGateResult(passed=False, visual_score=0.6, failed_slide_defects={"s1": ["overlap", "overflow"]}),
+        VisualGateResult(passed=False, visual_score=0.6, failed_slide_defects={"s1": ["overlap"]}),
+    ]
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED_DEGRADED
+    assert state.retries.visual_patch == 2
+    assert len(studio.patch_calls) == 2
+    assert "FORCE_L1_SIMPLIFY" in studio.patch_calls[-1]["l1_instructions"]["s1"]
+    assert "L3_MARGINAL_GAIN_STOP" not in result.degradation_flags
+    assert "L3_ROLLED_BACK_TO_HWM" in result.degradation_flags
+    assert result.revision == 1

@@ -33,6 +33,7 @@ __all__ = [
 
 class BestRevision(CanonicalBestRevision):
     ast: dict[str, Any] | None = None
+    visual_score: float | None = None
 
 
 class DeckJobState(CanonicalDeckJobState):
