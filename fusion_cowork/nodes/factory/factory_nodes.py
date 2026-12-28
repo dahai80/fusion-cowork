@@ -21,6 +21,8 @@ import json
 import logging
 import os
 from pathlib import Path
+
+import httpx
 from typing import Any, Dict, Optional
 
 from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
@@ -100,6 +102,13 @@ async def _record_evidence(event: Dict[str, Any], fixtures_dir: str, evidence_ur
     return None
 
 
+# Target architecture (user decision 2026-12-28): work stages drive agent-studio
+# members directly (TeamCallNode helpers) — factory-ai run.dispatch is retired
+# from the execution path. scout/watch stay factory-ai reads (ledger), admit
+# stays guard.
+STUDIO_WORK_STAGES = frozenset({"bid", "build", "deliver", "accept"})
+
+
 class _FactoryStageBase(BaseNode):
     # shared stage adapter: fixture file or factory-ai API for the stage result,
     # then exactly one evidence event for the transition
@@ -164,6 +173,42 @@ class _FactoryStageBase(BaseNode):
             raise RuntimeError(f"guard material gate returned unknown decision: {decision!r}")
         return {"source": "guard", "result": resp}
 
+    async def _studio_result(self, params: Dict[str, Any], studio_url: str) -> Dict[str, Any]:
+        # drive an agent-studio team member directly (no factory-ai middleman):
+        # teams.add_task -> teams.run_member -> poll teams.status to terminal
+        from fusion_cowork.nodes.ecosystem import team_node
+
+        payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
+        team = str(params.get("studio_team") or "").strip()
+        member = str(params.get("studio_member") or "").strip() or self.stage
+        timeout = float(params.get("studio_timeout") or 600.0)
+        poll = team_node._clamp_poll_interval(float(params.get("studio_poll_interval") or 0.1))
+        brief = json.dumps({"stage": self.stage, "payload": payload}, ensure_ascii=False)
+        caller = team_node.TeamCallNode()
+        async with httpx.AsyncClient(
+            base_url=studio_url.rstrip("/"),
+            headers=team_node._build_headers(),
+            timeout=max(timeout, 30.0),
+        ) as client:
+            added = await caller._add_task(
+                client,
+                team,
+                f"factory ring stage {self.stage}",
+                brief,
+                member,
+                [],
+                [],
+                trace_context={"source": "factory_ring", "stage": self.stage, **payload},
+            )
+            task_id = str(added.get("task_id") or "")
+            if not task_id:
+                raise RuntimeError(f"agent-studio teams.add_task returned no task_id for stage '{self.stage}'")
+            await caller._run_member(client, team, member, task_id, brief, [])
+            outcome = await caller._await_task(client, team, task_id, timeout, poll)
+        if outcome.status != NodeStatus.SUCCESS:
+            raise RuntimeError(f"studio member '{member}' failed stage '{self.stage}': {outcome.error}")
+        return {"source": "studio", "result": outcome.data}
+
     async def _stage_result(self, params: Dict[str, Any], urls: Dict[str, str]) -> Dict[str, Any]:
         if (
             self.stage == "admit"
@@ -171,11 +216,27 @@ class _FactoryStageBase(BaseNode):
             and (urls["guard_explicit"] == "True" or not urls["fixtures_dir"])
         ):
             return await self._guard_admit_result(params, urls["guard_url"])
-        if urls["fixtures_dir"]:
-            fixture = Path(urls["fixtures_dir"]) / f"{self.stage}.json"
-            if not fixture.is_file():
-                raise FileNotFoundError(f"factory stage '{self.stage}' fixture missing: {fixture}")
+        # explicit studio params win for work stages (never ambient env — an
+        # ambient FUSION_AGENT_STUDIO_URL must not hijack offline fixture runs)
+        studio_url = str(params.get("studio_url") or "").strip()
+        studio_requested = bool(
+            self.stage in STUDIO_WORK_STAGES
+            and (studio_url or str(params.get("studio_team") or "").strip() or str(params.get("studio_member") or "").strip())
+        )
+        if studio_requested:
+            if not studio_url:
+                studio_url = _env_url("FUSION_AGENT_STUDIO_URL")
+            if not studio_url:
+                raise RuntimeError(f"factory stage '{self.stage}' requested studio execution but no studio URL: set studio_url or FUSION_AGENT_STUDIO_URL")
+            return await self._studio_result(params, studio_url)
+        fixture = Path(urls["fixtures_dir"]) / f"{self.stage}.json" if urls["fixtures_dir"] else None
+        if fixture and fixture.is_file():
             return {"source": "fixture", "result": json.loads(fixture.read_text(encoding="utf-8"))}
+        if self.stage in STUDIO_WORK_STAGES and urls["factory_api_url"]:
+            raise RuntimeError(
+                f"factory stage '{self.stage}' no longer routes through factory-ai run.dispatch: "
+                f"configure studio_team/studio_member (agent-studio direct) or fixtures_dir for offline runs"
+            )
         if urls["factory_api_url"]:
             payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
             if self.stage == "admit":
@@ -191,8 +252,11 @@ class _FactoryStageBase(BaseNode):
                 }
             result = await _post_json(f"{urls['factory_api_url']}/v1/factory/stages/{self.stage}", {"payload": payload})
             return {"source": "factory-api", "result": result}
+        if fixture:
+            raise FileNotFoundError(f"factory stage '{self.stage}' fixture missing: {fixture}")
         raise RuntimeError(
-            f"factory stage '{self.stage}' has no source: set fixtures_dir or factory_api_url "
+            f"factory stage '{self.stage}' has no source: set studio_team/studio_member (agent-studio direct), "
+            f"fixtures_dir (+ {self.stage}.json for offline runs), or factory_api_url "
             f"(FUSION_FACTORY_API_URL; admit also accepts guard_url / FUSION_GUARD_URL)"
         )
 

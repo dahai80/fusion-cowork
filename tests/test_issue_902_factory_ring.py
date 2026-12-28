@@ -318,3 +318,124 @@ class TestBoundaries:
         ):
             assert NodeRegistry.get(name) is not None
         assert NodeRegistry.get("run_dispatch") is None
+
+
+class TestStudioWorkStage:
+    """Target architecture: work stages (bid/build/deliver/accept) drive
+    agent-studio members directly via TeamCallNode helpers — factory-ai
+    run.dispatch is retired from the execution path (user decision 2026-12-28)."""
+
+    @staticmethod
+    def _studio_env(monkeypatch):
+        monkeypatch.delenv("FUSION_AGENT_STUDIO_URL", raising=False)
+        monkeypatch.delenv("FUSION_AGENT_STUDIO_API_KEY", raising=False)
+
+    @staticmethod
+    def _patch_studio(monkeypatch, summary="quote draft ready"):
+        import httpx
+
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            method = str(body.get("method"))
+            params = body.get("params") or {}
+            calls.append((method, dict(params)))
+            if method == "teams.add_task":
+                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"task_id": "task-1", "status": "todo"}})
+            if method == "teams.run_member":
+                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"ok": True}})
+            if method == "teams.status":
+                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"state": "active", "tasks": {"task-1": {"status": "done", "summary": summary, "artifact_refs": ["art-9"]}}}})
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32601, "message": f"method not found: {method}"}})
+
+        transport = httpx.MockTransport(handler)
+        orig_init = httpx.AsyncClient.__init__
+
+        def patched_init(self, *args, **kwargs):
+            kwargs.pop("transport", None)
+            orig_init(self, *args, transport=transport, **kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
+        return calls
+
+    @staticmethod
+    def _stage_node(stage, params):
+        from fusion_cowork.nodes import import_all_nodes
+
+        import_all_nodes()
+        node = NodeRegistry.create(f"factory_{stage}", node_id=f"stage_{stage}")
+        node.config.params = params
+        return node
+
+    async def test_bid_stage_runs_studio_member_and_records_evidence(self, tmp_path, monkeypatch):
+        self._studio_env(monkeypatch)
+        pm = _pm(monkeypatch)
+        fixtures = tmp_path / "ring-fixtures"
+        fixtures.mkdir()
+        calls = self._patch_studio(monkeypatch)
+        node = self._stage_node("bid", {
+            "fixtures_dir": str(fixtures),
+            "studio_url": "http://studio.test",
+            "studio_team": "biz",
+            "studio_member": "bidder",
+            "payload": {"project_id": "ai-1234", "lead_id": "L1"},
+        })
+        result = await node.execute({})
+        assert result.status == NodeStatus.SUCCESS, result.error
+        assert "studio" in result.summary
+        assert result.data["result"]["summary"] == "quote draft ready"
+        methods = [m for m, _ in calls]
+        assert "teams.add_task" in methods and "teams.run_member" in methods and "teams.status" in methods
+        add_params = next(p for m, p in calls if m == "teams.add_task")
+        assert add_params["assignee"] == "bidder"
+        assert add_params["trace_context"]["project_id"] == "ai-1234"
+        evidence = _read_evidence(fixtures)
+        assert evidence and evidence[-1]["kind"] == "factory.stage"
+        assert evidence[-1]["facts"]["stage"] == "bid"
+        assert evidence[-1]["facts"]["source"] == "studio"
+
+    async def test_work_stage_refuses_factory_api_glue(self, tmp_path, monkeypatch):
+        self._studio_env(monkeypatch)
+        _pm(monkeypatch)
+        fixtures = tmp_path / "ring-fixtures"
+        fixtures.mkdir()
+        node = self._stage_node("build", {
+            "fixtures_dir": str(fixtures),
+            "factory_api_url": "http://factory.test",
+            "payload": {"project_id": "ai-1234"},
+        })
+        result = await node.execute({})
+        assert result.status == NodeStatus.FAILED
+        assert "run.dispatch" in (result.error or "")
+
+    async def test_scout_stage_keeps_factory_api_read(self, tmp_path, monkeypatch):
+        self._studio_env(monkeypatch)
+        _pm(monkeypatch)
+        fixtures = tmp_path / "ring-fixtures"
+        fixtures.mkdir()
+        import httpx
+
+        posts = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            posts.append(str(request.url))
+            return httpx.Response(200, json={"ref": PROJECT_REF, "leads": []})
+
+        transport = httpx.MockTransport(handler)
+        orig_init = httpx.AsyncClient.__init__
+
+        def patched_init(self, *args, **kwargs):
+            kwargs.pop("transport", None)
+            orig_init(self, *args, transport=transport, **kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
+        node = self._stage_node("scout", {
+            "fixtures_dir": str(fixtures),
+            "factory_api_url": "http://factory.test",
+            "payload": {},
+        })
+        result = await node.execute({})
+        assert result.status == NodeStatus.SUCCESS, result.error
+        assert "factory-api" in result.summary
+        assert posts and posts[0].endswith("/v1/factory/stages/scout")
