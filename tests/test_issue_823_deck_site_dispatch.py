@@ -2116,3 +2116,26 @@ async def test_harness_adapter_research_rejects_navigation_and_dictionary_source
     assert out.passed is False
     assert out.citation_count == 1
     assert any("relevant" in gap or "evidence" in gap for gap in out.gap_queries)
+
+
+@pytest.mark.asyncio
+async def test_harness_adapter_rejects_percent_encoded_dictionary_and_encyclopedia_sources():
+    from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
+
+    adapter = HarnessLocalAdapter()
+    dossier = {
+        "facets_required": 4,
+        "facets_satisfied": 4,
+        "citations": [
+            {"ref_id": "R1", "url": "https://baike.baidu.com/item/%E5%B8%AE/4012240"},
+            {"ref_id": "R2", "url": "https://www.zdic.net/hans/%E5%B8%AE"},
+            {"ref_id": "R3", "url": "https://www.hanyuguoxue.com/zidian/zi-24110"},
+            {"ref_id": "R4", "url": "https://www.hgcha.com/zidian/5d11e9dd.html"},
+            {"ref_id": "R5", "url": "https://www.baidu.com/"},
+        ],
+        "inline_refs": [],
+        "quant_metrics": 4,
+    }
+    out = await adapter.eval_research("j-run21", dossier)
+    assert out.passed is False
+    assert out.citation_count == 0

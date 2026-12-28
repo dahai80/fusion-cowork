@@ -826,7 +826,7 @@ class TestMacOSNodes:
             os.unlink(tmp_path)
 
     @pytest.mark.asyncio
-    async def test_disk_cleaner_dry_run(self):
+    async def test_disk_cleaner_dry_run(self, tmp_path):
         node = NodeRegistry.create(
             "disk_cleaner",
             config=NodeConfig(
@@ -840,7 +840,7 @@ class TestMacOSNodes:
         )
         assert node is not None
 
-        result = await node.execute({"target_path": tempfile.gettempdir()})
+        result = await node.execute({"target_path": str(tmp_path)})
         assert result.status == NodeStatus.SUCCESS
         assert "total_freed" in result.data
 

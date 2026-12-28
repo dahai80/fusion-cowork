@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -251,6 +252,13 @@ class TestAgentOrchestratorEnhanced:
         task_id = await orch.submit_task("test task", {"command": "echo test", "timeout": 10})
         assert task_id.startswith("task_")
         assert task_id in orch._tasks
+        handle = orch._task_handles[task_id]
+        try:
+            await asyncio.wait_for(asyncio.shield(handle), timeout=5)
+        finally:
+            if not handle.done():
+                handle.cancel()
+            await asyncio.gather(handle, return_exceptions=True)
 
 
 # ── AgentMessageBus ──
