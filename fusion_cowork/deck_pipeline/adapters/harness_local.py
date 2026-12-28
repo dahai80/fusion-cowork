@@ -45,14 +45,14 @@ class HarnessLocalAdapter(HarnessGatePort):
         citations = dossier.get("citations") or []
         inline_refs = dossier.get("inline_refs") or []
         citation_urls = [
-            str(c.get("url") or "") if isinstance(c, dict) else str(c)
-            for c in citations if _is_technical_evidence(c)
+            str(c.get("url") or "") if isinstance(c, dict) else str(c) for c in citations if _is_technical_evidence(c)
         ]
         rejected = len(citations) - len(citation_urls)
         if rejected:
             logger.warning(
                 "harness.eval_research job=%s rejected %d navigation/dictionary citations",
-                job_id, rejected,
+                job_id,
+                rejected,
             )
         facets_required = int(dossier.get("facets_required") or 0)
         facets_satisfied = int(dossier.get("facets_satisfied") or 0)

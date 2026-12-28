@@ -65,7 +65,13 @@ async def test_public_academic_search_uses_arxiv_not_bing(monkeypatch):
 
     async def _arxiv(query, max_results=4):
         calls.append(("arxiv", query, max_results))
-        return [{"title": "vLLM: Efficient LLM Serving", "url": "https://arxiv.org/abs/2309.06180", "snippet": "PagedAttention serving throughput measured with real workloads."}]
+        return [
+            {
+                "title": "vLLM: Efficient LLM Serving",
+                "url": "https://arxiv.org/abs/2309.06180",
+                "snippet": "PagedAttention serving throughput measured with real workloads.",
+            }
+        ]
 
     async def _web(query, max_results=6):
         raise AssertionError("academic retrieval must not silently use Bing")
@@ -75,9 +81,14 @@ async def test_public_academic_search_uses_arxiv_not_bing(monkeypatch):
     server = MCPToolRegistry()
     server.register_tools()
     monkeypatch.setattr(server, "_retrieval_private_client", lambda: None)
-    result = await server.call_tool("fusion_retrieval_search", {
-        "query": "local LLM inference benchmarks", "mode": "public", "source_kind": "academic",
-    })
+    result = await server.call_tool(
+        "fusion_retrieval_search",
+        {
+            "query": "local LLM inference benchmarks",
+            "mode": "public",
+            "source_kind": "academic",
+        },
+    )
     payload = json.loads(result["content"][0]["text"])
     assert calls and calls[0][0] == "arxiv"
     assert [hit["url"] for hit in payload["hits"]] == ["https://arxiv.org/abs/2309.06180"]

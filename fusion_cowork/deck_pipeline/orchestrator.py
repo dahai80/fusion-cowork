@@ -223,7 +223,9 @@ class DeckOrchestrator:
         state.last_static_score = gate.static_score
         if gate.passed:
             self._maybe_update_best_revision(
-                state, score=0.5 * gate.static_score, warning_count=gate.warning_count,
+                state,
+                score=0.5 * gate.static_score,
+                warning_count=gate.warning_count,
                 visual_score=gate.static_score,
             )
             return JobState.VISUAL_REVIEW if state.pending_previews else JobState.RENDERING_PREVIEW
@@ -296,7 +298,9 @@ class DeckOrchestrator:
         gate = await self._harness.eval_visual(state.job_id, state.pending_previews, vlm_report)
         composite = round(0.5 * state.last_static_score + 0.5 * gate.visual_score, 4)
         self._maybe_update_best_revision(
-            state, score=composite, warning_count=len(state.last_diagnostics),
+            state,
+            score=composite,
+            warning_count=len(state.last_diagnostics),
             visual_score=gate.visual_score,
         )
         if gate.passed:
@@ -458,14 +462,20 @@ class DeckOrchestrator:
 
     @staticmethod
     def _maybe_update_best_revision(
-        state: DeckJobState, *, score: float, warning_count: int, visual_score: float | None = None,
+        state: DeckJobState,
+        *,
+        score: float,
+        warning_count: int,
+        visual_score: float | None = None,
     ) -> None:
         if not state.current_pptx_uri:
             return
         current = state.best_revision
         visual_regressed = bool(
-            current and current.visual_score is not None
-            and visual_score is not None and visual_score < current.visual_score
+            current
+            and current.visual_score is not None
+            and visual_score is not None
+            and visual_score < current.visual_score
         )
         promote = not visual_regressed and (
             current is None
