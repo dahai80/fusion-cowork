@@ -211,6 +211,42 @@ class RunStateStore:
     # -------------------------------------------------- terminal summaries (issue #388)
 
     @staticmethod
+    def _deck_summary_projection(output: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        raw_state = output.get("deck_state")
+        if not isinstance(raw_state, dict) or not raw_state.get("job_id"):
+            return None
+        # #943: terminal deck states contain the full AST and research corpus,
+        # but site reconciliation still needs the canonical phase and artifact
+        # pointer. Keep a valid lightweight state rather than dropping all output.
+        state = {
+            key: value
+            for key, value in raw_state.items()
+            if key
+            not in {
+                "deck_schema",
+                "research_dossier",
+                "research_gap_queries",
+                "current_ast",
+                "slide_manifest",
+                "last_diagnostics",
+                "pending_previews",
+                "visual_defects",
+                "slide_patch_history",
+                "pending_l1_instructions",
+                "source_corpus",
+                "verification",
+            }
+        }
+        best = state.get("best_revision")
+        if isinstance(best, dict):
+            state["best_revision"] = {
+                key: value for key, value in best.items() if key not in {"ast", "diagnostics_snapshot"}
+            }
+        projected = {key: value for key, value in output.items() if key != "deck_state"}
+        projected["deck_state"] = state
+        return projected
+
+    @staticmethod
     def _summary_steps(steps: Any) -> List[Dict[str, Any]]:
         # per-step summary: attribution/billing needs node identity + status + duration;
         # issue #726: output_data is now kept (capped per step) so a hydrated terminal run
@@ -225,7 +261,15 @@ class RunStateStore:
             if isinstance(output, dict) and output:
                 try:
                     if len(json.dumps(output, ensure_ascii=False, default=str)) > 16384:
-                        output, truncated = {}, True
+                        projected = RunStateStore._deck_summary_projection(output)
+                        if (
+                            projected is not None
+                            and len(json.dumps(projected, ensure_ascii=False, default=str)) <= 16384
+                        ):
+                            output = projected
+                        else:
+                            output = {}
+                        truncated = True
                 except (TypeError, ValueError):
                     output, truncated = {}, True
             else:

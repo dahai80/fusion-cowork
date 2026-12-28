@@ -287,7 +287,7 @@ class TestSerialDefault:
 
 class TestWaveParallel:
     async def test_three_independent_nodes_wall_equals_max(self):
-        wf = _sleep_wf({"a": 0.3, "b": 0.3, "c": 0.3})
+        wf = _sleep_wf({"a": 0.4, "b": 0.4, "c": 0.4})
         engine = WorkflowEngine()
         start = time.monotonic()
         execution = await engine.execute(wf, concurrency=3)
@@ -296,8 +296,8 @@ class TestWaveParallel:
         assert execution.status == WorkflowStatus.SUCCESS
         assert execution.concurrency == 3
         # wall sanity only — the overlap assertion below is the parallelism proof;
-        # 0.75 leaves runner-jitter slack (serial would be 0.9, CI flakes at 0.6)
-        assert wall < 0.75, f"并发未生效: {wall:.3f}s"  # i18n: user-facing
+        # 0.8 leaves runner-jitter slack (serial would be 1.2, CI flakes at 0.6)
+        assert wall < 0.8, f"并发未生效: {wall:.3f}s"  # i18n: user-facing
         spans = PARALLEL_STATE["spans"]
         assert set(spans.keys()) == {"a", "b", "c"}
         first_end = min(end for _, end in spans.values())
@@ -338,14 +338,10 @@ class TestWaveParallel:
         monkeypatch.setenv("FUSION_COWORK_MAX_CONCURRENCY", "3")
         wf = _sleep_wf({"a": 0.2, "b": 0.2, "c": 0.2})
         engine = WorkflowEngine()
-        start = time.monotonic()
         execution = await engine.execute(wf)
-        wall = time.monotonic() - start
         assert execution.concurrency == 3
-        # CI timing flake (#466 family): wall-clock alone raced at 0.4508 vs 0.45 —
-        # prove concurrency via overlapping spans (serial floor is 0.6s) + loose bound
-        assert wall < 0.55, f"并发未生效: {wall:.3f}s"  # i18n: user-facing
         spans = PARALLEL_STATE["spans"]
+        assert set(spans.keys()) == {"a", "b", "c"}
         first_end = min(end for _, end in spans.values())
         last_start = max(start for start, _ in spans.values())
         assert last_start < first_end, "三个节点未重叠执行"  # i18n: user-facing

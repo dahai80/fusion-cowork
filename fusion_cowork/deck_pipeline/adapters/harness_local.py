@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urlparse
 
 from fusion_harness.gates import research_gate, static_gate, visual_gate
 
@@ -18,6 +19,23 @@ from fusion_cowork.deck_pipeline.ports import (
 
 logger = logging.getLogger(__name__)
 
+_SEARCH_HOSTS = {"baidu.com", "www.baidu.com", "bing.com", "www.bing.com", "google.com", "www.google.com"}
+_DICTIONARY_TOKENS = ("zidian", "dictionary", "dict/", "word/", "hanzi", "definition")
+
+
+def _is_technical_evidence(citation: Any) -> bool:
+    url = str(citation.get("url") or "") if isinstance(citation, dict) else str(citation)
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    path = parsed.path.lower()
+    if not host or host in _SEARCH_HOSTS:
+        return False
+    if any(token in path for token in _DICTIONARY_TOKENS):
+        return False
+    if host in {"baike.baidu.com", "www.zdic.net", "zdic.net", "www.hgcha.com", "hgcha.com"}:
+        return False
+    return bool(url.startswith(("http://", "https://", "doi:10.")))
+
 
 class HarnessLocalAdapter(HarnessGatePort):
     def __init__(self) -> None:
@@ -26,7 +44,16 @@ class HarnessLocalAdapter(HarnessGatePort):
     async def eval_research(self, job_id: str, dossier: dict[str, Any]) -> ResearchGateResult:
         citations = dossier.get("citations") or []
         inline_refs = dossier.get("inline_refs") or []
-        citation_urls = [str(c.get("url") or "") if isinstance(c, dict) else str(c) for c in citations]
+        citation_urls = [
+            str(c.get("url") or "") if isinstance(c, dict) else str(c) for c in citations if _is_technical_evidence(c)
+        ]
+        rejected = len(citations) - len(citation_urls)
+        if rejected:
+            logger.warning(
+                "harness.eval_research job=%s rejected %d navigation/dictionary citations",
+                job_id,
+                rejected,
+            )
         facets_required = int(dossier.get("facets_required") or 0)
         facets_satisfied = int(dossier.get("facets_satisfied") or 0)
         if facets_required < 1:
@@ -60,9 +87,9 @@ class HarnessLocalAdapter(HarnessGatePort):
                 )
                 return ResearchGateResult(
                     passed=False,
-                    citation_count=len(citations),
+                    citation_count=0,
                     gap_queries=[
-                        "research dossier empty: retry retrieval for papers, benchmarks, best_practices, risks"
+                        "relevant technical evidence missing: research dossier empty; retry retrieval for papers, benchmarks, best_practices, risks"
                     ],
                 )
         out = research_gate(
@@ -72,14 +99,20 @@ class HarnessLocalAdapter(HarnessGatePort):
             inline_refs=list(inline_refs),
             quant_metrics=int(dossier.get("quant_metrics") or 0),
         )
+        gaps = list(out.gap_queries or [])
+        if rejected:
+            gaps.append(
+                f"relevant technical evidence missing: {rejected} navigation/dictionary citations rejected; "
+                "retrieve substantive papers, benchmarks, documentation or engineering reports"
+            )
         logger.info(
             f"harness.eval_research job={job_id} score={out.score:.3f} passed={out.passed} "
-            f"citations={len(citations)} gaps={len(out.gap_queries)}"
+            f"citations={len(citation_urls)} rejected={rejected} gaps={len(gaps)}"
         )
         return ResearchGateResult(
             passed=bool(out.passed),
-            citation_count=len(citations),
-            gap_queries=list(out.gap_queries or []),
+            citation_count=len(citation_urls),
+            gap_queries=gaps,
         )
 
     async def eval_static(self, job_id: str, compile_resp: dict[str, Any]) -> StaticGateResult:

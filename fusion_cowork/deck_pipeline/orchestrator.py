@@ -146,7 +146,7 @@ class DeckOrchestrator:
         state.last_citation_count = gate.citation_count
         if state.retries.research >= state.budget.max_research_retries or state.research_stagnant_rounds >= 2:
             self._flag(state, "DEGRADED_PARTIAL_RESEARCH")
-            return JobState.PLANNING_AST
+            return JobState.FAILED_SAFE
         state.retries.research += 1
         state.research_gap_queries = gate.gap_queries
         return JobState.RESEARCHING
@@ -222,7 +222,12 @@ class DeckOrchestrator:
         )
         state.last_static_score = gate.static_score
         if gate.passed:
-            self._maybe_update_best_revision(state, score=0.5 * gate.static_score, warning_count=gate.warning_count)
+            self._maybe_update_best_revision(
+                state,
+                score=0.5 * gate.static_score,
+                warning_count=gate.warning_count,
+                visual_score=gate.static_score,
+            )
             return JobState.VISUAL_REVIEW if state.pending_previews else JobState.RENDERING_PREVIEW
         if (
             state.retries.static_patch >= state.budget.max_static_patch_rounds
@@ -292,12 +297,21 @@ class DeckOrchestrator:
                 await lease.__aexit__(None, None, None)
         gate = await self._harness.eval_visual(state.job_id, state.pending_previews, vlm_report)
         composite = round(0.5 * state.last_static_score + 0.5 * gate.visual_score, 4)
-        self._maybe_update_best_revision(state, score=composite, warning_count=len(state.last_diagnostics))
+        self._maybe_update_best_revision(
+            state,
+            score=composite,
+            warning_count=len(state.last_diagnostics),
+            visual_score=gate.visual_score,
+        )
         if gate.passed:
             state.pending_previews.clear()
             return JobState.DELIVERED
         gain = composite - state.last_composite_score
-        stagnating = state.retries.visual_patch > 0 and gain < state.budget.min_score_gain_per_round
+        stagnating = (
+            state.retries.visual_patch > 0
+            and gain < state.budget.min_score_gain_per_round
+            and not set(gate.failed_slide_defects).intersection(state.visual_defects)
+        )
         state.last_composite_score = composite
         if (
             stagnating
@@ -447,11 +461,23 @@ class DeckOrchestrator:
                 history.seen_hashes.append(content_hash)
 
     @staticmethod
-    def _maybe_update_best_revision(state: DeckJobState, *, score: float, warning_count: int) -> None:
+    def _maybe_update_best_revision(
+        state: DeckJobState,
+        *,
+        score: float,
+        warning_count: int,
+        visual_score: float | None = None,
+    ) -> None:
         if not state.current_pptx_uri:
             return
         current = state.best_revision
-        promote = (
+        visual_regressed = bool(
+            current
+            and current.visual_score is not None
+            and visual_score is not None
+            and visual_score < current.visual_score
+        )
+        promote = not visual_regressed and (
             current is None
             or score > current.harness_score
             or (score == current.harness_score and warning_count < current.remaining_warnings)
@@ -464,6 +490,7 @@ class DeckOrchestrator:
                 remaining_warnings=warning_count,
                 diagnostics_snapshot=list(state.last_diagnostics),
                 ast=copy.deepcopy(state.current_ast),
+                visual_score=visual_score,
             )
 
     @staticmethod
