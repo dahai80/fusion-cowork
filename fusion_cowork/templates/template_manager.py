@@ -2131,10 +2131,22 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
     # unknown/failed stage states fail visible. The admit stage delegates to the
     # fusion-guard material gate (guard#62: POST /v1/admit/material; blocked_scope
     # records its reject evidence then fails visible). The bid stage is marked
-    # continue_on_error: the tenant-level ring dispatch carries no factory-ai
-    # project binding, so an unauthorized/failed bid preparation is recorded as a
+    # continue_on_error: an unauthorized/failed bid preparation is recorded as a
     # step and the loop still reaches the G1 gate instead of dying before it.
-    stage_params = {"fixtures_dir": "${param.fixtures_dir}", "payload": {"project_ref": "${param.project_ref}"}}
+    # 2026-12-28 target architecture: work stages (bid/build/deliver/accept) call
+    # agent-studio members directly (studio_team param; member defaults to the
+    # stage name inside the node) — factory-ai run.dispatch is retired from the
+    # execution path. project_id (factory-ai ai-XXXX) + lead_id bind every stage
+    # payload and the G1 gate evidence to one real lead/project.
+    stage_params = {
+        "fixtures_dir": "${param.fixtures_dir}",
+        "payload": {
+            "project_ref": "${param.project_ref}",
+            "project_id": "${param.project_id}",
+            "lead_id": "${param.lead_id}",
+        },
+    }
+    studio_params = {"studio_team": "${param.studio_team}", "studio_member": "${param.studio_member}"}
     nodes = [
         {
             "id": f"stage_{suffix}",
@@ -2149,7 +2161,7 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
         {
             "id": "stage_bid",
             "name": "factory_bid",
-            "config": {"params": dict(stage_params), "continue_on_error": True},
+            "config": {"params": dict(stage_params, **studio_params), "continue_on_error": True},
         }
     )
     nodes.append(
@@ -2159,6 +2171,7 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
             "config": {
                 "params": {
                     "project_ref": "${param.project_ref}",
+                    "project_id": "${param.project_id}",
                     "fixtures_dir": "${param.fixtures_dir}",
                 }
             },
@@ -2169,7 +2182,7 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
             {
                 "id": f"stage_{suffix}",
                 "name": f"factory_{suffix}",
-                "config": {"params": dict(stage_params)},
+                "config": {"params": dict(stage_params, **studio_params) if suffix != "watch" else dict(stage_params)},
             }
         )
     return [
@@ -2194,6 +2207,26 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
                         "type": "string",
                         "default": "",
                         "description": "项目引用标识 (G1 审批与证据事件携带)",
+                    },
+                    "project_id": {
+                        "type": "string",
+                        "default": "",
+                        "description": "factory-ai 项目 ID (ai-XXXX，按项目派发必填)",
+                    },
+                    "lead_id": {
+                        "type": "string",
+                        "default": "",
+                        "description": "线索 ID (证据归属)",
+                    },
+                    "studio_team": {
+                        "type": "string",
+                        "default": "",
+                        "description": "agent-studio 团队名 (工作阶段直驱成员; 留空则工作阶段走 fixture/fail-loud)",
+                    },
+                    "studio_member": {
+                        "type": "string",
+                        "default": "",
+                        "description": "agent-studio 成员名覆盖 (留空则用阶段名)",
                     },
                     "guard_url": {
                         "type": "string",

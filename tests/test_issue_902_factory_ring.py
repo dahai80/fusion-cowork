@@ -439,3 +439,39 @@ class TestStudioWorkStage:
         assert result.status == NodeStatus.SUCCESS, result.error
         assert "factory-api" in result.summary
         assert posts and posts[0].endswith("/v1/factory/stages/scout")
+
+
+class TestPerProjectBinding:
+    """Task: per-project ring dispatch — the template carries project_id (factory-ai
+    ai-XXXX) and lead_id into every stage payload, plus studio team config for the
+    agent-studio direct work stages."""
+
+    def test_template_params_declared(self):
+        tpl = TemplateManager().get_template("factory_ring")
+        props = tpl["params"]["properties"]
+        for key in ("project_id", "lead_id", "studio_team", "studio_member"):
+            assert key in props, f"missing template param {key}"
+
+    def test_param_values_bind_project_into_stage_payloads(self):
+        wf = _workflow_from_template("factory_ring", {
+            "project_ref": "proj-1",
+            "project_id": "ai-1234",
+            "lead_id": "lead-9",
+            "studio_team": "biz",
+            "fixtures_dir": "",
+        })
+        by_id = wf.nodes
+        bid_params = by_id["stage_bid"].config.params
+        assert bid_params["payload"]["project_id"] == "ai-1234"
+        assert bid_params["payload"]["lead_id"] == "lead-9"
+        assert bid_params["studio_team"] == "biz"
+        # ledger-read stages carry the same binding so evidence is attributable
+        assert by_id["stage_scout"].config.params["payload"]["project_id"] == "ai-1234"
+        # G1 gate evidence carries the project binding too
+        assert by_id["gate_g1"].config.params["project_id"] == "ai-1234"
+
+    def test_defaults_leave_placeholder_free_fixture_mode(self):
+        wf = _workflow_from_template("factory_ring", {"fixtures_dir": "", "project_ref": ""})
+        bid_params = wf.nodes["stage_bid"].config.params
+        assert bid_params["payload"].get("project_id", "") == ""
+        assert bid_params.get("studio_team", "") == ""
