@@ -120,12 +120,37 @@ class HarnessLocalAdapter(HarnessGatePort):
             for item in (vlm_report or {}).get("slide_assessments", [])
             if isinstance(item, dict) and item.get("slide_id")
         }
+
+        def _gate_vlm(item: dict[str, Any]) -> dict[str, Any]:
+            # VlmSlideAssessment (fusion-contracts) carries
+            # readability/hierarchy/alignment/density_balance + a
+            # critical_defects list, while harness visual_gate expects
+            # v_* dimension keys, an `overall` mean, and per-defect boolean
+            # flags. Translate, or every page scores 0 and the visual loop
+            # force-simplifies the whole deck.
+            vlm = {
+                "v_readability": float(item.get("readability") or 0.0),
+                "v_hierarchy": float(item.get("hierarchy") or 0.0),
+                "v_alignment": float(item.get("alignment") or 0.0),
+                "v_density": float(item.get("density_balance") or 0.0),
+            }
+            vlm["overall"] = (
+                0.35 * vlm["v_readability"]
+                + 0.25 * vlm["v_hierarchy"]
+                + 0.20 * vlm["v_alignment"]
+                + 0.20 * vlm["v_density"]
+            )
+            defects = item.get("critical_defects") or []
+            for defect in ("text_truncated", "element_occluded", "unreadable_contrast"):
+                vlm[defect] = defect in defects
+            return vlm
+
         pages: list[dict[str, Any]] = []
         for r in renders or []:
             page = {
                 "slide_id": r.get("slide_id"),
                 "telemetry": r.get("telemetry") or r.get("visual_telemetry") or {},
-                "vlm": r.get("vlm") or assessments.get(str(r.get("slide_id"))) or {},
+                "vlm": r.get("vlm") or _gate_vlm(assessments.get(str(r.get("slide_id"))) or {}),
             }
             pages.append(page)
         out = visual_gate(pages=pages)
