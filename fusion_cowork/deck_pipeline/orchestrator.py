@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -201,9 +203,40 @@ class DeckOrchestrator:
                 if str(body.get("kind") or "") != layout:
                     body["kind"] = layout
 
+    @staticmethod
+    def _trim_slide_citations(ast: dict[str, Any], job_id: str, cap: int = 8) -> None:
+        # cn production run_b7f2e3fc24cb (2026-12-29): the planner emitted a
+        # slide with 10 citations against the office-api DeckAST cap of 8;
+        # compile 422'd deck-wide and the run died L4_COMPILE_SERVICE_FAILURE
+        # with no repair loop. Deterministic trim before compile: citations
+        # referenced by slide text survive first, then original order.
+        for slide in ast.get("slides") or []:
+            if not isinstance(slide, dict):
+                continue
+            citations = slide.get("citations")
+            if not isinstance(citations, list) or len(citations) <= cap:
+                continue
+            text = json.dumps({k: v for k, v in slide.items() if k != "citations"}, ensure_ascii=False)
+            cited = set(re.findall(r"\[R\d+\]", text))
+            entries = list(citations)
+
+            def rank(index: int, entries: list[Any] = entries, cited: set[str] = cited) -> tuple[int, int]:
+                entry = entries[index]
+                ref_id = str(entry.get("ref_id") or "") if isinstance(entry, dict) else ""
+                return (0 if f"[{ref_id}]" in cited else 1, index)
+
+            kept = sorted(range(len(entries)), key=rank)[:cap]
+            trimmed = [entries[i] for i in kept]
+            logger.warning(
+                f"deck citations trimmed: job={job_id} slide={slide.get('slide_id')} "
+                f"kept={len(trimmed)} dropped={len(citations) - len(trimmed)}"
+            )
+            slide["citations"] = trimmed
+
     async def _on_compiling(self, state: DeckJobState) -> JobState:
         assert state.current_ast is not None
         self._normalize_slide_bodies(state.current_ast)
+        self._trim_slide_citations(state.current_ast, job_id=state.job_id)
         try:
             resp = await self._office.compile_deck(state.job_id, state.current_ast, strict_mode=False)
         except Exception as exc:
