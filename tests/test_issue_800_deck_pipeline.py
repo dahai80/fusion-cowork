@@ -739,6 +739,157 @@ def _dense_two_column_visual_pipeline(studio_cls):
     return state, orchestrator, office, studio, harness, store
 
 
+DENSE_MATRIX_SLIDE = {
+    "slide_id": "s1",
+    "layout": "comparison_matrix",
+    "title": "Retraction review",
+    "body": {
+        "kind": "comparison_matrix",
+        "columns": [
+            {"key": "id", "header": "arXiv 编号", "highlight": False},
+            {"key": "reason", "header": "撤稿/移除原因", "highlight": False},
+            {"key": "relevance", "header": "与推理引擎相关", "highlight": False},
+        ],
+        "rows": [
+            {"id": "1005.0280 [R1]", "reason": "与 1008.2691 重复，行政撤稿", "relevance": "无"},
+            {"id": "1304.1836 [R2]", "reason": "包含虚构内容并以化名提交", "relevance": "无"},
+            {"id": "1011.5746 [R3] / 1001.2258 [R4]", "reason": "抄袭内容被撤稿", "relevance": "无"},
+            {"id": "gr-qc/0703020 [R5]", "reason": "作者 G. Felici 为明显化名", "relevance": "无"},
+            {"id": "1407.7158 [R7]", "reason": "提交者虚假隶属关系声明", "relevance": "无"},
+        ],
+        "footnote": "另有 1412.2200 因人身攻击被撤 [R8]；唯一未见撤稿标注的论文主题为开放量子系统控制，与推理引擎无关。",
+    },
+}
+
+DENSE_FLOW_SLIDE = {
+    "slide_id": "s1",
+    "layout": "architecture_flow",
+    "title": "Verification pipeline",
+    "body": {
+        "kind": "architecture_flow",
+        "direction": "LR",
+        "layers": [
+            {
+                "layer_id": "L1",
+                "label": "来源池",
+                "nodes": [
+                    {"id": "n1", "label": "8 篇 arXiv 论文", "tone": "primary"},
+                    {"id": "n2", "label": "1 条百科词条", "tone": "warn"},
+                ],
+            },
+            {
+                "layer_id": "L2",
+                "label": "逐条核验",
+                "nodes": [
+                    {"id": "n3", "label": "撤稿记录核查", "tone": "neutral"},
+                    {"id": "n4", "label": "作者身份核查", "tone": "neutral"},
+                    {"id": "n5", "label": "主题相关性核查", "tone": "neutral"},
+                ],
+            },
+            {
+                "layer_id": "L3",
+                "label": "结论判定",
+                "nodes": [
+                    {"id": "n6", "label": "全部不可用", "tone": "warn"},
+                    {"id": "n7", "label": "如实披露缺口", "tone": "primary"},
+                ],
+            },
+            {
+                "layer_id": "L4",
+                "label": "合规输出",
+                "nodes": [{"id": "n8", "label": "绑定编号并请求补充", "tone": "primary"}],
+            },
+        ],
+        "edges": [
+            {"from": "n1", "to": "n3", "style": "solid"},
+            {"from": "n2", "to": "n5", "style": "dashed"},
+            {"from": "n5", "to": "n6", "style": "solid"},
+            {"from": "n6", "to": "n8", "style": "solid"},
+        ],
+    },
+}
+
+
+class SameDenseMatrixPatchStudio(FakeStudio):
+    # simulates run_79bca58066c9 (2026-12-29, cn prod): the patcher ignores the
+    # FORCE_L1_SIMPLIFY instruction on a comparison_matrix slide whose 5 rows
+    # render with unreadable contrast; the fallback has no matrix handler.
+    async def generate_slide_patches(self, job_id, **kwargs):
+        self.calls.append(("generate_slide_patches", job_id))
+        self.patch_calls.append(copy.deepcopy(kwargs))
+        return [
+            {
+                "op": "replace_slide",
+                "slide_id": "s1",
+                "slide": copy.deepcopy(DENSE_MATRIX_SLIDE),
+            }
+        ], 10
+
+
+class SameDenseFlowPatchStudio(FakeStudio):
+    # simulates run_79bca58066c9 (2026-12-29, cn prod): the patcher ignores the
+    # FORCE_L1_SIMPLIFY instruction on an architecture_flow slide whose 4 layers
+    # render with occluded nodes; the fallback has no flow handler.
+    async def generate_slide_patches(self, job_id, **kwargs):
+        self.calls.append(("generate_slide_patches", job_id))
+        self.patch_calls.append(copy.deepcopy(kwargs))
+        return [
+            {
+                "op": "replace_slide",
+                "slide_id": "s1",
+                "slide": copy.deepcopy(DENSE_FLOW_SLIDE),
+            }
+        ], 10
+
+
+def _dense_single_slide_visual_pipeline(studio_cls, slide):
+    office, harness, store = FakeOffice(), FakeHarness(), FakeStore()
+    studio = studio_cls()
+    orchestrator = DeckOrchestrator(office, studio, harness, store)
+    state = DeckJobState(job_id="job-l1-trim-mf", user_prompt="Build a research deck", route_mode="deep_research")
+    state.current_ast = {"slides": [copy.deepcopy(slide)]}
+    office.compile_asts.append(copy.deepcopy(state.current_ast))
+    harness.visual_results = [
+        VisualGateResult(passed=False, visual_score=0.5, failed_slide_defects={"s1": ["element_occluded"]}),
+    ] * 20
+    return state, orchestrator, office, studio, harness, store
+
+
+async def test_l1_fallback_trims_dense_comparison_matrix_when_patcher_ignores():
+    state, orchestrator, office, studio, harness, store = _dense_single_slide_visual_pipeline(
+        SameDenseMatrixPatchStudio, DENSE_MATRIX_SLIDE
+    )
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED_DEGRADED
+    assert "L1_FALLBACK_TRIM:s1" in result.degradation_flags
+    slide = next(s for s in state.current_ast["slides"] if s["slide_id"] == "s1")
+    assert len(slide["body"]["rows"]) <= 3
+    for row in slide["body"]["rows"]:
+        for cell in row.values():
+            assert len(cell) <= 24
+    assert len(slide["body"]["footnote"]) <= 60
+
+
+async def test_l1_fallback_trims_dense_architecture_flow_when_patcher_ignores():
+    state, orchestrator, office, studio, harness, store = _dense_single_slide_visual_pipeline(
+        SameDenseFlowPatchStudio, DENSE_FLOW_SLIDE
+    )
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED_DEGRADED
+    assert "L1_FALLBACK_TRIM:s1" in result.degradation_flags
+    slide = next(s for s in state.current_ast["slides"] if s["slide_id"] == "s1")
+    assert len(slide["body"]["layers"]) <= 3
+    declared = set()
+    for layer in slide["body"]["layers"]:
+        assert len(layer["nodes"]) <= 2
+        for node in layer["nodes"]:
+            assert len(node["label"]) <= 16
+            declared.add(node["id"])
+    for edge in slide["body"]["edges"]:
+        assert edge["from"] in declared
+        assert edge["to"] in declared
+
+
 async def test_l1_fallback_trims_dense_two_column_split_when_patcher_ignores_split():
     state, orchestrator, office, studio, harness, store = _dense_two_column_visual_pipeline(
         SameDenseTwoColumnPatchStudio

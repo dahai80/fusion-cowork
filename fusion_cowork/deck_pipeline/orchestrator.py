@@ -33,6 +33,12 @@ StateHandler = Callable[[DeckJobState], Awaitable[JobState]]
 L1_FALLBACK_MAX_POINTS_PER_CARD = 2
 L1_FALLBACK_MAX_POINT_CHARS = 24
 L1_FALLBACK_MAX_HEADING_CHARS = 16
+L1_FALLBACK_MAX_MATRIX_ROWS = 3
+L1_FALLBACK_MAX_CELL_CHARS = 24
+L1_FALLBACK_MAX_FOOTNOTE_CHARS = 60
+L1_FALLBACK_MAX_FLOW_LAYERS = 3
+L1_FALLBACK_MAX_NODES_PER_LAYER = 2
+L1_FALLBACK_MAX_NODE_LABEL_CHARS = 16
 
 
 class DeckOrchestrator:
@@ -488,6 +494,17 @@ class DeckOrchestrator:
                 # font floor; skipping it left an unresolved error-severity
                 # defect and delivery refused the artifact (L4_NO_VALID_ARTIFACT).
                 self._trim_two_column_split(body)
+            elif body_kind == "comparison_matrix":
+                # run_79bca58066c9 (2026-12-29, cn prod): a 5-row comparison
+                # matrix rendered with unreadable contrast (VLM gate); the
+                # fallback had no matrix handler, so the defect persisted and
+                # the patch budget burned out on an untrimmable slide.
+                self._trim_comparison_matrix(body)
+            elif body_kind == "architecture_flow":
+                # run_79bca58066c9 (2026-12-29, cn prod): a 4-layer flow with
+                # up to 3 nodes per layer rendered with occluded nodes (VLM
+                # gate); same missing-handler burnout as the matrix case.
+                self._trim_architecture_flow(body)
             else:
                 logger.warning(
                     f"deck L1 fallback unsupported layout: job={state.job_id} slide={slide_id} "
@@ -511,6 +528,46 @@ class DeckOrchestrator:
                     point[:L1_FALLBACK_MAX_POINT_CHARS] if isinstance(point, str) else point
                     for point in points[:L1_FALLBACK_MAX_POINTS_PER_CARD]
                 ]
+
+    @staticmethod
+    def _trim_comparison_matrix(body: dict[str, Any]) -> None:
+        rows = body.get("rows")
+        if isinstance(rows, list):
+            body["rows"] = rows[:L1_FALLBACK_MAX_MATRIX_ROWS]
+            for row in body["rows"]:
+                if isinstance(row, dict):
+                    for key, cell in row.items():
+                        if isinstance(cell, str):
+                            row[key] = cell[:L1_FALLBACK_MAX_CELL_CHARS]
+        footnote = body.get("footnote")
+        if isinstance(footnote, str):
+            body["footnote"] = footnote[:L1_FALLBACK_MAX_FOOTNOTE_CHARS]
+
+    @staticmethod
+    def _trim_architecture_flow(body: dict[str, Any]) -> None:
+        layers = body.get("layers")
+        if not isinstance(layers, list):
+            return
+        body["layers"] = layers[:L1_FALLBACK_MAX_FLOW_LAYERS]
+        declared: set[str] = set()
+        for layer in body["layers"]:
+            if not isinstance(layer, dict):
+                continue
+            nodes = layer.get("nodes")
+            if isinstance(nodes, list):
+                layer["nodes"] = nodes[:L1_FALLBACK_MAX_NODES_PER_LAYER]
+                for node in layer["nodes"]:
+                    if isinstance(node, dict):
+                        if isinstance(node.get("label"), str):
+                            node["label"] = node["label"][:L1_FALLBACK_MAX_NODE_LABEL_CHARS]
+                        declared.add(str(node.get("id")))
+        edges = body.get("edges")
+        if isinstance(edges, list):
+            body["edges"] = [
+                edge
+                for edge in edges
+                if isinstance(edge, dict) and str(edge.get("from")) in declared and str(edge.get("to")) in declared
+            ]
 
     @staticmethod
     def _trim_two_column_split(body: dict[str, Any]) -> None:
