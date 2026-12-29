@@ -3363,6 +3363,68 @@ def create_web_app(
         woken = get_event_bus().emit(name, payload)
         return {"event": name, "woken": woken}
 
+    async def _dispatch_workflow_run(
+        workflow_id: str,
+        params: Dict[str, Any],
+        trace_context: Dict[str, Any],
+        trace_id: str = "",
+    ) -> Dict[str, Any]:
+        # Shared by POST /api/dispatch and the factory lead trigger — one
+        # resolution + validation + runs.start path, one behavior. Raises
+        # HTTPException on every failure mode (fail visible, never a silent
+        # skip). trace_context rides the run record verbatim and merges into
+        # template params for ${param.trace_context} (issue #827).
+        tpl = _tpl_manager().get_template(workflow_id)
+        if tpl is None or not tpl.get("workflow"):
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "code": "unknown_workflow",
+                    "message": f"workflow_id 未注册: {workflow_id}",  # i18n: user-facing
+                },
+            )
+        param_values = dict(params)
+        if trace_context:
+            param_values["trace_context"] = trace_context
+        try:
+            wf = _tpl_manager().template_to_workflow(workflow_id, param_values=param_values)
+            _errors = wf.validate()
+        except ValueError as exc:
+            # malformed custom template bodies (bad edge shapes, cycles) raise ValueError — 400 invalid_workflow, never a raw 500
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_workflow", "message": str(exc)},
+            ) from exc
+        if _errors:
+            raise HTTPException(status_code=400, detail={"code": "invalid_workflow", "message": "; ".join(_errors)})
+        assembled = wf.to_dict()
+        if "${param." in json.dumps(assembled, ensure_ascii=False):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "params_missing",
+                    "message": "必填模板参数缺失 (${param.*} 未替换)",
+                },  # i18n: user-facing
+            )
+        if not trace_id:
+            trace_id = uuid.uuid4().hex
+        message_input = {"trace_id": trace_id}
+        if trace_context:
+            message_input["trace_context"] = trace_context
+        started = runs.start(
+            assembled,
+            workflow_id=workflow_id,
+            workflow_name=str(tpl.get("name", workflow_id)),
+            message_input=message_input,
+            source="cowork-dispatch",
+            labels={"kind": workflow_id},
+            trace_id=trace_id,
+            trace_context=trace_context,
+        )
+        started["events_url"] = _events_url(started.get("run_id", ""))
+        logger.info(f"dispatch request: workflow_id={workflow_id} run_id={started.get('run_id')} trace_id={trace_id}")
+        return started
+
     @app.post("/api/dispatch", status_code=202)
     async def dispatch_create(request: Request, body: Dict[str, Any]):
         # issue #827: generic workflow dispatch by registry workflow_id — console/site
@@ -3396,56 +3458,9 @@ def create_web_app(
                 status_code=400,
                 detail={"code": "bad_request", "message": "params.trace_context 须为 JSON 对象"},  # i18n: user-facing
             )
-        tpl = _tpl_manager().get_template(workflow_id)
-        if tpl is None or not tpl.get("workflow"):
-            raise HTTPException(
-                status_code=404,
-                detail={
-                    "code": "unknown_workflow",
-                    "message": f"workflow_id 未注册: {workflow_id}",  # i18n: user-facing
-                },
-            )
-        param_values = dict(params)
-        if trace_context:
-            param_values["trace_context"] = trace_context
-        try:
-            wf = _tpl_manager().template_to_workflow(workflow_id, param_values=param_values)
-            _errors = wf.validate()
-        except ValueError as exc:
-            # malformed custom template bodies (bad edge shapes, cycles) raise ValueError — 400 invalid_workflow, never a raw 500
-            raise HTTPException(
-                status_code=400,
-                detail={"code": "invalid_workflow", "message": str(exc)},  # i18n: user-facing
-            ) from exc
-        if _errors:
-            raise HTTPException(status_code=400, detail={"code": "invalid_workflow", "message": "; ".join(_errors)})
-        assembled = wf.to_dict()
-        if "${param." in json.dumps(assembled, ensure_ascii=False):
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": "params_missing",
-                    "message": "必填模板参数缺失 (${param.*} 未替换)",
-                },  # i18n: user-facing
-            )
         inbound_trace = request.headers.get("x-trace-id", "")
         trace_id = inbound_trace if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", inbound_trace) else uuid.uuid4().hex
-        message_input = {"trace_id": trace_id}
-        if trace_context:
-            message_input["trace_context"] = trace_context
-        started = runs.start(
-            assembled,
-            workflow_id=workflow_id,
-            workflow_name=str(tpl.get("name", workflow_id)),
-            message_input=message_input,
-            source="cowork-dispatch",
-            labels={"kind": workflow_id},
-            trace_id=trace_id,
-            trace_context=trace_context,
-        )
-        started["events_url"] = _events_url(started.get("run_id", ""))
-        logger.info(f"dispatch request: workflow_id={workflow_id} run_id={started.get('run_id')} trace_id={trace_id}")
-        return started
+        return await _dispatch_workflow_run(workflow_id, params, trace_context, trace_id)
 
     @app.post("/api/runs", status_code=202)
     async def runs_create(request: Request, body: Dict[str, Any]):
@@ -5073,6 +5088,68 @@ def create_web_app(
                 logger.info(f"[demand-mail-rail] hourly cron task created: {task_id}")
         except Exception as e:
             logger.warning(f"[demand-mail-rail] task seeding failed (ignored): {e}")
+
+    # ── factory lead trigger (operator architecture 2026-12-29) ──
+    # The scheduling loop belongs to cowork (the workflow engine); factory-ai
+    # stays a passive ledger. When enabled, one interval task polls the
+    # factory-ai loopback control plane (lead.export), selects scouted leads
+    # with a known budget and no project binding, and dispatches one
+    # factory_ring run per lead through the exact POST /api/dispatch path
+    # (_dispatch_workflow_run). Default OFF — FUSION_COWORK_FACTORY_TRIGGER=on
+    # opts in. The G1 human gate inside the ring is never bypassed.
+    from ..factory.lead_trigger import FactoryTriggerConfig, poll_once
+    from ..nodes.factory.factory_nodes import _post_json
+
+    _factory_trigger_cfg = FactoryTriggerConfig.from_env()
+
+    @app.on_event("startup")
+    async def _seed_factory_lead_trigger_task():
+        if not _factory_trigger_cfg.enabled:
+            logger.info("[factory-lead-trigger] disabled (FUSION_COWORK_FACTORY_TRIGGER not on)")
+            return
+        try:
+            scheduler.load_tasks()
+            existing = [t for t in scheduler.list_tasks() if t.name == "factory-lead-trigger"]
+            if existing:
+                logger.info(f"[factory-lead-trigger] task already present: {existing[0].task_id if hasattr(existing[0], 'task_id') else ''}")
+                return
+
+            async def _factory_rpc(method: str, params: Dict[str, Any]) -> Dict[str, Any]:
+                # loopback JSON-RPC 2.0 over the factory-ai HTTP control plane;
+                # errors ride HTTP 200 with the error object — fail visible
+                payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+                resp = await _post_json(
+                    f"{_factory_trigger_cfg.factory_api_url}/",
+                    payload,
+                    timeout=_factory_trigger_cfg.timeout_seconds,
+                )
+                if isinstance(resp, dict) and resp.get("error"):
+                    raise RuntimeError(f"factory-ai {method} failed: {resp['error']}")
+                return resp.get("result") if isinstance(resp, dict) else resp
+
+            async def _factory_dispatch(workflow_id: str, params: Dict[str, Any], trace_context: Dict[str, Any]):
+                return await _dispatch_workflow_run(workflow_id, params, trace_context)
+
+            async def _factory_trigger_cycle():
+                out = await poll_once(_factory_trigger_cfg, rpc=_factory_rpc, dispatch=_factory_dispatch)
+                if out["dispatched"] or out["errors"] or out["skipped_existing"]:
+                    logger.info(f"[factory-lead-trigger] cycle: {out}")
+
+            scheduler.add_interval_task(
+                "factory-lead-trigger",
+                _factory_trigger_cfg.workflow_id,
+                minutes=_factory_trigger_cfg.interval_minutes,
+                executor=_factory_trigger_cycle,
+                description="Factory lead trigger: poll factory-ai scouted leads, dispatch one factory_ring per lead (G1 gate stays human)",
+                tags=["factory"],
+            )
+            logger.info(
+                "[factory-lead-trigger] interval task created: every %s min, batch %s, workflow=%s, team=%s",
+                _factory_trigger_cfg.interval_minutes, _factory_trigger_cfg.batch_limit,
+                _factory_trigger_cfg.workflow_id, _factory_trigger_cfg.studio_team,
+            )
+        except Exception as e:
+            logger.error(f"[factory-lead-trigger] task seeding failed: {e}")
 
     @app.delete("/api/scheduler/tasks/{task_id}")
     async def scheduler_tasks_delete(task_id: str):
