@@ -543,3 +543,134 @@ async def test_regressed_visual_patch_forces_l1_before_exhausting_rounds():
     assert "L3_MARGINAL_GAIN_STOP" not in result.degradation_flags
     assert "L3_ROLLED_BACK_TO_HWM" in result.degradation_flags
     assert result.revision == 1
+
+
+DENSE_CARD_GRID_SLIDE = {
+    "slide_id": "s1",
+    "layout": "card_grid",
+    "title": "Dense risk register",
+    "body": {
+        "kind": "card_grid",
+        "grid": "2x2",
+        "cards": [
+            {
+                "tag": "风险一",
+                "heading": "隐性安全失效的长对话锁定",
+                "points": [
+                    "长对话早期锁定不安全立场而final-turn指标保持正常",
+                    "评估体系存在结构性盲区无法覆盖该失效模式",
+                    "必须以显式声明的方式登记该风险",
+                ],
+            },
+            {
+                "tag": "风险二",
+                "heading": "batch语境退化",
+                "points": [
+                    "孤立被拒的harmful问题嵌入benign批次后引出有害回答",
+                    "成因是alignment与refusal信号在批次内被稀释",
+                    "不可归约为已知的in-context learning漏洞",
+                ],
+            },
+            {
+                "tag": "风险三",
+                "heading": "指标错位",
+                "points": [
+                    "token吞吐与端到端延迟可能给出相反的排序结论",
+                    "token级优化目标与文档级相关性目标错位",
+                    "报告必须同时呈现两类指标",
+                ],
+            },
+            {
+                "tag": "风险四",
+                "heading": "证据缺口",
+                "points": [
+                    "已检索文献均属检索方法学未覆盖引擎实测性能",
+                    "强行构成性能结论属于证据错配须暂缓发布",
+                    "下一轮以引擎专名与基准名组合查询补齐",
+                ],
+            },
+        ],
+    },
+}
+
+
+class SameDensePatchStudio(FakeStudio):
+    # simulates the local run_90902ca6a044 patcher behavior: it receives the
+    # FORCE_L1_SIMPLIFY instruction but returns a light edit that keeps the
+    # same dense 2x2 card_grid instead of splitting the slide.
+    async def generate_slide_patches(self, job_id, **kwargs):
+        self.calls.append(("generate_slide_patches", job_id))
+        self.patch_calls.append(copy.deepcopy(kwargs))
+        return [
+            {
+                "op": "replace_slide",
+                "slide_id": "s1",
+                "slide": copy.deepcopy(DENSE_CARD_GRID_SLIDE),
+            }
+        ], 10
+
+
+class CompliantSplitPatchStudio(FakeStudio):
+    async def generate_slide_patches(self, job_id, **kwargs):
+        self.calls.append(("generate_slide_patches", job_id))
+        self.patch_calls.append(copy.deepcopy(kwargs))
+        split = copy.deepcopy(DENSE_CARD_GRID_SLIDE)
+        split["body"] = {
+            "kind": "card_grid",
+            "grid": "1x2",
+            "cards": DENSE_CARD_GRID_SLIDE["body"]["cards"][:2],
+        }
+        followup = {
+            "slide_id": "s1_p2",
+            "layout": "card_grid",
+            "title": "Dense risk register (cont.)",
+            "body": {
+                "kind": "card_grid",
+                "grid": "1x2",
+                "cards": DENSE_CARD_GRID_SLIDE["body"]["cards"][2:],
+            },
+        }
+        return [
+            {"op": "replace_slide", "slide_id": "s1", "slide": split},
+            {"op": "insert_after", "target_slide_id": "s1", "slide": followup},
+        ], 10
+
+
+def _dense_visual_pipeline(studio_cls):
+    office, harness, store = FakeOffice(), FakeHarness(), FakeStore()
+    studio = studio_cls()
+    orchestrator = DeckOrchestrator(office, studio, harness, store)
+    state = DeckJobState(job_id="job-l1-trim", user_prompt="Build a research deck", route_mode="deep_research")
+    state.current_ast = {"slides": [copy.deepcopy(DENSE_CARD_GRID_SLIDE)]}
+    office.compile_asts.append(copy.deepcopy(state.current_ast))
+    harness.visual_results = [
+        VisualGateResult(passed=False, visual_score=0.5, failed_slide_defects={"s1": ["text_truncated"]}),
+    ] * 20
+    return state, orchestrator, office, studio, harness, store
+
+
+async def test_l1_fallback_trims_dense_card_grid_when_patcher_ignores_split():
+    # local run_90902ca6a044 (2026-12-29): the patcher ignored FORCE_L1_SIMPLIFY
+    # and returned a same-layout light edit; the visual budget burned out on a
+    # slide whose 4-card 2x2 grid cannot fit its text at the render font floor.
+    # L1 compliance must be verified in code: no split and no layout downgrade
+    # means the orchestrator applies a deterministic trim to the replace op.
+    state, orchestrator, office, studio, harness, store = _dense_visual_pipeline(SameDensePatchStudio)
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED_DEGRADED
+    assert "L1_FALLBACK_TRIM:s1" in result.degradation_flags
+    slide = next(s for s in state.current_ast["slides"] if s["slide_id"] == "s1")
+    for card in slide["body"]["cards"]:
+        assert len(card["points"]) <= 2
+        for point in card["points"]:
+            assert len(point) <= 24
+
+
+async def test_l1_compliant_split_skips_deterministic_trim():
+    state, orchestrator, office, studio, harness, store = _dense_visual_pipeline(CompliantSplitPatchStudio)
+    result = await orchestrator.run(state)
+    assert "L1_FALLBACK_TRIM:s1" not in result.degradation_flags
+    slide_ids = [s["slide_id"] for s in state.current_ast["slides"]]
+    assert "s1_p2" in slide_ids
+    split_slide = next(s for s in state.current_ast["slides"] if s["slide_id"] == "s1")
+    assert len(split_slide["body"]["cards"]) == 2
