@@ -37,6 +37,7 @@ class FakeOffice:
         self.render_results = []
         self.patch_results = []
         self.compile_error = None
+        self.compile_asts = []
 
     async def get_deck_schema(self, job_id, theme_id="tech_dark"):
         self.calls.append(("get_deck_schema", job_id))
@@ -44,6 +45,7 @@ class FakeOffice:
 
     async def compile_deck(self, job_id, ast, strict_mode=False):
         self.calls.append(("compile_deck", job_id))
+        self.compile_asts.append(copy.deepcopy(ast))
         if self.compile_error:
             raise self.compile_error
         self.revision = 1
@@ -92,6 +94,7 @@ class FakeStudio:
         self.calls = []
         self.gate_visual = []
         self.patch_calls = []
+        self.plan_ast = None
 
     async def run_researcher(self, job_id, prompt, gap_queries=None, tenant_id=""):
         self.calls.append(("run_researcher", job_id, gap_queries))
@@ -102,6 +105,8 @@ class FakeStudio:
 
     async def plan_ast_chunked(self, job_id, prompt, schema, dossier):
         self.calls.append(("plan_ast_chunked", job_id))
+        if self.plan_ast is not None:
+            return copy.deepcopy(self.plan_ast), 10
         return {"slides": [{"slide_id": "s1", "title": "Result"}]}, 10
 
     async def generate_slide_patches(self, job_id, **kwargs):
@@ -275,6 +280,60 @@ async def test_patch_rejection_exhausts_budget_to_failed_safe_without_run_crash(
     assert "L4_NO_VALID_ARTIFACT" in result.degradation_flags
     patch_calls = [call for call in office.calls if call[0] == "patch_slide"]
     assert len(patch_calls) <= state.budget.max_static_patch_rounds + 1
+
+
+async def test_compile_pretrim_citations_over_deck_cap():
+    # cn production run_b7f2e3fc24cb (2026-12-29): planner emitted a slide with
+    # 10 citations against the office-api DeckAST cap of 8; compile 422'd the
+    # whole deck and the run died L4_COMPILE_SERVICE_FAILURE with no repair
+    # loop. The orchestrator must trim deterministically before compile,
+    # keeping citations referenced by slide text first, then original order.
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    studio.plan_ast = {
+        "slides": [
+            {
+                "slide_id": "s1",
+                "layout": "kpi_grid",
+                "title": "Findings [R9] and [R10]",
+                "body": {"kind": "kpi_grid", "cards": [{"value": "3.2x", "label": "speed"}]},
+                "citations": [
+                    {"ref_id": f"R{i}", "label": f"Paper {i}", "url": f"https://arxiv.org/abs/2402.1165{i}"}
+                    for i in range(1, 11)
+                ],
+            }
+        ]
+    }
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED
+    assert office.compile_asts, "compile must have been called"
+    sent = office.compile_asts[0]["slides"][0]["citations"]
+    assert len(sent) == 8
+    refs = [c["ref_id"] for c in sent]
+    assert refs[:2] == ["R9", "R10"], "text-referenced citations must survive the trim first"
+    assert all(ref in refs for ref in ("R1", "R6")), "remaining slots follow original order"
+    assert "R7" not in refs and "R8" not in refs
+
+
+async def test_compile_citations_at_cap_pass_through_untouched():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    studio.plan_ast = {
+        "slides": [
+            {
+                "slide_id": "s1",
+                "layout": "kpi_grid",
+                "title": "Findings",
+                "body": {"kind": "kpi_grid", "cards": [{"value": "3.2x", "label": "speed"}]},
+                "citations": [
+                    {"ref_id": f"R{i}", "label": f"Paper {i}", "url": f"https://arxiv.org/abs/2402.1165{i}"}
+                    for i in range(1, 9)
+                ],
+            }
+        ]
+    }
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED
+    sent = office.compile_asts[0]["slides"][0]["citations"]
+    assert [c["ref_id"] for c in sent] == [f"R{i}" for i in range(1, 9)]
 
 
 async def test_l1_forces_split_instruction_on_repeated_slide():
