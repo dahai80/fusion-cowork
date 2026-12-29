@@ -27,6 +27,13 @@ from .state import (
 logger = logging.getLogger(__name__)
 StateHandler = Callable[[DeckJobState], Awaitable[JobState]]
 
+# L1 fallback trim caps (see _enforce_l1_fallback): deliberately tighter than
+# office-api's lint budget (card_grid max 42 chars/point) because the render
+# font floor overflows a 4-card 2x2 grid long before the lint limit trips.
+L1_FALLBACK_MAX_POINTS_PER_CARD = 2
+L1_FALLBACK_MAX_POINT_CHARS = 24
+L1_FALLBACK_MAX_HEADING_CHARS = 16
+
 
 class DeckOrchestrator:
     def __init__(
@@ -421,6 +428,76 @@ class DeckOrchestrator:
             if isinstance(body, dict) and layout and str(body.get("kind") or "") != layout:
                 body["kind"] = layout
 
+    def _enforce_l1_fallback(
+        self, state: DeckJobState, operations: list[dict[str, Any]], instructed_ids: list[str]
+    ) -> None:
+        # Local run_90902ca6a044 (2026-12-29): the patcher received the
+        # FORCE_L1_SIMPLIFY instruction but returned a light edit that kept the
+        # same dense 2x2 card_grid, so the visual budget burned out on a slide
+        # whose text cannot fit the render font floor (text_truncated). L1
+        # compliance is verified in code: a split slide ({id}_p2) or a layout
+        # downgrade counts as executed; anything else gets a deterministic
+        # trim applied to the replace op before it is sent to office-api.
+        if not instructed_ids:
+            return
+        current_by_id = {str(s.get("slide_id")): s for s in state.current_ast.get("slides", [])}
+        for slide_id in instructed_ids:
+            current_layout = str((current_by_id.get(slide_id) or {}).get("layout") or "")
+            split = any(
+                isinstance(op, dict)
+                and op.get("op") == "insert_after"
+                and str((op.get("slide") or {}).get("slide_id") or "").startswith(f"{slide_id}_p2")
+                for op in operations
+            )
+            replace_op = next(
+                (
+                    op
+                    for op in operations
+                    if isinstance(op, dict) and op.get("op") == "replace_slide" and op.get("slide_id") == slide_id
+                ),
+                None,
+            )
+            downgraded = replace_op is not None and str((replace_op.get("slide") or {}).get("layout") or "") not in (
+                "",
+                current_layout,
+            )
+            if split or downgraded:
+                continue
+            if replace_op is None:
+                source = current_by_id.get(slide_id)
+                if source is None:
+                    continue
+                replace_op = {"op": "replace_slide", "slide_id": slide_id, "slide": copy.deepcopy(source)}
+                operations.append(replace_op)
+            slide = replace_op.get("slide")
+            if not isinstance(slide, dict):
+                continue
+            body = slide.get("body")
+            if not isinstance(body, dict) or str(body.get("kind") or "") != "card_grid":
+                logger.warning(
+                    f"deck L1 fallback unsupported layout: job={state.job_id} slide={slide_id} "
+                    f"layout={slide.get('layout')}"
+                )
+                continue
+            self._trim_card_grid(body)
+            self._flag(state, f"L1_FALLBACK_TRIM:{slide_id}")
+            logger.warning(f"deck L1 fallback trim applied: job={state.job_id} slide={slide_id}")
+
+    @staticmethod
+    def _trim_card_grid(body: dict[str, Any]) -> None:
+        for card in body.get("cards") or []:
+            if not isinstance(card, dict):
+                continue
+            heading = card.get("heading")
+            if isinstance(heading, str) and len(heading) > L1_FALLBACK_MAX_HEADING_CHARS:
+                card["heading"] = heading[:L1_FALLBACK_MAX_HEADING_CHARS]
+            points = card.get("points")
+            if isinstance(points, list):
+                card["points"] = [
+                    point[:L1_FALLBACK_MAX_POINT_CHARS] if isinstance(point, str) else point
+                    for point in points[:L1_FALLBACK_MAX_POINTS_PER_CARD]
+                ]
+
     async def _execute_patch_round(self, state: DeckJobState, *, rerender_affected: bool) -> JobState:
         assert state.deck_id is not None and state.deck_schema is not None and state.current_ast is not None
         try:
@@ -434,8 +511,10 @@ class DeckOrchestrator:
                 l1_instructions=state.pending_l1_instructions,
             )
             state.used_tokens += tokens
+            instructed_ids = list(state.pending_l1_instructions)
             state.pending_l1_instructions.clear()
             self._normalize_patch_operations(ops)
+            self._enforce_l1_fallback(state, ops, instructed_ids)
             resp = await self._patch_with_optimistic_lock(state, ops, rerender_affected=rerender_affected)
         except RenderPoolUnavailableError as exc:
             logger.warning(f"deck patch render unavailable: job={state.job_id} error={exc}")
