@@ -72,3 +72,10 @@ class RevisionMismatchError(Exception):
 
 class RenderPoolUnavailableError(Exception):
     pass
+
+
+class PatchRejectedError(Exception):
+    # issue #986: office-api rejected a static patch round with 422 (invalid
+    # patch op / AST schema violation). Retryable within the static patch
+    # budget instead of crashing the run node.
+    pass

@@ -10,6 +10,7 @@ from fusion_cowork.deck_pipeline import (
     DeckJobState,
     DeckOrchestrator,
     JobState,
+    PatchRejectedError,
     RenderPoolUnavailableError,
     ResearchGateResult,
     RevisionMismatchError,
@@ -245,6 +246,35 @@ async def test_revision_conflict_realigns_and_replays():
     patch_calls = [call for call in office.calls if call[0] == "patch_slide"]
     assert [call[2] for call in patch_calls] == [1, 7]
     assert state.retries.revision_conflict == 1
+
+
+async def test_patch_rejection_counts_against_budget_and_retries():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    harness.static_results = [
+        StaticGateResult(passed=False, static_score=0.4, blocking_slide_ids=["s1"], error_count=1),
+        StaticGateResult(passed=True, static_score=0.9),
+    ]
+    office.patch_results = [PatchRejectedError("invalid patch op: layout mismatch"), 8]
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED
+    patch_calls = [call for call in office.calls if call[0] == "patch_slide"]
+    assert len(patch_calls) == 2
+    assert state.retries.static_patch == 2
+    patcher_calls = [call for call in studio.calls if call[0] == "generate_slide_patches"]
+    assert len(patcher_calls) == 2
+
+
+async def test_patch_rejection_exhausts_budget_to_failed_safe_without_run_crash():
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    harness.static_results = [
+        StaticGateResult(passed=False, static_score=0.4, blocking_slide_ids=["s1"], error_count=1),
+    ] * 20
+    office.patch_results = [PatchRejectedError("invalid patch op: duplicate slide_id")] * 20
+    result = await orchestrator.run(state)
+    assert result.status == JobState.FAILED_SAFE
+    assert "L4_NO_VALID_ARTIFACT" in result.degradation_flags
+    patch_calls = [call for call in office.calls if call[0] == "patch_slide"]
+    assert len(patch_calls) <= state.budget.max_static_patch_rounds + 1
 
 
 async def test_l1_forces_split_instruction_on_repeated_slide():

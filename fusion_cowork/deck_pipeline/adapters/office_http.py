@@ -102,6 +102,10 @@ async def _patch(
             latest_revision=int(manifest.get("latest_revision") or data.get("latest_revision") or 0),
             slide_manifest=manifest.get("slides") or data.get("slide_manifest") or [],
         )
+    if resp.status_code == 422:
+        from fusion_cowork.deck_pipeline.state import PatchRejectedError
+
+        raise PatchRejectedError(f"patch rejected: {resp.text[:200]}")
     resp.raise_for_status()
     return resp.json()
 

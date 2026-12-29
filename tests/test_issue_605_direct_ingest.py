@@ -28,6 +28,13 @@ def _patch_classify(monkeypatch, verdict=MATCHED_VERDICT):
     monkeypatch.setattr("fusion_cowork.demand.classify.classify_lead", fake_classify)
 
 
+def _neutralize_model_env(monkeypatch):
+    # Hermetic intake tests: an ambient FUSION_CLIENT_KEY (e.g. from a dev
+    # shell) would make CloudGLMClient enabled and call the real gateway.
+    for name in ("FUSION_CLIENT_KEY", "FUSION_GLM_API_KEY", "FUSION_GLM_BASE_URL", "FUSION_GLM_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+
+
 class TestDirectIngest:
     @pytest.fixture
     def api(self, tmp_path, monkeypatch):
@@ -37,6 +44,7 @@ class TestDirectIngest:
         # issue #763: intake tests pin the old park contract (no auto-execute); the
         # auto-execute leg is covered by tests/test_issue_763_direct_execute.py
         monkeypatch.setenv("FUSION_COWORK_DEMAND_AUTO_EXECUTE", "0")
+        _neutralize_model_env(monkeypatch)
         from fusion_cowork.engine import PermissionManager, WorkflowEngine
 
         db_path = str(tmp_path / "demand.db")
