@@ -2147,8 +2147,10 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
     # step and the loop still reaches the G1 gate instead of dying before it.
     # 2026-12-28 target architecture: work stages (bid/build/deliver/accept) call
     # agent-studio members directly (studio_team param; member defaults to the
-    # stage name inside the node) — factory-ai run.dispatch is retired from the
-    # execution path. project_id (factory-ai ai-XXXX) + lead_id bind every stage
+    # ledger-role name via factory_nodes.STAGE_MEMBER — bidder/builder/deliverer/
+    # acceptor — matching the agent-studio business team and the console workbench
+    # roles) — factory-ai run.dispatch is retired from the execution path.
+    # project_id (factory-ai ai-XXXX) + lead_id bind every stage
     # payload and the G1 gate evidence to one real lead/project.
     stage_params = {
         "fixtures_dir": "${param.fixtures_dir}",
@@ -2239,7 +2241,7 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
                     "studio_member": {
                         "type": "string",
                         "default": "",
-                        "description": "agent-studio 成员名覆盖 (留空则用阶段名)",
+                        "description": "agent-studio 成员名覆盖 (留空则用台账角色成员: bidder/builder/deliverer/acceptor)",
                     },
                     "guard_url": {
                         "type": "string",

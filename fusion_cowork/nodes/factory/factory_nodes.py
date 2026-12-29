@@ -108,6 +108,17 @@ async def _record_evidence(event: Dict[str, Any], fixtures_dir: str, evidence_ur
 # stays guard.
 STUDIO_WORK_STAGES = frozenset({"bid", "build", "deliver", "accept"})
 
+# Vocab unification (2026-12-29 user decision): the agent-studio business team
+# names its members after the ledger roles, not the raw ring stage names — one
+# vocabulary across factory-ai lead_stage_state, the console workbench roles and
+# the studio team. This map is the ONLY place ring stage -> member is decided.
+STAGE_MEMBER = {
+    "bid": "bidder",
+    "build": "builder",
+    "deliver": "deliverer",
+    "accept": "acceptor",
+}
+
 
 class _FactoryStageBase(BaseNode):
     # shared stage adapter: fixture file or factory-ai API for the stage result,
@@ -180,7 +191,7 @@ class _FactoryStageBase(BaseNode):
 
         payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
         team = str(params.get("studio_team") or "").strip()
-        member = str(params.get("studio_member") or "").strip() or self.stage
+        member = str(params.get("studio_member") or "").strip() or STAGE_MEMBER[self.stage]
         timeout = float(params.get("studio_timeout") or 600.0)
         poll = team_node._clamp_poll_interval(float(params.get("studio_poll_interval") or 0.1))
         brief = json.dumps({"stage": self.stage, "payload": payload}, ensure_ascii=False)
