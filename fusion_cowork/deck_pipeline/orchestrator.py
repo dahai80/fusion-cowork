@@ -473,13 +473,27 @@ class DeckOrchestrator:
             if not isinstance(slide, dict):
                 continue
             body = slide.get("body")
-            if not isinstance(body, dict) or str(body.get("kind") or "") != "card_grid":
+            if not isinstance(body, dict):
                 logger.warning(
                     f"deck L1 fallback unsupported layout: job={state.job_id} slide={slide_id} "
                     f"layout={slide.get('layout')}"
                 )
                 continue
-            self._trim_card_grid(body)
+            body_kind = str(body.get("kind") or "")
+            if body_kind == "card_grid":
+                self._trim_card_grid(body)
+            elif body_kind == "two_column_split":
+                # run_7a910d9ca8c3 (2026-12-29, cn prod): a two_column_split
+                # slide with 4+5 items per column also overflows the render
+                # font floor; skipping it left an unresolved error-severity
+                # defect and delivery refused the artifact (L4_NO_VALID_ARTIFACT).
+                self._trim_two_column_split(body)
+            else:
+                logger.warning(
+                    f"deck L1 fallback unsupported layout: job={state.job_id} slide={slide_id} "
+                    f"layout={slide.get('layout')}"
+                )
+                continue
             self._flag(state, f"L1_FALLBACK_TRIM:{slide_id}")
             logger.warning(f"deck L1 fallback trim applied: job={state.job_id} slide={slide_id}")
 
@@ -497,6 +511,23 @@ class DeckOrchestrator:
                     point[:L1_FALLBACK_MAX_POINT_CHARS] if isinstance(point, str) else point
                     for point in points[:L1_FALLBACK_MAX_POINTS_PER_CARD]
                 ]
+
+    @staticmethod
+    def _trim_two_column_split(body: dict[str, Any]) -> None:
+        # Same caps as _trim_card_grid: at most L1_FALLBACK_MAX_POINTS_PER_CARD
+        # items per column, each detail truncated to L1_FALLBACK_MAX_POINT_CHARS.
+        for column in ("left", "right"):
+            col = body.get(column)
+            if not isinstance(col, dict):
+                continue
+            items = col.get("items")
+            if isinstance(items, list):
+                trimmed = []
+                for item in items[:L1_FALLBACK_MAX_POINTS_PER_CARD]:
+                    if isinstance(item, dict) and isinstance(item.get("detail"), str):
+                        item = {**item, "detail": item["detail"][:L1_FALLBACK_MAX_POINT_CHARS]}
+                    trimmed.append(item)
+                col["items"] = trimmed
 
     async def _execute_patch_round(self, state: DeckJobState, *, rerender_affected: bool) -> JobState:
         assert state.deck_id is not None and state.deck_schema is not None and state.current_ast is not None
