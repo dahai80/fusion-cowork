@@ -88,6 +88,15 @@ class DeckTriageNode(BaseNode):
                 state.budget = state.budget.model_copy(update={"max_wall_sec": float(max_wall_sec)})
             except ValueError:
                 logger.warning("invalid FUSION_DECK_MAX_WALL_SEC=%r, keeping default budget", max_wall_sec)
+        # run_b38c09d29228 (2026-12-29, cn prod): cloud VLM visual-qa rounds are
+        # token-heavy; the 120k default died mid-evaluation before the second
+        # patch round could apply the deterministic L1 fallback trims.
+        max_tokens = os.environ.get("FUSION_DECK_MAX_TOKENS", "").strip()
+        if max_tokens:
+            try:
+                state.budget = state.budget.model_copy(update={"max_tokens": int(max_tokens)})
+            except ValueError:
+                logger.warning("invalid FUSION_DECK_MAX_TOKENS=%r, keeping default budget", max_tokens)
         if prior_state.get("started_monotonic"):
             state.started_monotonic = float(prior_state["started_monotonic"])
         office = OfficeHttpAdapter(base_url=_office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id)
