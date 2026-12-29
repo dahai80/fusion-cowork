@@ -566,9 +566,7 @@ class DeckOrchestrator:
             body["edges"] = [
                 edge
                 for edge in edges
-                if isinstance(edge, dict)
-                and str(edge.get("from")) in declared
-                and str(edge.get("to")) in declared
+                if isinstance(edge, dict) and str(edge.get("from")) in declared and str(edge.get("to")) in declared
             ]
 
     @staticmethod
