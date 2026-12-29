@@ -336,6 +336,59 @@ async def test_compile_citations_at_cap_pass_through_untouched():
     assert [c["ref_id"] for c in sent] == [f"R{i}" for i in range(1, 9)]
 
 
+async def test_visual_patch_rejection_retries_within_budget_then_rolls_back():
+    # cn production run_4679f524b577 (2026-12-29): a visual patch round was
+    # rejected by office-api (422, body.kind/layout mismatch) and
+    # PatchRejectedError crashed the visual patch node — #944 only guarded the
+    # static patch path. The visual path must consume the round within its
+    # budget and roll back to the best revision instead of dying FAILED_SAFE.
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    harness.visual_results = [
+        VisualGateResult(passed=False, visual_score=0.8, failed_slide_defects={"s1": ["overlap"]}),
+    ] * 20
+    office.patch_results = [PatchRejectedError("invalid patch op: 27 validation errors for DeckAST")] * 20
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED_DEGRADED
+    assert "L3_VISUAL_RETRY_EXHAUSTED_ROLLBACK" in result.degradation_flags
+    assert result.revision == 1, "must roll back to the best revision instead of crashing"
+    patch_calls = [call for call in office.calls if call[0] == "patch_slide"]
+    assert len(patch_calls) <= state.budget.max_visual_patch_rounds + 1
+
+
+def test_patch_operations_align_body_kind_to_layout():
+    # cn production run_4679f524b577: patcher emitted a cover-layout slide with
+    # body.kind="two_column_split"; office-api validates patch payloads with
+    # the same discriminated union as compile. Layout is authoritative.
+    state, orchestrator, office, studio, harness, store = make_pipeline()
+    operations = [
+        {
+            "op": "replace_slide",
+            "slide_id": "s1",
+            "slide": {
+                "slide_id": "s1",
+                "layout": "cover",
+                "title": "Cover",
+                "body": {"kind": "two_column_split", "left": {}, "right": {}},
+            },
+        },
+        {
+            "op": "insert_after",
+            "target_slide_id": "s1",
+            "slide": {
+                "slide_id": "s2",
+                "layout": "chart_callout",
+                "title": "Chart",
+                "body": {"kind": "cover"},
+            },
+        },
+        {"op": "delete_slide", "slide_id": "s3"},
+    ]
+    orchestrator._normalize_patch_operations(operations)
+    assert operations[0]["slide"]["body"]["kind"] == "cover"
+    assert operations[1]["slide"]["body"]["kind"] == "chart_callout"
+    assert operations[2] == {"op": "delete_slide", "slide_id": "s3"}
+
+
 async def test_l1_forces_split_instruction_on_repeated_slide():
     state, orchestrator, office, studio, harness, store = make_pipeline()
     harness.static_results = [

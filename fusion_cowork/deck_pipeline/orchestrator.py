@@ -379,7 +379,47 @@ class DeckOrchestrator:
 
     async def _on_patching_visual(self, state: DeckJobState) -> JobState:
         state.retries.visual_patch += 1
-        return await self._execute_patch_round(state, rerender_affected=True)
+        try:
+            return await self._execute_patch_round(state, rerender_affected=True)
+        except PatchRejectedError as exc:
+            # issue #986 sibling (cn run_4679f524b577): office-api rejected a
+            # visual patch round (422). #944 only guarded the static path —
+            # consume the round within the visual patch budget and roll back
+            # to the best revision instead of crashing the run node.
+            logger.warning(
+                f"deck visual patch rejected: job={state.job_id} round={state.retries.visual_patch} error={exc}"
+            )
+            if (
+                state.retries.visual_patch >= state.budget.max_visual_patch_rounds
+                or state.retries.total_patch_calls >= state.budget.max_total_patch_calls
+            ):
+                if state.best_revision is not None:
+                    self._flag(state, "L3_VISUAL_RETRY_EXHAUSTED_ROLLBACK")
+                    return JobState.DELIVERED_DEGRADED
+                self._flag(state, "L4_NO_VALID_ARTIFACT")
+                return JobState.FAILED_SAFE
+            return JobState.PATCHING_VISUAL
+
+    @staticmethod
+    def _normalize_patch_operations(operations: list[dict[str, Any]] | None) -> None:
+        # cn production run_4679f524b577 (2026-12-29): the patcher emitted a
+        # cover-layout slide with body.kind="two_column_split"; office-api
+        # validates patch payloads against the same discriminated union as
+        # compile and 422'd the whole op batch. The layout is authoritative —
+        # same rule as _normalize_slide_bodies, applied to replace/insert ops.
+        for op in operations or []:
+            if not isinstance(op, dict):
+                continue
+            kind = str(op.get("op") or "")
+            if kind not in ("replace_slide", "insert_after"):
+                continue
+            slide = op.get("slide")
+            if not isinstance(slide, dict):
+                continue
+            body = slide.get("body")
+            layout = str(slide.get("layout") or "")
+            if isinstance(body, dict) and layout and str(body.get("kind") or "") != layout:
+                body["kind"] = layout
 
     async def _execute_patch_round(self, state: DeckJobState, *, rerender_affected: bool) -> JobState:
         assert state.deck_id is not None and state.deck_schema is not None and state.current_ast is not None
@@ -395,6 +435,7 @@ class DeckOrchestrator:
             )
             state.used_tokens += tokens
             state.pending_l1_instructions.clear()
+            self._normalize_patch_operations(ops)
             resp = await self._patch_with_optimistic_lock(state, ops, rerender_affected=rerender_affected)
         except RenderPoolUnavailableError as exc:
             logger.warning(f"deck patch render unavailable: job={state.job_id} error={exc}")
