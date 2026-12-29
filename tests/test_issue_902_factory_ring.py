@@ -395,6 +395,29 @@ class TestStudioWorkStage:
         assert evidence[-1]["facts"]["stage"] == "bid"
         assert evidence[-1]["facts"]["source"] == "studio"
 
+    async def test_stage_member_defaults_to_ledger_role(self, tmp_path, monkeypatch):
+        # vocab unification: the default studio member is the ledger-role name
+        # (bidder/builder/deliverer/acceptor), never the raw ring stage name —
+        # the agent-studio business team names its members after the ledger roles.
+        self._studio_env(monkeypatch)
+        fixtures = tmp_path / "ring-fixtures"
+        fixtures.mkdir()
+        calls = self._patch_studio(monkeypatch)
+        from fusion_cowork.nodes.factory.factory_nodes import STAGE_MEMBER, STUDIO_WORK_STAGES
+
+        assert set(STAGE_MEMBER) == set(STUDIO_WORK_STAGES)
+        assert STAGE_MEMBER == {"bid": "bidder", "build": "builder", "deliver": "deliverer", "accept": "acceptor"}
+        node = self._stage_node("build", {
+            "fixtures_dir": str(fixtures),
+            "studio_url": "http://studio.test",
+            "studio_team": "biz",
+            "payload": {"project_id": "ai-1234", "lead_id": "L1"},
+        })
+        result = await node.execute({})
+        assert result.status == NodeStatus.SUCCESS, result.error
+        add_params = next(p for m, p in calls if m == "teams.add_task")
+        assert add_params["assignee"] == "builder"
+
     async def test_work_stage_refuses_factory_api_glue(self, tmp_path, monkeypatch):
         self._studio_env(monkeypatch)
         _pm(monkeypatch)
