@@ -674,3 +674,81 @@ async def test_l1_compliant_split_skips_deterministic_trim():
     assert "s1_p2" in slide_ids
     split_slide = next(s for s in state.current_ast["slides"] if s["slide_id"] == "s1")
     assert len(split_slide["body"]["cards"]) == 2
+
+
+DENSE_TWO_COLUMN_SLIDE = {
+    "slide_id": "s1",
+    "layout": "two_column_split",
+    "title": "Method vs redline",
+    "body": {
+        "kind": "two_column_split",
+        "variant": "contrast",
+        "left": {
+            "heading": "三条数据红线",
+            "tone": "negative",
+            "items": [
+                {"label": "撤稿引用", "detail": "R1-R8 已全部排除出本轮调研的证据池"},
+                {"label": "百科凑数", "detail": "仅采信一手文档与原始论文"},
+                {"label": "主题错配", "detail": "跨域来源已在检索阶段过滤"},
+                {"label": "数据造假", "detail": "无实测数据不产出图表结论"},
+                {"label": "冗余引用", "detail": "重复来源合并后再进入清单"},
+            ],
+        },
+        "right": {
+            "heading": "调研五字诀",
+            "tone": "positive",
+            "items": [
+                {"label": "深", "detail": "探求真相与深层规律不满足于表面结论"},
+                {"label": "实", "detail": "以一手文档为准不接受转述信息"},
+                {"label": "细", "detail": "分步编制调研方案逐项落实"},
+                {"label": "准", "detail": "数字可溯源至原始出处"},
+                {"label": "效", "detail": "以可核验的产出为目标"},
+            ],
+        },
+    },
+}
+
+
+class SameDenseTwoColumnPatchStudio(FakeStudio):
+    # simulates run_7a910d9ca8c3 (2026-12-29, cn prod): the patcher ignores the
+    # FORCE_L1_SIMPLIFY instruction on a two_column_split slide whose 4+5 items
+    # overflow the render font floor; the #947 fallback only trimmed card_grid,
+    # so the defect persisted and delivery refused the artifact (L4_NO_VALID_ARTIFACT).
+    async def generate_slide_patches(self, job_id, **kwargs):
+        self.calls.append(("generate_slide_patches", job_id))
+        self.patch_calls.append(copy.deepcopy(kwargs))
+        return [
+            {
+                "op": "replace_slide",
+                "slide_id": "s1",
+                "slide": copy.deepcopy(DENSE_TWO_COLUMN_SLIDE),
+            }
+        ], 10
+
+
+def _dense_two_column_visual_pipeline(studio_cls):
+    office, harness, store = FakeOffice(), FakeHarness(), FakeStore()
+    studio = studio_cls()
+    orchestrator = DeckOrchestrator(office, studio, harness, store)
+    state = DeckJobState(job_id="job-l1-trim-col2", user_prompt="Build a research deck", route_mode="deep_research")
+    state.current_ast = {"slides": [copy.deepcopy(DENSE_TWO_COLUMN_SLIDE)]}
+    office.compile_asts.append(copy.deepcopy(state.current_ast))
+    harness.visual_results = [
+        VisualGateResult(passed=False, visual_score=0.5, failed_slide_defects={"s1": ["text_truncated"]}),
+    ] * 20
+    return state, orchestrator, office, studio, harness, store
+
+
+async def test_l1_fallback_trims_dense_two_column_split_when_patcher_ignores_split():
+    state, orchestrator, office, studio, harness, store = _dense_two_column_visual_pipeline(
+        SameDenseTwoColumnPatchStudio
+    )
+    result = await orchestrator.run(state)
+    assert result.status == JobState.DELIVERED_DEGRADED
+    assert "L1_FALLBACK_TRIM:s1" in result.degradation_flags
+    slide = next(s for s in state.current_ast["slides"] if s["slide_id"] == "s1")
+    for column_key in ("left", "right"):
+        items = slide["body"][column_key]["items"]
+        assert len(items) <= 2
+        for item in items:
+            assert len(item["detail"]) <= 24
