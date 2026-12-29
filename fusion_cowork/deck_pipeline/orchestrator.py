@@ -16,6 +16,7 @@ from .state import (
     DeckJobState,
     DeliveryResult,
     JobState,
+    PatchRejectedError,
     RenderPoolUnavailableError,
     RevisionMismatchError,
     SlidePatchHistory,
@@ -245,7 +246,23 @@ class DeckOrchestrator:
     async def _on_patching_static(self, state: DeckJobState) -> JobState:
         state.retries.static_patch += 1
         state.pending_previews.clear()
-        return await self._execute_patch_round(state, rerender_affected=False)
+        try:
+            return await self._execute_patch_round(state, rerender_affected=False)
+        except PatchRejectedError as exc:
+            # issue #986: office-api rejected the patch payload (422). Consume
+            # this round and let the patcher regenerate within the static
+            # patch budget instead of crashing the run node.
+            logger.warning(f"deck patch rejected: job={state.job_id} round={state.retries.static_patch} error={exc}")
+            if (
+                state.retries.static_patch >= state.budget.max_static_patch_rounds
+                or state.retries.total_patch_calls >= state.budget.max_total_patch_calls
+            ):
+                if state.best_revision is not None:
+                    self._flag(state, "L3_STATIC_RETRY_EXHAUSTED_ROLLBACK")
+                    return JobState.DELIVERED_DEGRADED
+                self._flag(state, "L4_NO_VALID_ARTIFACT")
+                return JobState.FAILED_SAFE
+            return JobState.PATCHING_STATIC
 
     async def _on_rendering_preview(self, state: DeckJobState) -> JobState:
         assert state.deck_id is not None

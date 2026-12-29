@@ -100,6 +100,10 @@ class TestPerLeadDraft:
         # issue #763: pin the pre-auto-execute contract; the auto-execute leg is
         # covered by tests/test_issue_763_direct_execute.py
         monkeypatch.setenv("FUSION_COWORK_DEMAND_AUTO_EXECUTE", "0")
+        # Hermetic tests: an ambient FUSION_CLIENT_KEY from a dev shell would make
+        # CloudGLMClient enabled and call the real gateway.
+        for _name in ("FUSION_CLIENT_KEY", "FUSION_GLM_API_KEY", "FUSION_GLM_BASE_URL", "FUSION_GLM_MODEL"):
+            monkeypatch.delenv(_name, raising=False)
         from fusion_cowork.engine import PermissionManager, WorkflowEngine
 
         db_path = str(tmp_path / "demand.db")
