@@ -509,6 +509,29 @@ class DeckOrchestrator:
             return False
         return cls._body_structurally_valid(body)
 
+    def _drop_invalid_patch_payloads(self, state: DeckJobState, operations: list[dict[str, Any]]) -> None:
+        # cn run_92218895de9c (2026-12-30): with no L1 instructions pending the
+        # patcher returned an op whose body failed the office-api DeckAST union
+        # (kpi_grid fields over a cover body, 31 validation errors); the whole
+        # patch round 422'd and the run refused delivery (L4_NO_VALID_ARTIFACT).
+        # Payload validation must therefore cover every round, not only
+        # instructed slides — an invalid replace/insert payload is dropped here
+        # so the deterministic fallbacks below stay in control.
+        kept: list[dict[str, Any]] = []
+        for op in operations:
+            if (
+                isinstance(op, dict)
+                and op.get("op") in ("replace_slide", "insert_after")
+                and not self._slide_structurally_valid(op.get("slide"))
+            ):
+                logger.warning(
+                    f"deck patch dropping invalid op payload: job={state.job_id} op={op.get('op')} "
+                    f"slide={(op.get('slide') or {}).get('slide_id') if isinstance(op.get('slide'), dict) else None}"
+                )
+                continue
+            kept.append(op)
+        operations[:] = kept
+
     def _enforce_l1_fallback(
         self, state: DeckJobState, operations: list[dict[str, Any]], instructed_ids: list[str]
     ) -> None:
@@ -719,6 +742,7 @@ class DeckOrchestrator:
             instructed_ids = list(state.pending_l1_instructions)
             state.pending_l1_instructions.clear()
         self._normalize_patch_operations(ops)
+        self._drop_invalid_patch_payloads(state, ops)
         self._enforce_l1_fallback(state, ops, instructed_ids)
         try:
             resp = await self._patch_with_optimistic_lock(state, ops, rerender_affected=rerender_affected)
