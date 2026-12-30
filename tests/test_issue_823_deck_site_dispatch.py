@@ -2042,6 +2042,36 @@ async def test_deck_triage_honors_max_wall_sec_env(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_deck_triage_honors_max_tokens_env(monkeypatch):
+    # cn run_b38c09d29228 (2026-12-29): the token budget (120k default) was
+    # exhausted during the first visual patch evaluation, so the second round
+    # — where the deterministic L1 fallback trims take effect — never ran and
+    # delivery rolled back. FUSION_DECK_MAX_TOKENS mirrors the wall override.
+    from fusion_cowork.deck_pipeline.adapters.office_http import OfficeHttpAdapter
+    from fusion_cowork.engine.node import NodeRegistry
+    from fusion_cowork.nodes import import_all_nodes
+
+    import_all_nodes()
+    snap = NodeRegistry.snapshot()
+    try:
+        for env_value, expected in ((None, 120000), ("200000", 200000), ("not-a-number", 120000)):
+            if env_value is None:
+                monkeypatch.delenv("FUSION_DECK_MAX_TOKENS", raising=False)
+            else:
+                monkeypatch.setenv("FUSION_DECK_MAX_TOKENS", env_value)
+            node = NodeRegistry.create("deck_triage")
+            assert node is not None
+            with patch.object(
+                OfficeHttpAdapter, "get_deck_schema", new_callable=AsyncMock, return_value={"themes": []}
+            ):
+                result = await node.execute({"task_prompt": "deck for X", "trace_id": "t-tokens"})
+            assert result.status.value == "success"
+            assert result.data["deck_state"]["budget"]["max_tokens"] == expected
+    finally:
+        NodeRegistry.restore(snap)
+
+
+@pytest.mark.asyncio
 async def test_eval_visual_maps_assessment_fields_to_gate_shape():
     from fusion_cowork.deck_pipeline.adapters.harness_local import HarnessLocalAdapter
 
