@@ -971,6 +971,34 @@ class RecordingOffice(FakeOffice):
         return await super().patch_slide(job_id, deck_id, expected_revision, operations, **kwargs)
 
 
+class CrashingPatchStudio(FakeStudio):
+    # cn run_642d55bb856b (2026-12-30): the studio patch role crashed on
+    # malformed LLM output (17 validation errors) and the exception propagated,
+    # failing the whole deck run (FAILED_SAFE) even though the deterministic
+    # trim could have resolved the instructed slides. A patch-role failure with
+    # pending L1 instructions must fall back to the trim path instead.
+    async def generate_slide_patches(self, job_id, **kwargs):
+        self.calls.append(("generate_slide_patches", job_id))
+        self.patch_calls.append(copy.deepcopy(kwargs))
+        if kwargs.get("l1_instructions"):
+            raise RuntimeError("studio role run failed role=patch: 17 validation errors for Model")
+        return [], 10
+
+
+async def test_patch_role_crash_with_l1_instructions_falls_back_to_trim():
+    state, orchestrator, office, studio, harness, store = _dense_single_slide_visual_pipeline(
+        CrashingPatchStudio, DENSE_MATRIX_SLIDE
+    )
+    # the deterministic trim rebuilds from the current AST, so the planned AST
+    # must carry the dense matrix body the trim operates on.
+    studio.plan_ast = {"slides": [copy.deepcopy(DENSE_MATRIX_SLIDE)]}
+    result = await orchestrator.run(state)
+    assert "L3_PATCH_ROLE_FAILED_TRIM_FALLBACK" in result.degradation_flags
+    assert "L1_FALLBACK_TRIM:s1" in result.degradation_flags
+    slide = next(s for s in state.current_ast["slides"] if s["slide_id"] == "s1")
+    assert len(slide["body"]["rows"]) <= 3
+
+
 async def test_l1_fallback_rebuilds_when_patcher_downgrade_body_invalid():
     state, orchestrator, office, studio, harness, store = _dense_single_slide_visual_pipeline(
         InvalidDowngradePatchStudio, DENSE_FLOW_SLIDE, office_cls=RecordingOffice

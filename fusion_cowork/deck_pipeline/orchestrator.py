@@ -702,8 +702,25 @@ class DeckOrchestrator:
             state.used_tokens += tokens
             instructed_ids = list(state.pending_l1_instructions)
             state.pending_l1_instructions.clear()
-            self._normalize_patch_operations(ops)
-            self._enforce_l1_fallback(state, ops, instructed_ids)
+        except Exception as exc:
+            # cn run_642d55bb856b (2026-12-30): the studio patch role crashed on
+            # malformed LLM output and the exception failed the whole run even
+            # though the deterministic trim could have resolved the instructed
+            # slides. With pending L1 instructions, skip the patcher and trim
+            # the current AST directly; without them there is no deterministic
+            # fallback, so re-raise.
+            if not state.pending_l1_instructions:
+                raise
+            logger.warning(
+                f"deck patch role failed, falling back to deterministic trim: job={state.job_id} error={exc}"
+            )
+            self._flag(state, "L3_PATCH_ROLE_FAILED_TRIM_FALLBACK")
+            ops, tokens = [], 0
+            instructed_ids = list(state.pending_l1_instructions)
+            state.pending_l1_instructions.clear()
+        self._normalize_patch_operations(ops)
+        self._enforce_l1_fallback(state, ops, instructed_ids)
+        try:
             resp = await self._patch_with_optimistic_lock(state, ops, rerender_affected=rerender_affected)
         except RenderPoolUnavailableError as exc:
             logger.warning(f"deck patch render unavailable: job={state.job_id} error={exc}")
