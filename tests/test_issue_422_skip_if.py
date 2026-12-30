@@ -123,7 +123,12 @@ class TestSkipIfPrimitive:
         engine = WorkflowEngine()
         wf = _wf(
             "extend",
-            {"any": [{"source": "m1", "path": "verdict", "equals": "new"}, {"source": "m1", "path": "score", "equals": 0.87}]},
+            {
+                "any": [
+                    {"source": "m1", "path": "verdict", "equals": "new"},
+                    {"source": "m1", "path": "score", "equals": 0.87},
+                ]
+            },
         )
         res = await engine.execute(wf)
         steps = {s.node_id: s for s in res.steps}

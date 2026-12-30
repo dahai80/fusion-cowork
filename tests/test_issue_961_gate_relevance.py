@@ -19,7 +19,12 @@ def _dossier():
     return {
         "topic": "irrelevant",
         "sections": [
-            {"section_id": "s1", "facet": "papers", "title": "Corpus map and coverage gaps", "content": "The verified pool contains no directly relevant papers."},
+            {
+                "section_id": "s1",
+                "facet": "papers",
+                "title": "Corpus map and coverage gaps",
+                "content": "The verified pool contains no directly relevant papers.",
+            },
         ],
         "citations": [{"url": "https://arxiv.org/abs/1205.6363", "title": "unrelated"}],
     }
@@ -53,7 +58,12 @@ async def test_on_topic_corpus_passes_relevance():
     dossier = _dossier()
     dossier["topic"] = "Huawei Ascend industry insight"
     dossier["sections"] = [
-        {"section_id": "s1", "facet": "papers", "title": "Ascend NPU architecture evidence", "content": "Da Vinci architecture, CANN stack and MindSpore ecosystem."},
+        {
+            "section_id": "s1",
+            "facet": "papers",
+            "title": "Ascend NPU architecture evidence",
+            "content": "Da Vinci architecture, CANN stack and MindSpore ecosystem.",
+        },
     ]
     out = await h.eval_research(
         "job-y",
