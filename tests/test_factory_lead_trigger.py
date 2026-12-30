@@ -190,3 +190,40 @@ def test_seed_factory_trigger_task_no_unknown_kwargs():
     sig = set(inspect.signature(TaskScheduler.add_interval_task).parameters)
     bad = {k for k in kw if k not in sig and k not in {"self"}}
     assert bad == set(), f"add_interval_task call uses unknown kwargs: {bad}"
+
+
+import asyncio
+
+
+def test_poll_once_project_list_bare_array():
+    # live failure 2026-12-30: daemon project.list returns a bare JSON array,
+    # not {"projects": [...]} — poll_once crashed with
+    # "'list' object has no attribute 'get'" and the cycle errored.
+    async def rpc(method, params):
+        if method == "lead.export":
+            return {
+                "rows": [
+                    {
+                        "id": "lead-1",
+                        "stage": "scouted",
+                        "record": {"budget": {"minimum": 100}, "canonical_id": "c1", "title": "t"},
+                    },
+                ]
+            }
+        if method == "project.list":
+            return [{"id": "ai-0001", "lead_id": "lead-2"}]
+        if method == "project.create":
+            return {"id": "ai-0002"}
+        raise AssertionError(method)
+
+    dispatched = []
+
+    async def dispatch(workflow_id, params, trace_context):
+        dispatched.append(params)
+        return {"run_id": "run_x"}
+
+    cfg = FactoryTriggerConfig(enabled=True, factory_api_url="http://x", studio_team="freelancer-business")
+    out = asyncio.run(poll_once(cfg, rpc=rpc, dispatch=dispatch))
+    assert [p["lead_id"] for p in dispatched] == ["lead-1"]
+    assert out["dispatched"] == ["lead-1"]
+    assert out["errors"] == []

@@ -153,7 +153,15 @@ async def poll_once(
     rows = export.get("rows") if isinstance(export, dict) else None
     if not isinstance(rows, list):
         raise ValueError("factory-ai lead.export returned no rows array")
-    projects = (await rpc("project.list", {})).get("projects") or []
+    # daemon project.list returns a bare JSON array (no {"projects": ...}
+    # envelope) — accept both shapes so an envelope addition never breaks us
+    raw_projects = await rpc("project.list", {})
+    if isinstance(raw_projects, dict):
+        projects = raw_projects.get("projects") or []
+    elif isinstance(raw_projects, list):
+        projects = raw_projects
+    else:
+        projects = []
     bound_lead_ids = {str(p.get("lead_id")) for p in projects if p.get("lead_id")}
 
     # The durable already-dispatched marker is the factory-ai project binding:
