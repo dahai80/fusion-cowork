@@ -999,6 +999,41 @@ async def test_patch_role_crash_with_l1_instructions_falls_back_to_trim():
     assert len(slide["body"]["rows"]) <= 3
 
 
+class RogueSlidePatchStudio(FakeStudio):
+    # cn run_92218895de9c (2026-12-30): with no L1 instructions pending the
+    # patcher returned an op with NO layout and a kpi_grid body over what the
+    # union resolved as a cover body (31 validation errors); _normalize's
+    # layout-authoritative kind rewrite cannot fire without a layout, so the
+    # op reached office-api, the round 422'd and delivery was refused
+    # (L4_NO_VALID_ARTIFACT). Payload validation must cover every round, not
+    # only instructed slides.
+    async def generate_slide_patches(self, job_id, **kwargs):
+        self.calls.append(("generate_slide_patches", job_id))
+        self.patch_calls.append(copy.deepcopy(kwargs))
+        return [
+            {
+                "op": "replace_slide",
+                "slide_id": "s1",
+                "slide": {
+                    "slide_id": "s1",
+                    "title": "Broken",
+                    "body": {"kind": "kpi_grid", "cards": []},
+                },
+            }
+        ], 10
+
+
+async def test_invalid_patch_payload_dropped_even_without_l1_instructions():
+    state, orchestrator, office, studio, harness, store = _dense_single_slide_visual_pipeline(
+        RogueSlidePatchStudio, DENSE_MATRIX_SLIDE
+    )
+    studio.plan_ast = {"slides": [copy.deepcopy(DENSE_MATRIX_SLIDE)]}
+    result = await orchestrator.run(state)
+    assert "L4_NO_VALID_ARTIFACT" not in result.degradation_flags
+    slide = next(s for s in state.current_ast["slides"] if s["slide_id"] == "s1")
+    assert slide["body"]["kind"] == "comparison_matrix"
+
+
 async def test_l1_fallback_rebuilds_when_patcher_downgrade_body_invalid():
     state, orchestrator, office, studio, harness, store = _dense_single_slide_visual_pipeline(
         InvalidDowngradePatchStudio, DENSE_FLOW_SLIDE, office_cls=RecordingOffice
