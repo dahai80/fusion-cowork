@@ -83,17 +83,17 @@ class HarnessLocalAdapter(HarnessGatePort):
         job_id: str,
         dossier: dict[str, Any],
         user_prompt: str = "",
-        corpus_titles: list[str] | None = None,
+        corpus_texts: list[str] | None = None,
     ) -> ResearchGateResult:
         # issue #961: topical relevance before anything else — an internally
         # well-formed dossier built on an unrelated corpus must fail into the
         # bounded re-research loop instead of reaching the human approval node.
-        if corpus_titles and user_prompt.strip():
-            if not _corpus_on_topic(user_prompt, corpus_titles):
+        if corpus_texts and user_prompt.strip():
+            if not _corpus_on_topic(user_prompt, corpus_texts):
                 logger.warning(
                     "harness.eval_research job=%s corpus is off-topic: no salient term from the prompt appears in %d corpus titles",
                     job_id,
-                    len(corpus_titles),
+                    len(corpus_texts),
                 )
                 return ResearchGateResult(
                     passed=False,

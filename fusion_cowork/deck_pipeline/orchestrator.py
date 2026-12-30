@@ -158,7 +158,14 @@ class DeckOrchestrator:
             state.job_id,
             state.research_dossier,
             user_prompt=state.user_prompt,
-            corpus_titles=[str(e.get("title") or "") for e in state.source_corpus if isinstance(e, dict)],
+            # issue #961 follow-up: corpus entries carry url+text (page excerpts),
+            # not always a title field — feed title plus a text head so the
+            # relevance haystack sees the actual source content.
+            corpus_texts=[
+                (str(e.get("title") or "") + " " + str(e.get("text") or "")[:600]).strip()
+                for e in state.source_corpus
+                if isinstance(e, dict)
+            ],
         )
         if gate.passed:
             return JobState.PLANNING_AST

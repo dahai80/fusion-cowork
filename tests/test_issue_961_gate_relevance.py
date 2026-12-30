@@ -41,7 +41,7 @@ async def test_off_topic_corpus_fails_gate():
         "job-x",
         _dossier(),
         user_prompt="帮我洞察华为昇腾，输出一份pptx格式的洞察报告",
-        corpus_titles=JUNK_TITLES,
+        corpus_texts=JUNK_TITLES,
     )
     assert out.passed is False
     assert any("华为昇腾" in q or "Ascend" in q or "topic" in q.lower() for q in out.gap_queries)
@@ -59,7 +59,7 @@ async def test_on_topic_corpus_passes_relevance():
         "job-y",
         dossier,
         user_prompt="帮我洞察华为昇腾（Huawei Ascend），输出一份pptx格式的洞察报告",
-        corpus_titles=[
+        corpus_texts=[
             "Huawei Ascend 910C NPU ships to mass production",
             "CANN software stack performance analysis",
             "Ascend vs NVIDIA data-center GPU comparison",
@@ -68,6 +68,24 @@ async def test_on_topic_corpus_passes_relevance():
     # relevance passes; the numeric gate result is unchanged by the relevance
     # leg when it passes (here it may still fail on other criteria, but the
     # gap queries must NOT contain the topical-miss message)
+    assert not any("off-topic" in q for q in out.gap_queries)
+
+
+@pytest.mark.asyncio
+async def test_titleless_corpus_entries_judged_by_text():
+    # deck source_corpus entries are page excerpts {url, text} — often with
+    # no title field. The relevance haystack must see the text content.
+    h = HarnessLocal()
+    out = await h.eval_research(
+        "job-t",
+        _dossier(),
+        user_prompt="帮我洞察华为昇腾（Huawei Ascend），输出一份pptx格式的洞察报告",
+        corpus_texts=[
+            "Huawei Ascend 910B1 NPU openPangu quantization study GPTQ AWQ",
+            "",
+            "CANN software stack Da Vinci architecture analysis",
+        ],
+    )
     assert not any("off-topic" in q for q in out.gap_queries)
 
 
