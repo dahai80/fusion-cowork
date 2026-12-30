@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 from urllib.parse import urlparse
 
@@ -21,6 +22,42 @@ logger = logging.getLogger(__name__)
 
 _SEARCH_HOSTS = {"baidu.com", "www.baidu.com", "bing.com", "www.bing.com", "google.com", "www.google.com"}
 _DICTIONARY_TOKENS = ("zidian", "dictionary", "dict/", "word/", "hanzi", "definition")
+
+
+def _salient_terms(prompt: str) -> tuple[set[str], set[str]]:
+    # issue #961: deterministic topic terms from the user prompt. Latin
+    # tokens carry product/technology names as-is; CJK text is reduced to
+    # overlapping bigrams so proper nouns survive without a segmenter.
+    # Regex extraction, not whitespace split — prompts mix CJK and Latin
+    # without spaces ("帮我洞察华为昇腾（Huawei Ascend），输出…").
+    latin = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", prompt)}
+    cjk_runs = []
+    run = []
+    for ch in prompt:
+        if "\u4e00" <= ch <= "\u9fff":
+            run.append(ch)
+        else:
+            if len(run) >= 2:
+                cjk_runs.append("".join(run))
+            run = []
+    if len(run) >= 2:
+        cjk_runs.append("".join(run))
+    bigrams = set()
+    for r in cjk_runs:
+        for i in range(len(r) - 1):
+            bigrams.add(r[i : i + 2])
+    return latin, bigrams
+
+
+def _corpus_on_topic(prompt: str, corpus_titles: list[str]) -> bool:
+    latin, bigrams = _salient_terms(prompt)
+    if not latin and not bigrams:
+        return True
+    hay = "\n".join(t.lower() for t in corpus_titles if t)
+    hits = sum(1 for w in latin if w in hay) + sum(1 for b in bigrams if b in hay)
+    # a prompt with a single salient entity needs one hit; broader prompts
+    # need two so incidental function-word bigrams cannot carry the gate
+    return hits >= min(2, len(latin) + len(bigrams))
 
 
 def _is_technical_evidence(citation: Any) -> bool:
@@ -41,7 +78,33 @@ class HarnessLocalAdapter(HarnessGatePort):
     def __init__(self) -> None:
         logger.info("HarnessLocalAdapter init (in-process fusion-harness)")
 
-    async def eval_research(self, job_id: str, dossier: dict[str, Any]) -> ResearchGateResult:
+    async def eval_research(
+        self,
+        job_id: str,
+        dossier: dict[str, Any],
+        user_prompt: str = "",
+        corpus_titles: list[str] | None = None,
+    ) -> ResearchGateResult:
+        # issue #961: topical relevance before anything else — an internally
+        # well-formed dossier built on an unrelated corpus must fail into the
+        # bounded re-research loop instead of reaching the human approval node.
+        if corpus_titles and user_prompt.strip():
+            if not _corpus_on_topic(user_prompt, corpus_titles):
+                logger.warning(
+                    "harness.eval_research job=%s corpus is off-topic: no salient term from the prompt appears in %d corpus titles",
+                    job_id,
+                    len(corpus_titles),
+                )
+                return ResearchGateResult(
+                    passed=False,
+                    citation_count=0,
+                    gap_queries=[
+                        "off-topic corpus: retrieved sources do not relate to the requested topic "
+                        f"({user_prompt[:80]}). Derive clean topical queries — English for academic "
+                        "sources, the prompt's own language for web sources — and retrieve about the "
+                        "topic itself, not around it."
+                    ],
+                )
         citations = dossier.get("citations") or []
         inline_refs = dossier.get("inline_refs") or []
         citation_urls = [

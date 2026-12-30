@@ -154,7 +154,12 @@ class DeckOrchestrator:
 
     async def _on_gate_research(self, state: DeckJobState) -> JobState:
         assert state.research_dossier is not None
-        gate = await self._harness.eval_research(state.job_id, state.research_dossier)
+        gate = await self._harness.eval_research(
+            state.job_id,
+            state.research_dossier,
+            user_prompt=state.user_prompt,
+            corpus_titles=[str(e.get("title") or "") for e in state.source_corpus if isinstance(e, dict)],
+        )
         if gate.passed:
             return JobState.PLANNING_AST
         no_new_citations = state.retries.research > 0 and gate.citation_count <= state.last_citation_count

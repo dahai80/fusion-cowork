@@ -128,7 +128,7 @@ async def test_research_retry_normalizes_string_citations_and_fallback():
             pass
 
     class Harness:
-        async def eval_research(self, job_id, dossier):
+        async def eval_research(self, job_id, dossier, user_prompt="", corpus_titles=None):
             return ResearchGateResult(passed=False, citation_count=1, gap_queries=["more"])
 
     class Studio:

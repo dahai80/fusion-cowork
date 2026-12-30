@@ -63,7 +63,15 @@ class AgentStudioPort(Protocol):
 
 
 class HarnessGatePort(Protocol):
-    async def eval_research(self, job_id: str, dossier: dict[str, Any]) -> ResearchGateResult: ...
+    # issue #961: user_prompt + corpus_titles feed the topical relevance leg;
+    # both optional so existing adapters stay source-compatible.
+    async def eval_research(
+        self,
+        job_id: str,
+        dossier: dict[str, Any],
+        user_prompt: str = "",
+        corpus_titles: list[str] | None = None,
+    ) -> ResearchGateResult: ...
     async def eval_static(self, job_id: str, compile_resp: dict[str, Any]) -> StaticGateResult: ...
     async def eval_visual(
         self, job_id: str, renders: list[dict[str, Any]], vlm_report: dict[str, Any]
