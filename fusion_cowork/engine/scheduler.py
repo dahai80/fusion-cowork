@@ -115,6 +115,18 @@ class TaskScheduler:
             self._rebuild_job(task)
             logger.info(f"Task '{task.name}' ({task_id}) executor registered, auto-resuming execution")
         elif task:
+            # restored executor-less tasks skipped _rebuild_job entirely
+            # (load_tasks `continue`) — without a job, resume_task is a no-op
+            # and the task sleeps forever with next_run=null. Rebuild here;
+            # a still-PAUSED task keeps its paused APScheduler state.
+            if task_id not in self._job_map:
+                self._rebuild_job(task)
+                job_id = self._job_map.get(task_id)
+                if job_id and task.status == TaskStatus.PAUSED:
+                    try:
+                        self._scheduler.pause_job(job_id)
+                    except Exception:
+                        pass
             logger.info(f"Task '{task.name}' ({task_id}) executor registered, runnable")
 
     def auto_paused_task_ids(self) -> List[str]:

@@ -190,3 +190,42 @@ def test_default_store_path_when_empty():
     from fusion_cowork.engine.scheduler import _DEFAULT_STORE_PATH
 
     assert sched._task_store_path == _DEFAULT_STORE_PATH
+
+
+def test_register_executor_rebuilds_missing_job(tmp_path):
+    # live 2026-12-30: load_tasks restores executor-less tasks with `continue`
+    # before _rebuild_job, so a restored PAUSED task (persisted dormant) never
+    # gets an APScheduler job — register_executor logged "runnable" but the
+    # task had next_run=null forever and resume_task was a no-op (job missing).
+    import json
+
+    from fusion_cowork.engine.scheduler import TaskStatus
+
+    store = tmp_path / "tasks.json"
+    store.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "task_p",
+                    "name": "factory-lead-trigger",
+                    "workflow_id": "factory_ring",
+                    "trigger_type": "interval",
+                    "trigger_config": {"minutes": 30, "hours": 0, "days": 0},
+                    "status": "paused",
+                    "created_at": 1.0,
+                    "run_count": 0,
+                    "fail_count": 0,
+                    "description": "",
+                    "tags": [],
+                    "tenant_id": "default",
+                }
+            ]
+        )
+    )
+    s = TaskScheduler(task_store_path=str(store))
+    s.load_tasks()
+    assert "task_p" not in s._job_map
+    s.register_executor("task_p", lambda: None)
+    assert "task_p" in s._job_map, "register_executor must rebuild the missing job"
+    assert s.resume_task("task_p"), "resume_task must succeed once the job exists"
+    assert s.get_task("task_p").status == TaskStatus.ACTIVE

@@ -28,7 +28,7 @@ _POLL_INTERVAL_SECONDS = 1.0
 def gate_subject_hash(exec_id: str, node_id: str) -> str:
     # deterministic per run+node: one approval row per parked gate attempt,
     # crash-restarted runs re-derive the same subject until the decision lands
-    return hashlib.sha256(f"{exec_id}:{node_id}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{exec_id}:{node_id}".encode()).hexdigest()
 
 
 def gate_factory_binding(exec_id: str, node_id: str, params: Dict[str, Any]) -> Optional[Dict[str, str]]:
