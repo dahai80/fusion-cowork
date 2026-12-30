@@ -1099,9 +1099,12 @@ def test_seed_registers_office_research_deck(tmp_path):
     assert rec["workflow"]["nodes"]["research"]["config"]["skip_if"] == [
         {"source": "triage", "path": "route_mode", "equals": "direct_authoring"}
     ]
-    assert rec["workflow"]["nodes"]["gate_research"]["config"]["skip_if"] == [
-        {"source": "triage", "path": "route_mode", "equals": "direct_authoring"}
-    ]
+    assert rec["workflow"]["nodes"]["gate_research"]["config"]["skip_if"] == {
+        "any": [
+            {"source": "triage", "path": "route_mode", "equals": "direct_authoring"},
+            {"source": "research", "path": "deck_state.state", "equals": "FAILED_SAFE"},
+        ]
+    }
 
 
 def test_template_substitutes_gates_human_param():

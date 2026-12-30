@@ -1483,7 +1483,12 @@ BUILTIN_TEMPLATES = [
                     "id": "gate_research",
                     "name": "approval_gate",
                     "config": {
-                        "skip_if": [{"source": "triage", "path": "route_mode", "equals": "direct_authoring"}],
+                        "skip_if": {
+                            "any": [
+                                {"source": "triage", "path": "route_mode", "equals": "direct_authoring"},
+                                {"source": "research", "path": "deck_state.state", "equals": "FAILED_SAFE"},
+                            ]
+                        },
                         "params": {
                             "prompt": "Approve research dossier before deck authoring",
                             "require_review": "${param.gates_human}",
