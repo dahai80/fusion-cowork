@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from fusion_cowork._loopback_http import loopback_async_client
+from fusion_cowork.factory.lead_trigger import FactoryTriggerConfig, poll_once
 
 logger = logging.getLogger(__name__)
 
@@ -5075,6 +5076,10 @@ def create_web_app(
                 t = scheduler.get_task(tid)
                 if t is None or store.get(t.workflow_id) is None:
                     continue
+                # the factory lead trigger owns its own executor (a poll cycle,
+                # not a bare workflow start) — its seeding event re-binds it
+                if t.name == "factory-lead-trigger":
+                    continue
                 scheduler.register_executor(tid, _make_task_executor(t.workflow_id))
             if not existing:
                 task_id = scheduler.add_cron_task(
@@ -5097,7 +5102,6 @@ def create_web_app(
     # factory_ring run per lead through the exact POST /api/dispatch path
     # (_dispatch_workflow_run). Default OFF — FUSION_COWORK_FACTORY_TRIGGER=on
     # opts in. The G1 human gate inside the ring is never bypassed.
-    from ..factory.lead_trigger import FactoryTriggerConfig, poll_once
     from ..nodes.factory.factory_nodes import _post_json
 
     _factory_trigger_cfg = FactoryTriggerConfig.from_env()
@@ -5109,12 +5113,6 @@ def create_web_app(
             return
         try:
             scheduler.load_tasks()
-            existing = [t for t in scheduler.list_tasks() if t.name == "factory-lead-trigger"]
-            if existing:
-                logger.info(
-                    f"[factory-lead-trigger] task already present: {existing[0].task_id if hasattr(existing[0], 'task_id') else ''}"
-                )
-                return
 
             async def _factory_rpc(method: str, params: Dict[str, Any]) -> Dict[str, Any]:
                 # loopback JSON-RPC 2.0 over the factory-ai HTTP control plane;
@@ -5136,6 +5134,18 @@ def create_web_app(
                 out = await poll_once(_factory_trigger_cfg, rpc=_factory_rpc, dispatch=_factory_dispatch)
                 if out["dispatched"] or out["errors"] or out["skipped_existing"]:
                     logger.info(f"[factory-lead-trigger] cycle: {out}")
+
+            existing = [t for t in scheduler.list_tasks() if t.name == "factory-lead-trigger"]
+            if existing:
+                # restart path: the restored task lost its executor (auto-paused
+                # by load_tasks) — re-bind the trigger cycle executor here, or
+                # the generic demand-mail-rail rebind loop above would hand it
+                # _make_task_executor(workflow_id), which fires a bare
+                # factory_ring run with no lead params on every interval.
+                trigger_tid = getattr(existing[0], "task_id", None) or existing[0].id
+                scheduler.register_executor(trigger_tid, _factory_trigger_cycle)
+                logger.info(f"[factory-lead-trigger] task already present, executor re-bound: {trigger_tid}")
+                return
 
             scheduler.add_interval_task(
                 "factory-lead-trigger",

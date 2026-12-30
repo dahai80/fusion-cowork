@@ -227,3 +227,57 @@ def test_poll_once_project_list_bare_array():
     assert [p["lead_id"] for p in dispatched] == ["lead-1"]
     assert out["dispatched"] == ["lead-1"]
     assert out["errors"] == []
+
+
+def test_restored_trigger_task_rebinds_cycle_executor(tmp_path, monkeypatch):
+    # live failure 2026-12-30 11:37 CST: after a daemon restart the restored
+    # factory-lead-trigger task was re-bound by the generic demand-mail-rail
+    # rebind loop to _make_task_executor("factory_ring"), which starts a bare
+    # factory_ring run with no lead/project params on every fire (scout fails
+    # "no evidence sink") instead of polling. The trigger seeding's
+    # "task already present" path must re-bind the cycle executor itself.
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from fusion_cowork.engine.scheduler import TaskScheduler, TaskStatus
+    from fusion_cowork.engine.workflow import WorkflowEngine
+    from fusion_cowork.factory.lead_trigger import (
+        ENV_ENABLED,
+        ENV_FACTORY_URL,
+        ENV_TEAM,
+    )
+    from fusion_cowork.server import web_api
+
+    monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "test-key-trigger")
+    monkeypatch.setenv(ENV_ENABLED, "on")
+    monkeypatch.setenv(ENV_TEAM, "freelancer-business")
+    monkeypatch.setenv(ENV_FACTORY_URL, "http://127.0.0.1:1")
+
+    calls = {"poll": 0}
+
+    async def fake_poll_once(cfg, rpc, dispatch):
+        calls["poll"] += 1
+        return {"dispatched": [], "skipped_existing": [], "errors": []}
+
+    monkeypatch.setattr(web_api, "poll_once", fake_poll_once)
+
+    eng = WorkflowEngine()
+    sched = TaskScheduler()
+    tid = sched.add_interval_task("factory-lead-trigger", "factory_ring", minutes=30, executor=None)
+    task = sched.get_task(tid)
+    task.status = TaskStatus.PAUSED
+    sched._executors_paused[tid] = True  # mimic auto-pause at restore
+
+    app = web_api.create_web_app(
+        engine=eng,
+        scheduler=sched,
+        dist_dir=tmp_path / "no-dist",
+        store_root=tmp_path / "store",
+    )
+    with TestClient(app):
+        ex = sched._executors.get(tid)
+        assert ex is not None, "trigger task executor not re-bound on startup"
+        assert sched.get_task(tid).status == TaskStatus.ACTIVE
+        asyncio.run(ex())
+        assert calls["poll"] == 1, "re-bound executor must run the trigger cycle, not a bare workflow start"
