@@ -168,3 +168,25 @@ async def test_poll_once_refuses_without_studio_team():
     out = await poll_once(_cfg(studio_team=""), rpc=rpc, dispatch=dispatch)
     assert dispatched == []
     assert out == {"dispatched": [], "skipped_existing": [], "errors": []}
+
+
+def test_seed_factory_trigger_task_no_unknown_kwargs():
+    # live failure 2026-12-30: seeding passed tags= to
+    # TaskScheduler.add_interval_task, which does not accept it — the whole
+    # trigger failed to seed (exception caught+logged, daemon stayed up).
+    # Guard: every kwarg at the web_api call site must exist in the real
+    # TaskScheduler.add_interval_task signature.
+    import inspect
+    import re
+
+    from fusion_cowork.engine.scheduler import TaskScheduler
+
+    src = inspect.getsource(__import__("fusion_cowork.server.web_api", fromlist=["x"]))
+    m = re.search(r"scheduler\.add_interval_task\((.*?)\)\n", src, re.S)
+    assert m, "add_interval_task call not found in web_api"
+    call_body = m.group(1)
+    kw = set(re.findall(r"(\w+)\s*=", call_body))
+    kw -= {"lambda"}  # executor lambdas
+    sig = set(inspect.signature(TaskScheduler.add_interval_task).parameters)
+    bad = {k for k in kw if k not in sig and k not in {"self"}}
+    assert bad == set(), f"add_interval_task call uses unknown kwargs: {bad}"

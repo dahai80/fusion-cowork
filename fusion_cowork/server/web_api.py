@@ -5143,7 +5143,6 @@ def create_web_app(
                 minutes=_factory_trigger_cfg.interval_minutes,
                 executor=_factory_trigger_cycle,
                 description="Factory lead trigger: poll factory-ai scouted leads, dispatch one factory_ring per lead (G1 gate stays human)",
-                tags=["factory"],
             )
             logger.info(
                 "[factory-lead-trigger] interval task created: every %s min, batch %s, workflow=%s, team=%s",
