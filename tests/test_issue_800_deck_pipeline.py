@@ -617,7 +617,7 @@ class CompliantSplitPatchStudio(FakeStudio):
         split = copy.deepcopy(DENSE_CARD_GRID_SLIDE)
         split["body"] = {
             "kind": "card_grid",
-            "grid": "1x2",
+            "grid": "2x2",
             "cards": DENSE_CARD_GRID_SLIDE["body"]["cards"][:2],
         }
         followup = {
@@ -626,7 +626,7 @@ class CompliantSplitPatchStudio(FakeStudio):
             "title": "Dense risk register (cont.)",
             "body": {
                 "kind": "card_grid",
-                "grid": "1x2",
+                "grid": "2x2",
                 "cards": DENSE_CARD_GRID_SLIDE["body"]["cards"][2:],
             },
         }
@@ -842,8 +842,8 @@ class SameDenseFlowPatchStudio(FakeStudio):
         ], 10
 
 
-def _dense_single_slide_visual_pipeline(studio_cls, slide):
-    office, harness, store = FakeOffice(), FakeHarness(), FakeStore()
+def _dense_single_slide_visual_pipeline(studio_cls, slide, office_cls=FakeOffice):
+    office, harness, store = office_cls(), FakeHarness(), FakeStore()
     studio = studio_cls()
     orchestrator = DeckOrchestrator(office, studio, harness, store)
     state = DeckJobState(job_id="job-l1-trim-mf", user_prompt="Build a research deck", route_mode="deep_research")
@@ -903,3 +903,98 @@ async def test_l1_fallback_trims_dense_two_column_split_when_patcher_ignores_spl
         assert len(items) <= 2
         for item in items:
             assert len(item["detail"]) <= 24
+
+
+class InvalidDowngradePatchStudio(FakeStudio):
+    # simulates run_ab4f876a560a (2026-12-30, cn prod): the patcher "downgraded"
+    # the architecture_flow slide to two_column_split but returned a body missing
+    # the required left/right panes; office-api rejected the whole patch round
+    # with 21 DeckAST validation errors (smart union reported CoverBody kind
+    # literal_error), forcing L3_VISUAL_RETRY_EXHAUSTED_ROLLBACK. The fallback
+    # must verify the payload structure in code and rebuild from the current AST.
+    async def generate_slide_patches(self, job_id, **kwargs):
+        self.calls.append(("generate_slide_patches", job_id))
+        self.patch_calls.append(copy.deepcopy(kwargs))
+        if not kwargs.get("l1_instructions"):
+            # uninstructed round: a valid light edit, like prod round 1
+            return [
+                {
+                    "op": "replace_slide",
+                    "slide_id": "s1",
+                    "slide": copy.deepcopy(DENSE_FLOW_SLIDE),
+                }
+            ], 10
+        return [
+            {
+                "op": "replace_slide",
+                "slide_id": "s1",
+                "slide": {
+                    "slide_id": "s1",
+                    "layout": "two_column_split",
+                    "title": "Verification pipeline",
+                    "body": {"kind": "two_column_split", "variant": "contrast", "left": {"heading": "ok"}, "right": {}},
+                },
+            }
+        ], 10
+
+
+class ValidDowngradePatchStudio(FakeStudio):
+    async def generate_slide_patches(self, job_id, **kwargs):
+        self.calls.append(("generate_slide_patches", job_id))
+        self.patch_calls.append(copy.deepcopy(kwargs))
+        return [
+            {
+                "op": "replace_slide",
+                "slide_id": "s1",
+                "slide": {
+                    "slide_id": "s1",
+                    "layout": "two_column_split",
+                    "title": "Verification pipeline",
+                    "body": {
+                        "kind": "two_column_split",
+                        "variant": "contrast",
+                        "left": {"heading": "Checks", "items": [{"label": "a", "detail": "b"}]},
+                        "right": {"heading": "Verdict", "items": [{"label": "c", "detail": "d"}]},
+                    },
+                },
+            }
+        ], 10
+
+
+class RecordingOffice(FakeOffice):
+    def __init__(self):
+        super().__init__()
+        self.patch_operations = []
+
+    async def patch_slide(self, job_id, deck_id, expected_revision, operations, **kwargs):
+        self.patch_operations.append(copy.deepcopy(operations))
+        return await super().patch_slide(job_id, deck_id, expected_revision, operations, **kwargs)
+
+
+async def test_l1_fallback_rebuilds_when_patcher_downgrade_body_invalid():
+    state, orchestrator, office, studio, harness, store = _dense_single_slide_visual_pipeline(
+        InvalidDowngradePatchStudio, DENSE_FLOW_SLIDE, office_cls=RecordingOffice
+    )
+    result = await orchestrator.run(state)
+    assert "L1_FALLBACK_TRIM:s1" in result.degradation_flags
+    slide = next(s for s in state.current_ast["slides"] if s["slide_id"] == "s1")
+    assert slide["layout"] == "architecture_flow"
+    assert len(slide["body"]["layers"]) <= 3
+    sent = office.patch_operations[-1][0]
+    assert sent["slide"]["body"]["kind"] == "architecture_flow"
+
+
+async def test_l1_patcher_valid_downgrade_passes_through_untrimmed():
+    state, orchestrator, office, studio, harness, store = _dense_single_slide_visual_pipeline(
+        ValidDowngradePatchStudio, DENSE_FLOW_SLIDE
+    )
+    # visual gate fails once (round 1), then passes so the downgraded slide is
+    # accepted without a second FORCE_L1_SIMPLIFY round on the new layout.
+    harness.visual_results = [
+        VisualGateResult(passed=False, visual_score=0.5, failed_slide_defects={"s1": ["element_occluded"]}),
+        VisualGateResult(passed=True, visual_score=0.9, failed_slide_defects={}),
+    ] * 10
+    await orchestrator.run(state)
+    slide = next(s for s in state.current_ast["slides"] if s["slide_id"] == "s1")
+    assert slide["layout"] == "two_column_split"
+    assert slide["body"]["left"]["heading"] == "Checks"
