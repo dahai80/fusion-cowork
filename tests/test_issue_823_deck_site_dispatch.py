@@ -622,7 +622,18 @@ async def test_deck_static_patch_node_closes_static_retry_loop(tmp_path, monkeyp
                 "generate_slide_patches",
                 new_callable=AsyncMock,
                 return_value=(
-                    [{"op": "replace_slide", "slide_id": "s1", "slide": {"slide_id": "s1", "title": "fixed"}}],
+                    [
+                        {
+                            "op": "replace_slide",
+                            "slide_id": "s1",
+                            "slide": {
+                                "slide_id": "s1",
+                                "title": "fixed",
+                                "layout": "chart_callout",
+                                "body": {"kind": "chart_callout", "chart": {"chart_type": "bar"}, "insights": ["k"]},
+                            },
+                        }
+                    ],
                     31,
                 ),
             ),
@@ -707,7 +718,18 @@ async def test_deck_visual_patch_node_closes_visual_retry_loop(tmp_path, monkeyp
                 "generate_slide_patches",
                 new_callable=AsyncMock,
                 return_value=(
-                    [{"op": "replace_slide", "slide_id": "s1", "slide": {"slide_id": "s1", "title": "visual fixed"}}],
+                    [
+                        {
+                            "op": "replace_slide",
+                            "slide_id": "s1",
+                            "slide": {
+                                "slide_id": "s1",
+                                "title": "visual fixed",
+                                "layout": "chart_callout",
+                                "body": {"kind": "chart_callout", "chart": {"chart_type": "bar"}, "insights": ["k"]},
+                            },
+                        }
+                    ],
                     29,
                 ),
             ),
