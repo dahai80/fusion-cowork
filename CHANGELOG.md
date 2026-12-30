@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.201
-updated: 2026-12-27
+version: 0.5.202
+updated: 2026-12-30
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,17 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.202 (deck quality chain: deterministic L1 fallback + cloud budget overrides)
+
+- fix(deck): L1 compliance verified in code and dense card_grid trimmed deterministically (#800/#947) — the patcher ignoring FORCE_L1_SIMPLIFY no longer burns the visual budget on an untrimmable slide; flag `L1_FALLBACK_TRIM:<slide>`
+- fix(deck): L1 fallback trims dense two_column_split (#948) — cn run_7a910d9ca8c3: 4+5 items per column overflowed the render font floor, delivery refused the artifact (L4_NO_VALID_ARTIFACT)
+- fix(deck): L1 fallback trims dense comparison_matrix and architecture_flow (#951) — cn run_79bca58066c9: 5-row matrix rendered unreadable_contrast, 4-layer flow rendered element_occluded; flow trims cap layers/nodes/labels and filter edges to surviving node ids
+- fix(deck): FUSION_DECK_MAX_TOKENS triage budget override (#953) — cn run_b38c09d29228: 120k default died mid-evaluation before the second patch round could apply the deterministic trims; mirrors FUSION_DECK_MAX_WALL_SEC
+- fix(deck): visual-path patch 422 retry consumes the round within budget instead of crashing the run node (#946); over-cap slide citations trimmed before compile (#945); evidence quality and visual patch fidelity enforced (#941)
+- fix(retrieval): real public sources + deterministic AST fact verification; KB private-client adapter with opt-in tenant public fallback
+- feat(office): retire the office_chat bounded tool loop (#933)
+- ci: auto-rerun cancelled jobs once to absorb macOS runner flake (#932)
 
 ## v0.5.201 (factory admit contract + loopback proxy isolation)
 
