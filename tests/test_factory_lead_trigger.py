@@ -125,6 +125,10 @@ async def test_poll_once_dispatches_ring_per_candidate():
     assert params["project_ref"] == "freelancer:111"
     assert params["lead_id"] == "lead-1"
     assert params["studio_team"] == "biz"
+    # the gate node derives its factory-ai approval binding from these params —
+    # without factory_api_url the parked gate registers no daemon approval row
+    # and the Business page card never appears (2026-12-30 empty-page incident)
+    assert params["factory_api_url"] == _cfg().factory_api_url
     assert trace["source"] == "factory_lead_trigger"
 
 

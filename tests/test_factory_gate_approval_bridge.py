@@ -298,3 +298,20 @@ class TestGateFactoryBindingTemplate:
         h3 = gate_subject_hash("run-b", "gate_g1")
         assert h1 == h2 and h1 != h3
         assert h1 == hashlib.sha256(b"run-a:gate_g1").hexdigest()
+
+    def test_binding_falls_back_to_cowork_env(self, monkeypatch):
+        # 2026-12-30 empty-page incident: dispatchers that omit
+        # factory_api_url (the scheduler trigger, the console per-lead
+        # dispatch) left the parked gate with no binding, so no daemon
+        # approval row was registered and the Business page card never
+        # appeared. The bridge lives in cowork, which already carries
+        # FUSION_FACTORY_API_URL — fall back to it before giving up.
+        from fusion_cowork.engine.factory_gate_bridge import gate_factory_binding
+
+        monkeypatch.setenv("FUSION_FACTORY_API_URL", "http://127.0.0.1:11519")
+        binding = gate_factory_binding("run-env", "gate_g1", {"project_id": "ai-7"})
+        assert binding is not None
+        assert binding["factory_api_url"] == "http://127.0.0.1:11519"
+        assert binding["project_id"] == "ai-7"
+        monkeypatch.delenv("FUSION_FACTORY_API_URL", raising=False)
+        assert gate_factory_binding("run-env", "gate_g1", {"project_id": "ai-7"}) is None

@@ -185,6 +185,10 @@ async def poll_once(
                 "project_id": project_id,
                 "lead_id": candidate.lead_id,
                 "studio_team": cfg.studio_team,
+                # the parked factory_gate derives its daemon approval binding from
+                # these two — without factory_api_url the G1 card never reaches
+                # the Business page (2026-12-30 empty-page incident)
+                "factory_api_url": cfg.factory_api_url,
             }
             if cfg.guard_url:
                 params["guard_url"] = cfg.guard_url
