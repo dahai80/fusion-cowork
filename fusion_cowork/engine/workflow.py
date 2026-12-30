@@ -3584,6 +3584,7 @@ class WorkflowEngine:
                 "approval_id": str(gate_approval_id),
             }
             evt.set()
+
         while True:
             # issue #453: resolve_hitl may arrive early during the NOTIFICATION hook / email await above —
             # the event is set and the decision already in _hitl_decisions. Check the decision before clearing: only clear the event and enter the
