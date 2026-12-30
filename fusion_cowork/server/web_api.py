@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from fusion_cowork._loopback_http import loopback_async_client
+from fusion_cowork.engine.scheduler import TaskStatus as _TaskStatus
 from fusion_cowork.factory.lead_trigger import FactoryTriggerConfig, poll_once
 
 logger = logging.getLogger(__name__)
@@ -5144,6 +5145,10 @@ def create_web_app(
                 # factory_ring run with no lead params on every interval.
                 trigger_tid = getattr(existing[0], "task_id", None) or existing[0].id
                 scheduler.register_executor(trigger_tid, _factory_trigger_cycle)
+                # nobody ever pauses this task by hand — a PAUSED state here is
+                # a restore artifact, so resume it or the trigger sleeps forever
+                if existing[0].status != _TaskStatus.ACTIVE:
+                    scheduler.resume_task(trigger_tid)
                 logger.info(f"[factory-lead-trigger] task already present, executor re-bound: {trigger_tid}")
                 return
 

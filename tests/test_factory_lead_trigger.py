@@ -281,3 +281,51 @@ def test_restored_trigger_task_rebinds_cycle_executor(tmp_path, monkeypatch):
         assert sched.get_task(tid).status == TaskStatus.ACTIVE
         asyncio.run(ex())
         assert calls["poll"] == 1, "re-bound executor must run the trigger cycle, not a bare workflow start"
+
+
+def test_restored_paused_trigger_task_resumes(tmp_path, monkeypatch):
+    # live 2026-12-30 14:00 CST: after restart the trigger task came back
+    # PAUSED with no auto-pause marker (run_count 0, next_run null) — the
+    # re-bind alone left it dormant forever. The existing-task path must
+    # resume the task it re-binds.
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from fusion_cowork.engine.scheduler import TaskScheduler, TaskStatus
+    from fusion_cowork.engine.workflow import WorkflowEngine
+    from fusion_cowork.factory.lead_trigger import (
+        ENV_ENABLED,
+        ENV_FACTORY_URL,
+        ENV_TEAM,
+    )
+    from fusion_cowork.server import web_api
+
+    monkeypatch.setenv("FUSION_COWORK_WEB_API_KEY", "test-key-trigger")
+    monkeypatch.setenv(ENV_ENABLED, "on")
+    monkeypatch.setenv(ENV_TEAM, "freelancer-business")
+    monkeypatch.setenv(ENV_FACTORY_URL, "http://127.0.0.1:1")
+
+    calls = {"poll": 0}
+
+    async def fake_poll_once(cfg, rpc, dispatch):
+        calls["poll"] += 1
+        return {"dispatched": [], "skipped_existing": [], "errors": []}
+
+    monkeypatch.setattr(web_api, "poll_once", fake_poll_once)
+
+    eng = WorkflowEngine()
+    sched = TaskScheduler()
+    tid = sched.add_interval_task("factory-lead-trigger", "factory_ring", minutes=30, executor=None)
+    sched.get_task(tid).status = TaskStatus.PAUSED  # no auto-pause marker
+
+    app = web_api.create_web_app(
+        engine=eng,
+        scheduler=sched,
+        dist_dir=tmp_path / "no-dist",
+        store_root=tmp_path / "store",
+    )
+    with TestClient(app):
+        assert sched.get_task(tid).status == TaskStatus.ACTIVE, "paused trigger task must resume on re-bind"
+        asyncio.run(sched._executors[tid]())
+        assert calls["poll"] == 1
