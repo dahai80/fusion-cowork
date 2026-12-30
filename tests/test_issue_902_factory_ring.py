@@ -78,17 +78,35 @@ class TestTemplateShape:
         tpl = TemplateManager().get_template("factory_ring")
         assert tpl is not None
         nodes = tpl["workflow"]["nodes"]
+        # 2026-12-28 operator decision: the G1 approval must see the prepared
+        # bid material — the bid stage (quote preparation) now runs BEFORE the
+        # gate, and the gate is the single human stop of the ring.
         assert [n["name"] for n in nodes] == [
             "factory_scout",
             "factory_admit",
-            "factory_gate",
             "factory_bid",
+            "factory_gate",
             "factory_build",
             "factory_deliver",
             "factory_accept",
             "factory_watch",
         ]
         assert len(tpl["workflow"]["edges"]) == 7
+
+    def test_ring_bid_stage_continues_past_unauthorized_execution(self):
+        # The ring is tenant-level: factory-ai's bid stage needs a bound
+        # project id the tenant dispatch does not carry. With the gate moved
+        # after the bid stage, an unauthorized/failed bid execution must not
+        # kill the loop before the gate — the bid step records the denial and
+        # the run continues to the single G1 stop.
+        from fusion_cowork.nodes import import_all_nodes
+
+        import_all_nodes()
+        tpl = TemplateManager().get_template("factory_ring")
+        bid = next(n for n in tpl["workflow"]["nodes"] if n["name"] == "factory_bid")
+        assert bid["config"].get("continue_on_error") is True
+        gate = next(n for n in tpl["workflow"]["nodes"] if n["name"] == "factory_gate")
+        assert gate["config"].get("continue_on_error", False) is False
 
     def test_ring_template_assembles_executable_workflow(self, tmp_path):
         wf = _workflow_from_template(
@@ -112,20 +130,19 @@ class TestFixtureRun:
         wf = _workflow_from_template("factory_ring", {"fixtures_dir": str(fixtures), "project_ref": PROJECT_REF})
         exec_id = "run-902-ring"
         task = asyncio.create_task(eng.execute(wf, execution_id=exec_id))
-        # pause 1: the G1 gate itself (no durable rule persisted)
+        # single human stop: the G1 gate, now positioned after the bid stage.
+        # The bid node stays HIGH_RISK but the ring marks it continue_on_error:
+        # its denial is recorded as a step and the loop reaches the gate.
         action_id = await _wait_hitl(eng, exec_id, pm, "factory_gate")
         assert action_id
         assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
         assert eng.resolve_hitl(exec_id, True)
-        # pause 2: every bid requires its own explicit human approval
-        action_id = await _wait_hitl(eng, exec_id, pm, "factory_bid")
-        assert action_id
-        assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
-        assert eng.resolve_hitl(exec_id, True)
         execution = await asyncio.wait_for(task, timeout=10)
-        assert execution.status == WorkflowStatus.SUCCESS
+        # the denied bid execution marks the run completed_with_denials: the
+        # loop finishes, the denial stays visible
+        assert execution.status == WorkflowStatus.COMPLETED_WITH_DENIALS
         bid_steps = [s for s in execution.steps if s.node_name == "factory_bid"]
-        assert [s.status for s in bid_steps] == [NodeStatus.BLOCKED, NodeStatus.SUCCESS]
+        assert [s.status for s in bid_steps] == [NodeStatus.DENIED]
         watch_steps = [s for s in execution.steps if s.node_name == "factory_watch"]
         assert [s.status for s in watch_steps] == [NodeStatus.SUCCESS]
         events = _read_evidence(fixtures)
@@ -138,10 +155,9 @@ class TestFixtureRun:
             "factory.stage",
             "factory.stage",
             "factory.stage",
-            "factory.stage",
         ]
         stages = [e["facts"]["stage"] for e in events if e["kind"] == "factory.stage"]
-        assert stages == list(RING_STAGES)
+        assert stages == ["scout", "admit", "build", "deliver", "accept", "watch"]
 
     async def test_guard_blocked_scope_fails_visible_with_reject_evidence(self, tmp_path, monkeypatch):
         import fusion_cowork.nodes.factory.factory_nodes as fn
@@ -221,17 +237,16 @@ class TestGuardLiveAdmit:
         )
         exec_id = "run-902-admit"
         task = asyncio.create_task(eng.execute(wf, execution_id=exec_id))
-        # full run with the two human approvals (G1 gate, then the bid)
+        # single human stop: the G1 gate after the bid stage (bid denial
+        # continues, the gate is the ring's one approval point)
         action_id = await _wait_hitl(eng, exec_id, pm, "factory_gate")
         assert action_id
         assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
         assert eng.resolve_hitl(exec_id, True)
-        action_id = await _wait_hitl(eng, exec_id, pm, "factory_bid")
-        assert action_id
-        assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
-        assert eng.resolve_hitl(exec_id, True)
         execution = await asyncio.wait_for(task, timeout=10)
-        assert execution.status == WorkflowStatus.SUCCESS
+        # the denied bid execution marks the run completed_with_denials; the
+        # admit assertion below is what this test protects
+        assert execution.status == WorkflowStatus.COMPLETED_WITH_DENIALS
         admit_steps = [s for s in execution.steps if s.node_name == "factory_admit"]
         assert admit_steps and admit_steps[-1].status == NodeStatus.SUCCESS
         assert admit_steps[-1].output_data["result"] == {"decision": "admit", "admit_id": "adm-1"}
@@ -303,3 +318,183 @@ class TestBoundaries:
         ):
             assert NodeRegistry.get(name) is not None
         assert NodeRegistry.get("run_dispatch") is None
+
+
+class TestStudioWorkStage:
+    """Target architecture: work stages (bid/build/deliver/accept) drive
+    agent-studio members directly via TeamCallNode helpers — factory-ai
+    run.dispatch is retired from the execution path (user decision 2026-12-28)."""
+
+    @staticmethod
+    def _studio_env(monkeypatch):
+        monkeypatch.delenv("FUSION_AGENT_STUDIO_URL", raising=False)
+        monkeypatch.delenv("FUSION_AGENT_STUDIO_API_KEY", raising=False)
+
+    @staticmethod
+    def _patch_studio(monkeypatch, summary="quote draft ready"):
+        import httpx
+
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            method = str(body.get("method"))
+            params = body.get("params") or {}
+            calls.append((method, dict(params)))
+            if method == "teams.add_task":
+                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"task_id": "task-1", "status": "todo"}})
+            if method == "teams.run_member":
+                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"ok": True}})
+            if method == "teams.status":
+                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"state": "active", "tasks": {"task-1": {"status": "done", "summary": summary, "artifact_refs": ["art-9"]}}}})
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32601, "message": f"method not found: {method}"}})
+
+        transport = httpx.MockTransport(handler)
+        orig_init = httpx.AsyncClient.__init__
+
+        def patched_init(self, *args, **kwargs):
+            kwargs.pop("transport", None)
+            orig_init(self, *args, transport=transport, **kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
+        return calls
+
+    @staticmethod
+    def _stage_node(stage, params):
+        from fusion_cowork.nodes import import_all_nodes
+
+        import_all_nodes()
+        node = NodeRegistry.create(f"factory_{stage}", node_id=f"stage_{stage}")
+        node.config.params = params
+        return node
+
+    async def test_bid_stage_runs_studio_member_and_records_evidence(self, tmp_path, monkeypatch):
+        self._studio_env(monkeypatch)
+        pm = _pm(monkeypatch)
+        fixtures = tmp_path / "ring-fixtures"
+        fixtures.mkdir()
+        calls = self._patch_studio(monkeypatch)
+        node = self._stage_node("bid", {
+            "fixtures_dir": str(fixtures),
+            "studio_url": "http://studio.test",
+            "studio_team": "biz",
+            "studio_member": "bidder",
+            "payload": {"project_id": "ai-1234", "lead_id": "L1"},
+        })
+        result = await node.execute({})
+        assert result.status == NodeStatus.SUCCESS, result.error
+        assert "studio" in result.summary
+        assert result.data["result"]["summary"] == "quote draft ready"
+        methods = [m for m, _ in calls]
+        assert "teams.add_task" in methods and "teams.run_member" in methods and "teams.status" in methods
+        add_params = next(p for m, p in calls if m == "teams.add_task")
+        assert add_params["assignee"] == "bidder"
+        assert add_params["trace_context"]["project_id"] == "ai-1234"
+        evidence = _read_evidence(fixtures)
+        assert evidence and evidence[-1]["kind"] == "factory.stage"
+        assert evidence[-1]["facts"]["stage"] == "bid"
+        assert evidence[-1]["facts"]["source"] == "studio"
+
+    async def test_stage_member_defaults_to_ledger_role(self, tmp_path, monkeypatch):
+        # vocab unification: the default studio member is the ledger-role name
+        # (bidder/builder/deliverer/acceptor), never the raw ring stage name —
+        # the agent-studio business team names its members after the ledger roles.
+        self._studio_env(monkeypatch)
+        fixtures = tmp_path / "ring-fixtures"
+        fixtures.mkdir()
+        calls = self._patch_studio(monkeypatch)
+        from fusion_cowork.nodes.factory.factory_nodes import STAGE_MEMBER, STUDIO_WORK_STAGES
+
+        assert set(STAGE_MEMBER) == set(STUDIO_WORK_STAGES)
+        assert STAGE_MEMBER == {"bid": "bidder", "build": "builder", "deliver": "deliverer", "accept": "acceptor"}
+        node = self._stage_node("build", {
+            "fixtures_dir": str(fixtures),
+            "studio_url": "http://studio.test",
+            "studio_team": "biz",
+            "payload": {"project_id": "ai-1234", "lead_id": "L1"},
+        })
+        result = await node.execute({})
+        assert result.status == NodeStatus.SUCCESS, result.error
+        add_params = next(p for m, p in calls if m == "teams.add_task")
+        assert add_params["assignee"] == "builder"
+
+    async def test_work_stage_refuses_factory_api_glue(self, tmp_path, monkeypatch):
+        self._studio_env(monkeypatch)
+        _pm(monkeypatch)
+        fixtures = tmp_path / "ring-fixtures"
+        fixtures.mkdir()
+        node = self._stage_node("build", {
+            "fixtures_dir": str(fixtures),
+            "factory_api_url": "http://factory.test",
+            "payload": {"project_id": "ai-1234"},
+        })
+        result = await node.execute({})
+        assert result.status == NodeStatus.FAILED
+        assert "run.dispatch" in (result.error or "")
+
+    async def test_scout_stage_keeps_factory_api_read(self, tmp_path, monkeypatch):
+        self._studio_env(monkeypatch)
+        _pm(monkeypatch)
+        fixtures = tmp_path / "ring-fixtures"
+        fixtures.mkdir()
+        import httpx
+
+        posts = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            posts.append(str(request.url))
+            return httpx.Response(200, json={"ref": PROJECT_REF, "leads": []})
+
+        transport = httpx.MockTransport(handler)
+        orig_init = httpx.AsyncClient.__init__
+
+        def patched_init(self, *args, **kwargs):
+            kwargs.pop("transport", None)
+            orig_init(self, *args, transport=transport, **kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
+        node = self._stage_node("scout", {
+            "fixtures_dir": str(fixtures),
+            "factory_api_url": "http://factory.test",
+            "payload": {},
+        })
+        result = await node.execute({})
+        assert result.status == NodeStatus.SUCCESS, result.error
+        assert "factory-api" in result.summary
+        assert posts and posts[0].endswith("/v1/factory/stages/scout")
+
+
+class TestPerProjectBinding:
+    """Task: per-project ring dispatch — the template carries project_id (factory-ai
+    ai-XXXX) and lead_id into every stage payload, plus studio team config for the
+    agent-studio direct work stages."""
+
+    def test_template_params_declared(self):
+        tpl = TemplateManager().get_template("factory_ring")
+        props = tpl["params"]["properties"]
+        for key in ("project_id", "lead_id", "studio_team", "studio_member"):
+            assert key in props, f"missing template param {key}"
+
+    def test_param_values_bind_project_into_stage_payloads(self):
+        wf = _workflow_from_template("factory_ring", {
+            "project_ref": "proj-1",
+            "project_id": "ai-1234",
+            "lead_id": "lead-9",
+            "studio_team": "biz",
+            "fixtures_dir": "",
+        })
+        by_id = wf.nodes
+        bid_params = by_id["stage_bid"].config.params
+        assert bid_params["payload"]["project_id"] == "ai-1234"
+        assert bid_params["payload"]["lead_id"] == "lead-9"
+        assert bid_params["studio_team"] == "biz"
+        # ledger-read stages carry the same binding so evidence is attributable
+        assert by_id["stage_scout"].config.params["payload"]["project_id"] == "ai-1234"
+        # G1 gate evidence carries the project binding too
+        assert by_id["gate_g1"].config.params["project_id"] == "ai-1234"
+
+    def test_defaults_leave_placeholder_free_fixture_mode(self):
+        wf = _workflow_from_template("factory_ring", {"fixtures_dir": "", "project_ref": ""})
+        bid_params = wf.nodes["stage_bid"].config.params
+        assert bid_params["payload"].get("project_id", "") == ""
+        assert bid_params.get("studio_team", "") == ""

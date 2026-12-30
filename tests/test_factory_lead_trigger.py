@@ -1,0 +1,150 @@
+# Factory lead trigger (operator architecture 2026-12-29): the scheduling loop
+# belongs to cowork (the workflow engine), never to factory-ai (the passive
+# ledger). The trigger polls factory-ai lead.export over the loopback HTTP
+# control plane, selects scouted leads that carry a known budget and have no
+# factory-ai project binding yet, and dispatches one factory_ring run per lead
+# in-process — the exact same path as POST /api/dispatch. Default OFF; the G1
+# human gate is never bypassed (the ring stops at gate_g1).
+
+
+from fusion_cowork.factory.lead_trigger import (
+    FactoryTriggerConfig,
+    poll_once,
+    select_candidates,
+)
+
+
+def _row(lead_id="lead-1", canonical="freelancer:111", stage="", budget=None, project_id=111):
+    record = {"canonical_id": canonical, "project_id": project_id, "title": "t"}
+    if budget is not None:
+        record["budget"] = budget
+    return {"id": lead_id, "source": "platform", "external_ref": canonical,
+            "canonical_id": canonical, "stage": stage, "record": record}
+
+
+def _cfg(**kw):
+    base = dict(enabled=True, interval_minutes=30, batch_limit=3,
+                factory_api_url="http://127.0.0.1:11519",
+                workflow_id="factory_ring", studio_team="biz",
+                guard_url="", timeout_seconds=10.0)
+    base.update(kw)
+    return FactoryTriggerConfig(**base)
+
+
+def test_config_defaults_disabled():
+    cfg = FactoryTriggerConfig.from_env(env={})
+    assert cfg.enabled is False
+    assert cfg.interval_minutes > 0
+    assert cfg.batch_limit >= 1
+    assert cfg.workflow_id == "factory_ring"
+    assert cfg.factory_api_url == ""
+    assert cfg.studio_team == ""
+
+
+def test_config_env_override():
+    cfg = FactoryTriggerConfig.from_env(env={
+        "FUSION_COWORK_FACTORY_TRIGGER": "on",
+        "FUSION_COWORK_FACTORY_TRIGGER_INTERVAL_MINUTES": "15",
+        "FUSION_COWORK_FACTORY_TRIGGER_BATCH": "5",
+        "FUSION_FACTORY_API_URL": "http://127.0.0.1:11519",
+        "FUSION_COWORK_FACTORY_TRIGGER_TEAM": "biz",
+    })
+    assert cfg.enabled is True
+    assert cfg.interval_minutes == 15
+    assert cfg.batch_limit == 5
+    assert cfg.studio_team == "biz"
+
+
+def test_select_candidates_keeps_only_scouted_with_budget_and_no_project():
+    rows = [
+        _row("lead-1", stage="", budget={"minimum": 50, "maximum": 200}),
+        _row("lead-2", stage="scouted", budget={"minimum": 80, "maximum": 250}),
+        # already analyzed/quoted/bid/rejected — never re-dispatched
+        _row("lead-3", stage="quote_drafted", budget={"minimum": 100, "maximum": 300}),
+        _row("lead-4", stage="rejected"),
+        _row("lead-5", stage="bid_submitted"),
+        # no budget known — skipped until the factory-ai backfill fills it
+        _row("lead-6", stage=""),
+        _row("lead-7", stage="scouted", budget={"minimum": 90, "maximum": 150}),
+    ]
+    out = select_candidates(rows, dispatched_lead_ids={"lead-7"}, batch=10)
+    assert [c.lead_id for c in out] == ["lead-1", "lead-2"]
+
+
+def test_select_candidates_respects_batch_cap():
+    rows = [_row(f"lead-{i}", budget={"minimum": 50, "maximum": 200}) for i in range(10)]
+    out = select_candidates(rows, dispatched_lead_ids=set(), batch=3)
+    assert len(out) == 3
+
+
+async def test_poll_once_dispatches_ring_per_candidate():
+    calls = []
+
+    async def rpc(method, params):
+        calls.append((method, params))
+        if method == "lead.export":
+            return {"hidden_count": 0, "rows": [
+                _row("lead-1", budget={"minimum": 50, "maximum": 200}),
+                _row("lead-2", stage="scouted", budget={"minimum": 80, "maximum": 250}),
+            ]}
+        if method == "project.list":
+            return {"projects": [{"id": "ai-0001", "lead_id": "lead-2"}]}
+        if method == "project.create":
+            return {"id": f"ai-{params.get('lead_id')}"}
+        raise AssertionError(f"unexpected method {method}")
+
+    dispatched_params = []
+
+    async def dispatch(workflow_id, params, trace_context):
+        dispatched_params.append((workflow_id, dict(params), dict(trace_context)))
+        return {"run_id": f"run-{params['lead_id']}"}
+
+    out = await poll_once(_cfg(), rpc=rpc, dispatch=dispatch)
+    assert out == {"dispatched": ["lead-1"], "skipped_existing": ["lead-2"], "errors": []}
+    assert [c for c in calls if c[0] == "project.create"] == [("project.create", {"lead_id": "lead-1"})]
+    # dispatch params bind the ring to one real lead/project (task #2 contract)
+    workflow_id, params, trace = dispatched_params[0]
+    assert workflow_id == "factory_ring"
+    assert params["project_ref"] == "freelancer:111"
+    assert params["lead_id"] == "lead-1"
+    assert params["studio_team"] == "biz"
+    assert trace["source"] == "factory_lead_trigger"
+
+
+async def test_poll_once_dispatch_error_does_not_stop_the_batch():
+    async def rpc(method, params):
+        if method == "lead.export":
+            return {"hidden_count": 0, "rows": [
+                _row("lead-1", "freelancer:111", budget={"minimum": 50, "maximum": 200}),
+                _row("lead-2", "freelancer:222", budget={"minimum": 80, "maximum": 250}, project_id=222),
+            ]}
+        if method == "project.list":
+            return {"projects": []}
+        if method == "project.create":
+            return {"id": f"ai-{params.get('lead_id')}"}
+        raise AssertionError(f"unexpected method {method}")
+
+    async def dispatch(workflow_id, params, trace_context):
+        if params["lead_id"] == "lead-1":
+            raise RuntimeError("engine busy")
+        return {"run_id": "run-2"}
+
+    out = await poll_once(_cfg(), rpc=rpc, dispatch=dispatch)
+    assert out["dispatched"] == ["lead-2"]
+    assert len(out["errors"]) == 1
+    assert "lead-1" in out["errors"][0]["lead_id"]
+
+
+async def test_poll_once_refuses_without_studio_team():
+    async def rpc(method, params):  # pragma: no cover - must not be called
+        raise AssertionError("rpc must not run when config is incomplete")
+
+    dispatched = []
+
+    async def dispatch(workflow_id, params, trace_context):
+        dispatched.append(params)
+        return {}
+
+    out = await poll_once(_cfg(studio_team=""), rpc=rpc, dispatch=dispatch)
+    assert dispatched == []
+    assert out == {"dispatched": [], "skipped_existing": [], "errors": []}

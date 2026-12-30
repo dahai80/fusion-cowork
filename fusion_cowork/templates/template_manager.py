@@ -2049,6 +2049,8 @@ def _factory_main_loop_template() -> List[Dict[str, Any]]:
             "config": {
                 "params": {
                     "project_ref": "${param.project_ref}",
+                    "project_id": "${param.project_id}",
+                    "factory_api_url": "${param.factory_api_url}",
                     "fixtures_dir": "${param.fixtures_dir}",
                 }
             },
@@ -2102,6 +2104,16 @@ def _factory_main_loop_template() -> List[Dict[str, Any]]:
                         "default": "",
                         "description": "项目引用标识 (G1 审批与证据事件携带)",
                     },
+                    "project_id": {
+                        "type": "string",
+                        "default": "",
+                        "description": "factory-ai 项目 ID (ai-XXXX，G1 审批记录绑定)",
+                    },
+                    "factory_api_url": {
+                        "type": "string",
+                        "default": "",
+                        "description": "factory-ai 控制面基址 (G1 审批记录落在 factory-ai approval 库; 留空则仅本地 HITL 卡)",
+                    },
                 },
             },
             "workflow": {
@@ -2121,14 +2133,34 @@ BUILTIN_TEMPLATES.extend(_factory_main_loop_template())
 
 def _factory_ring_template() -> List[Dict[str, Any]]:
     # issue #902 (P7 settlement, flow#8 consumer): factory ring template delegating to
-    # the flow#8 node capabilities — scout -> guard admit -> G1 -> bid -> build ->
-    # deliver -> accept -> watch. Same hard constraints as factory_main_loop: read-only
-    # collection before mutation, every commercial mutation behind an explicit human
-    # approval gate (HITL interrupt/resolve, no automatic/batch bidding), evidence
-    # append at every stage boundary, unknown/failed stage states fail visible. The
-    # admit stage delegates to the fusion-guard material gate (guard#62: POST
-    # /v1/admit/material; blocked_scope records its reject evidence then fails visible).
-    stage_params = {"fixtures_dir": "${param.fixtures_dir}", "payload": {"project_ref": "${param.project_ref}"}}
+    # the flow#8 node capabilities — scout -> guard admit -> bid (quote preparation) ->
+    # G1 -> build -> deliver -> accept -> watch. 2026-12-28 operator decision: the G1
+    # approval must see the prepared bid material, so the bid stage runs BEFORE the
+    # gate and the gate is the ring's single human stop. Same hard constraints as
+    # factory_main_loop: read-only collection before mutation, every commercial
+    # mutation behind an explicit human approval gate (HITL interrupt/resolve, no
+    # automatic/batch bidding), evidence append at every stage boundary,
+    # unknown/failed stage states fail visible. The admit stage delegates to the
+    # fusion-guard material gate (guard#62: POST /v1/admit/material; blocked_scope
+    # records its reject evidence then fails visible). The bid stage is marked
+    # continue_on_error: an unauthorized/failed bid preparation is recorded as a
+    # step and the loop still reaches the G1 gate instead of dying before it.
+    # 2026-12-28 target architecture: work stages (bid/build/deliver/accept) call
+    # agent-studio members directly (studio_team param; member defaults to the
+    # ledger-role name via factory_nodes.STAGE_MEMBER — bidder/builder/deliverer/
+    # acceptor — matching the agent-studio business team and the console workbench
+    # roles) — factory-ai run.dispatch is retired from the execution path.
+    # project_id (factory-ai ai-XXXX) + lead_id bind every stage
+    # payload and the G1 gate evidence to one real lead/project.
+    stage_params = {
+        "fixtures_dir": "${param.fixtures_dir}",
+        "payload": {
+            "project_ref": "${param.project_ref}",
+            "project_id": "${param.project_id}",
+            "lead_id": "${param.lead_id}",
+        },
+    }
+    studio_params = {"studio_team": "${param.studio_team}", "studio_member": "${param.studio_member}"}
     nodes = [
         {
             "id": f"stage_{suffix}",
@@ -2141,29 +2173,38 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
     ]
     nodes.append(
         {
+            "id": "stage_bid",
+            "name": "factory_bid",
+            "config": {"params": dict(stage_params, **studio_params), "continue_on_error": True},
+        }
+    )
+    nodes.append(
+        {
             "id": "gate_g1",
             "name": "factory_gate",
             "config": {
                 "params": {
                     "project_ref": "${param.project_ref}",
+                    "project_id": "${param.project_id}",
+                    "factory_api_url": "${param.factory_api_url}",
                     "fixtures_dir": "${param.fixtures_dir}",
                 }
             },
         }
     )
-    for suffix in ("bid", "build", "deliver", "accept", "watch"):
+    for suffix in ("build", "deliver", "accept", "watch"):
         nodes.append(
             {
                 "id": f"stage_{suffix}",
                 "name": f"factory_{suffix}",
-                "config": {"params": dict(stage_params)},
+                "config": {"params": dict(stage_params, **studio_params) if suffix != "watch" else dict(stage_params)},
             }
         )
     return [
         {
             "id": "factory_ring",
             "name": "工厂商业环",  # i18n: user-facing
-            "description": "软件工厂商业环 (flow#8 委托): 侦察→guard材料准入→G1人工审批→投标→构建→交付→验收→盯单; 每步证据上链, blocked_scope 显式失败, 投标必须人工批准",  # i18n: user-facing
+            "description": "软件工厂商业环 (flow#8 委托): 侦察→guard材料准入→投标准备→G1人工审批→构建→交付→验收→盯单; 每步证据上链, blocked_scope 显式失败, 投标提交必须人工批准",  # i18n: user-facing
             "category": "软件工厂",  # i18n: user-facing
             "tags": ["工厂", "商业环", "guard", "盯单", "证据"],  # i18n: user-facing
             "icon": "🏭",
@@ -2182,10 +2223,35 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
                         "default": "",
                         "description": "项目引用标识 (G1 审批与证据事件携带)",
                     },
+                    "project_id": {
+                        "type": "string",
+                        "default": "",
+                        "description": "factory-ai 项目 ID (ai-XXXX，按项目派发必填)",
+                    },
+                    "lead_id": {
+                        "type": "string",
+                        "default": "",
+                        "description": "线索 ID (证据归属)",
+                    },
+                    "studio_team": {
+                        "type": "string",
+                        "default": "",
+                        "description": "agent-studio 团队名 (工作阶段直驱成员; 留空则工作阶段走 fixture/fail-loud)",
+                    },
+                    "studio_member": {
+                        "type": "string",
+                        "default": "",
+                        "description": "agent-studio 成员名覆盖 (留空则用台账角色成员: bidder/builder/deliverer/acceptor)",
+                    },
                     "guard_url": {
                         "type": "string",
                         "default": "",
                         "description": "fusion-guard 基址 (准入阶段材料门; 留空则用 FUSION_GUARD_URL)",
+                    },
+                    "factory_api_url": {
+                        "type": "string",
+                        "default": "",
+                        "description": "factory-ai 控制面基址 (G1 审批记录落在 factory-ai approval 库; 留空则仅本地 HITL 卡)",
                     },
                 },
             },
