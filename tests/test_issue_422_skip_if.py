@@ -96,6 +96,50 @@ class TestSkipIfPrimitive:
         steps = {s.node_id: s for s in res.steps}
         assert steps["down1"].status.value == "failed"  # condition missed, executed and raised
 
+    def test_skip_if_any_form_is_or_semantics(self):
+        # issue #962: gate_research must skip on (direct_authoring OR research FAILED_SAFE).
+        # list form = AND; {"any": [...]} form = OR (hit when at least one condition matches).
+        any_cfg = {
+            "any": [
+                {"path": "verdict", "equals": "new"},
+                {"path": "score", "equals": 0.9},
+            ]
+        }
+        assert _skip_if_hit(any_cfg, {}, {"verdict": "extend", "score": 0.87}) == ""
+        assert _skip_if_hit(any_cfg, {}, {"verdict": "new", "score": 0.87})
+        assert _skip_if_hit(any_cfg, {}, {"verdict": "extend", "score": 0.9})
+        assert _skip_if_hit(any_cfg, {}, {"verdict": "new", "score": 0.9})
+        # source-qualified conditions work inside "any"; missing upstream output = no hit (fail-closed)
+        src_cfg = {
+            "any": [
+                {"source": "m1", "path": "verdict", "equals": "new"},
+                {"path": "score", "equals": 0.9},
+            ]
+        }
+        assert not _skip_if_hit(src_cfg, {}, {"verdict": "extend", "score": 0.87})
+        assert _skip_if_hit(src_cfg, {"m1": {"verdict": "new"}}, {"verdict": "extend", "score": 0.87})
+
+    async def test_engine_skips_on_any_form(self):
+        engine = WorkflowEngine()
+        wf = _wf(
+            "extend",
+            {
+                "any": [
+                    {"source": "m1", "path": "verdict", "equals": "new"},
+                    {"source": "m1", "path": "score", "equals": 0.87},
+                ]
+            },
+        )
+        res = await engine.execute(wf)
+        steps = {s.node_id: s for s in res.steps}
+        assert steps["m1"].status.value == "success"
+        assert steps["down1"].status.value == "skipped"
+
+    async def test_skip_if_any_form_survives_roundtrip(self):
+        cfg = {"any": [{"source": "m1", "path": "verdict", "equals": "new"}]}
+        wf2 = Workflow.from_dict(_wf("new", cfg).to_dict())
+        assert wf2.nodes["down1"].config.skip_if == cfg
+
     async def test_skip_if_survives_roundtrip(self):
         wf = _wf("new", [{"source": "m1", "path": "verdict", "equals": "new"}])
         wf2 = Workflow.from_dict(wf.to_dict())

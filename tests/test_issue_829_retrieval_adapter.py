@@ -168,3 +168,32 @@ async def test_probe_result_cached():
     await searcher.search("q1", mode="public")
     await searcher.search("q2", mode="public")
     assert probe.count == 1, "reachability probe cached across searches"
+
+
+@pytest.mark.asyncio
+async def test_default_tenant_sentinel_does_not_fence():
+    # "default" is the unscoped placeholder tenant identity issues to every
+    # ordinary session — attribution, not an enterprise privacy scope. It
+    # must NOT close the fence: the 2026-12-30 site deck run carried
+    # tenant_id="default", got fenced private-only into a junk local KB and
+    # produced a research dossier about evidence absence instead of the topic.
+    async def public_search(query):
+        return _public_hits(query)
+
+    searcher = Searcher(public_search=public_search, private_client=FakePrivateKB(), prober=FakeProbe(True))
+    result = await searcher.search("huawei ascend npu", mode="both", tenant_id="default")
+    assert result["effective_mode"] == "both"
+    tiers = {hit["source_tier"] for hit in result["hits"]}
+    assert "public" in tiers
+
+
+@pytest.mark.asyncio
+async def test_real_tenant_still_fences():
+    async def public_search(query):
+        return _public_hits(query)
+
+    searcher = Searcher(public_search=public_search, private_client=FakePrivateKB(), prober=FakeProbe(True))
+    result = await searcher.search("internal roadmap", mode="both", tenant_id="acme-corp")
+    assert result["effective_mode"] == "private"
+    tiers = {hit["source_tier"] for hit in result["hits"]}
+    assert tiers == {"private"}

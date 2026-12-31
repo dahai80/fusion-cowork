@@ -47,14 +47,24 @@ ensure_venv() {
         exit 1
     fi
     source "${ACTIVATE}"
-    # Deployment env file (same pattern as fusion-agent-studio): a plain
-    # `start.sh restart` from cron/launchd/user shells loses any env vars
-    # exported only in the caller's session (studio api key, artifacts key,
-    # NO_PROXY...), which silently degrades deck pipelines to auth=trusted.
+    load_env_file
+}
+
+# issue #960: the deployment env file is the only source of the studio /
+# artifacts API keys for processes started from cron, launchd or a bare user
+# shell. Every start path that launches a long-lived plane must load it —
+# the web plane previously skipped this and deck pipelines silently degraded
+# to auth=trusted, surfacing only as a customer-facing 401 at role submit.
+load_env_file() {
     if [[ -f "${HOME}/.fusion-cowork/env.local" ]]; then
         # shellcheck disable=SC1091
         source "${HOME}/.fusion-cowork/env.local"
         log_info "loaded env file: ${HOME}/.fusion-cowork/env.local"
+    else
+        log_warn "env file not found: ${HOME}/.fusion-cowork/env.local — deck pipelines will run auth=trusted and fail role submit with 401 if studio requires a key"
+    fi
+    if [[ -z "${FUSION_AGENT_STUDIO_API_KEY:-}" ]]; then
+        log_warn "FUSION_AGENT_STUDIO_API_KEY is not set — StudioHttpAdapter will start auth=trusted"
     fi
 }
 
@@ -325,6 +335,7 @@ start_web_if_enabled() {
         log_warn "Web port ${WEB_PORT} already held by pid ${holder} — skipping web start"
         return 1
     fi
+    load_env_file
     ensure_web_key
     if ! registry_selfcheck fusion-cowork-web "${WEB_PORT}"; then
         log_error "web plane port ${WEB_PORT} not registered — skipping web start (FUSION_SKIP_REGISTRY_CHECK=1 bypasses)"

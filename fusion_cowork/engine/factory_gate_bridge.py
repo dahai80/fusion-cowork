@@ -34,6 +34,13 @@ def gate_subject_hash(exec_id: str, node_id: str) -> str:
 def gate_factory_binding(exec_id: str, node_id: str, params: Dict[str, Any]) -> Optional[Dict[str, str]]:
     factory_api_url = str(params.get("factory_api_url") or "").strip()
     project_id = str(params.get("project_id") or "").strip()
+    if not factory_api_url:
+        # dispatchers that omit factory_api_url (the scheduler trigger, the
+        # console per-lead dispatch) still bind via cowork's own env — the
+        # bridge runs in-process here, so its config is authoritative
+        import os
+
+        factory_api_url = str(os.environ.get("FUSION_FACTORY_API_URL") or "").strip()
     if not factory_api_url or not project_id:
         return None
     return {

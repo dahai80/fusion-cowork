@@ -16,6 +16,12 @@ logger = logging.getLogger(__name__)
 _PUBLIC_PROBE_URLS = ("https://www.bing.com", "https://cn.bing.com", "https://arxiv.org")
 _PROBE_CACHE_TTL = 5.0
 _HIT_CACHE_TTL = 3600.0
+# Sentinel tenants issued by identity to unscoped/ordinary sessions. They
+# attribute the request but carry no enterprise privacy scope, so they do
+# NOT close the fence (2026-12-30: a site deck run with tenant "default"
+# was fenced private-only into a local KB seeded with unrelated papers and
+# produced a research dossier about evidence absence).
+_UNSCOPED_TENANTS = frozenset({"default"})
 
 
 class Searcher:
@@ -48,7 +54,8 @@ class Searcher:
         if mode not in ("public", "private", "both"):
             raise ValueError(f"invalid search mode: {mode}")
         attachments = [a for a in (attachments or []) if a]
-        fenced = bool(tenant_id) or internal_only or bool(attachments)
+        tenant_scoped = bool(tenant_id) and tenant_id not in _UNSCOPED_TENANTS
+        fenced = tenant_scoped or internal_only or bool(attachments)
         effective_mode = "private" if fenced else mode
         if fenced:
             reason = "internal_only" if internal_only else ("tenant_scope" if tenant_id else "attachments_present")

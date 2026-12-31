@@ -231,7 +231,9 @@ class NodeConfig:
     # (verdict branch routing: extend skips new-only steps). Conditions look like
     # {"source": "<node_id>", "path": "a.b", "equals": x}; also supported:
     # not_equals / in / not_in; with source omitted, evaluation runs against the merged upstream input
-    skip_if: List[Dict[str, Any]] = field(default_factory=list)
+    # issue #962: skip_if may also be a dict {"any": [...]} = OR semantics (hit when
+    # any condition matches); list form keeps all-must-match semantics.
+    skip_if: Any = field(default_factory=list)
     # exp/dynamic-orchestration: LLM-informed one-shot repair after retry exhaustion.
     # Default OFF, zero behavior change. See docs/pr-repair-step.md.
     on_error_repair: bool = False
@@ -430,7 +432,7 @@ class BaseNode(KernelBaseNode, ABC):
             max_turns=int(data.get("config", {}).get("max_turns", 0) or 0),
             budget_tokens=int(data.get("config", {}).get("budget_tokens", 0) or 0),
             params=params or {},
-            skip_if=[c for c in (data.get("config", {}).get("skip_if") or []) if isinstance(c, dict)],
+            skip_if=data.get("config", {}).get("skip_if") or [],
             on_error_repair=bool(data.get("config", {}).get("on_error_repair", False)),
             degrade_on_skip=bool(data.get("config", {}).get("degrade_on_skip", False)),
         )

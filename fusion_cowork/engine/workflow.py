@@ -335,6 +335,19 @@ def _skip_if_hit(conditions: Any, passed_data: Dict[str, Dict[str, Any]], node_i
     # issue #422: when all conditions match, return the hit description (for the skipped step summary), else an empty string.
     # single condition: {"source": "<node_id>"?, "path": "a.b", equals|not_equals|in|not_in}
     # with source omitted, evaluation runs against the merged upstream input; with source given, that node's output is used (missing output = None)
+    # issue #962: dict form {"any": [...]} = OR semantics — hit when at least one condition matches;
+    # list form (and {"all": [...]}) keeps the all-must-match semantics.
+    if isinstance(conditions, dict):
+        any_conds = conditions.get("any")
+        if isinstance(any_conds, list):
+            for cond in any_conds:
+                if not isinstance(cond, dict):
+                    continue
+                desc = _skip_if_hit([cond], passed_data, node_input)
+                if desc:
+                    return f"any({desc})"
+            return ""
+        conditions = conditions.get("all")
     for cond in conditions or []:
         if not isinstance(cond, dict):
             continue
