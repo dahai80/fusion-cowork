@@ -630,7 +630,7 @@ async def test_deck_static_patch_node_closes_static_retry_loop(tmp_path, monkeyp
                                 "slide_id": "s1",
                                 "title": "fixed",
                                 "layout": "chart_callout",
-                                "body": {"kind": "chart_callout", "chart": {"chart_type": "bar"}, "insights": ["k"]},
+                                "body": {"kind": "chart_callout", "chart": {"chart_type": "bar", "categories": ["a", "b"], "series": [{"name": "x", "values": [1.0, 2.0]}]}, "insights": [{"heading": "h", "detail": "d"}]},
                             },
                         }
                     ],
@@ -726,7 +726,7 @@ async def test_deck_visual_patch_node_closes_visual_retry_loop(tmp_path, monkeyp
                                 "slide_id": "s1",
                                 "title": "visual fixed",
                                 "layout": "chart_callout",
-                                "body": {"kind": "chart_callout", "chart": {"chart_type": "bar"}, "insights": ["k"]},
+                                "body": {"kind": "chart_callout", "chart": {"chart_type": "bar", "categories": ["a", "b"], "series": [{"name": "x", "values": [1.0, 2.0]}]}, "insights": [{"heading": "h", "detail": "d"}]},
                             },
                         }
                     ],

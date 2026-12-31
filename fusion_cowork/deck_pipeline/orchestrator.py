@@ -10,6 +10,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from fusion_contracts import validate_deck_slide_payload
+
 from . import uma
 from .ports import AgentStudioPort, HarnessGatePort, OfficeMCPPort, StateStorePort, extra_latin_terms_from_topic
 from .state import (
@@ -450,80 +452,15 @@ class DeckOrchestrator:
             if isinstance(body, dict) and layout and str(body.get("kind") or "") != layout:
                 body["kind"] = layout
 
-    @staticmethod
-    def _body_structurally_valid(body: dict[str, Any]) -> bool:
-        # Mirrors the required fields of office_api.deck_ast body models. The
-        # body union is a plain pydantic smart union (not discriminated), so a
-        # patcher-produced body missing its kind's required fields surfaces as
-        # cross-candidate errors (e.g. CoverBody.kind literal_error) and a 422
-        # on the whole patch op.
-        kind = str(body.get("kind") or "")
-        if kind == "cover":
-            return True
-        if kind == "section_divider":
-            return bool(body.get("section_index")) and bool(body.get("framing_question"))
-        if kind == "kpi_grid":
-            cards = body.get("cards")
-            return isinstance(cards, list) and 1 <= len(cards) <= 4
-        if kind == "comparison_matrix":
-            columns = body.get("columns")
-            rows = body.get("rows")
-            return isinstance(columns, list) and len(columns) >= 2 and isinstance(rows, list) and len(rows) >= 1
-        if kind == "timeline":
-            milestones = body.get("milestones")
-            return isinstance(milestones, list) and 2 <= len(milestones) <= 5
-        if kind == "two_column_split":
-            panes = (body.get("left"), body.get("right"))
-            return all(
-                isinstance(pane, dict) and isinstance(pane.get("heading"), str) and bool(pane.get("heading"))
-                for pane in panes
-            )
-        if kind == "card_grid":
-            cards = body.get("cards")
-            return (
-                body.get("grid") in ("2x2", "1x3", "2x3")
-                and isinstance(cards, list)
-                and len(cards) >= 1
-                and all(
-                    isinstance(card, dict)
-                    and isinstance(card.get("heading"), str)
-                    and bool(card.get("heading"))
-                    and isinstance(card.get("points"), list)
-                    and bool(card.get("points"))
-                    for card in cards
-                )
-            )
-        if kind == "architecture_flow":
-            layers = body.get("layers")
-            return (
-                isinstance(layers, list)
-                and len(layers) >= 1
-                and all(
-                    isinstance(layer, dict)
-                    and isinstance(layer.get("layer_id"), str)
-                    and bool(layer.get("layer_id"))
-                    and isinstance(layer.get("nodes"), list)
-                    and bool(layer.get("nodes"))
-                    for layer in layers
-                )
-            )
-        if kind == "chart_callout":
-            insights = body.get("insights")
-            return isinstance(body.get("chart"), dict) and isinstance(insights, list) and 1 <= len(insights) <= 3
-        return False
-
     @classmethod
     def _slide_structurally_valid(cls, slide: Any) -> bool:
-        if not isinstance(slide, dict):
-            return False
-        body = slide.get("body")
-        if not isinstance(body, dict):
-            return False
-        if not isinstance(slide.get("title"), str) or not slide.get("title"):
-            return False
-        if str(slide.get("layout") or "") != str(body.get("kind") or ""):
-            return False
-        return cls._body_structurally_valid(body)
+        # Issue #977: validate against the strict office-api slide contract
+        # (fusion_contracts.deck_body) instead of a hand-written mirror. The
+        # mirror only checked top-level pane/card fields, so payloads with
+        # deep-schema gaps (e.g. ColumnItem without `detail`) passed here and
+        # 422'd the whole patch round in office-api — run_6d8ca6e1588a
+        # (2027-01-01) rolled back to DELIVERED_DEGRADED exactly that way.
+        return not validate_deck_slide_payload(slide)
 
     def _drop_invalid_patch_payloads(self, state: DeckJobState, operations: list[dict[str, Any]]) -> None:
         # cn run_92218895de9c (2026-12-30): with no L1 instructions pending the
