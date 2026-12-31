@@ -1010,6 +1010,16 @@ export FUSION_TEAM_DB=~/.fusion-team/team.db   # 两个 daemon 读同一文件
 
 ## 🔧 节点参考
 
+### Studio 受管团队调用
+
+受信任的本地工作流可用 `team_call` 的 `run` 模式，提供 `team`、`member`、`task_title` 和结构化 `brief`。`brief` 必须包含非空字符串 `objective`、`output_format`、`tool_guidance`、`boundaries`，以及正整数 `token_budget`、`concurrency`、`depth`（最多 3 层）。可选参数包括 `task_desc`、`blocked_by`、`artifact_refs`、`trace_context`、`requires_independent_review`。不支持字符串形式的 brief 或旧 Web RPC 团队写模式。
+
+仅向本地 CLI 的工作流/模板命令或仅允许所有者访问的 Desk Unix 套接字提供 `FUSION_STUDIO_TEAM_EXECUTION_API_KEY`。可在该进程配置 `FUSION_AGENT_STUDIO_URL` 覆盖 Studio 地址。托管派发和驻留会话消息会在启动托管执行前被拒绝；Web 和 MCP 凭证无权使用本地 Studio 密钥。
+
+请保留返回的 `execution_id`、`status_ref` 和 `idempotency_key`。CLI `--resume` 沿用原运行与阶段标识，并按原幂等键查询 Studio。续跑要求沿用原工作流定义；若无法确认已受理的执行，Cowork 不会重新提交。即使设置了 `continue_on_error`，`outcome_unknown` 和 `awaiting_review` 也会阻止下游阶段。
+
+工厂流程的投标、构建、交付和验收由 Studio 执行时，同样使用托管接口。默认成员仍是对应台账角色，阶段仍需配置证据存储。显式指定的 `studio_url` 必须与进程配置的地址一致，工作流不能重定向凭证。
+
 ### macOS 系统节点
 
 | 节点 | 功能 |

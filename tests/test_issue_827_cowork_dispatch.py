@@ -9,6 +9,15 @@ import httpx
 import pytest
 
 FIRST_BATCH = {"office_research_deck", "multi_step_research", "agent_team_dispatch"}
+BRIEF = {
+    "objective": "Research task",
+    "output_format": "Notes",
+    "tool_guidance": "Use approved tools",
+    "boundaries": "Read only",
+    "token_budget": 1000,
+    "concurrency": 1,
+    "depth": 1,
+}
 
 
 def test_builtin_registry_contains_first_batch():
@@ -40,8 +49,11 @@ def test_agent_team_dispatch_assembles_valid_workflow():
             "member": "lead",
             "task_title": "T",
             "task_desc": "D",
-            "brief": "B",
+            "brief": BRIEF,
             "mode": "run",
+            "blocked_by": ["task-1"],
+            "artifact_refs": ["notes/source.txt"],
+            "requires_independent_review": True,
             "trace_context": {"work_item_id": "wi-1", "dispatch_id": "d-1", "brain_mode": "fast"},
         },
     )
@@ -50,6 +62,10 @@ def test_agent_team_dispatch_assembles_valid_workflow():
     assert len(wf.nodes) == 1
     node = next(iter(wf.nodes.values()))
     assert node.name == "team_call"
+    assert node.config.params["brief"] == BRIEF
+    assert node.config.params["blocked_by"] == ["task-1"]
+    assert node.config.params["artifact_refs"] == ["notes/source.txt"]
+    assert node.config.params["requires_independent_review"] is True
     assert node.config.params["trace_context"] == {
         "work_item_id": "wi-1",
         "dispatch_id": "d-1",
@@ -127,6 +143,43 @@ def dispatch_client(monkeypatch, tmp_path):
 
 
 DISPATCH_HEADERS = {"Authorization": "Bearer test-key-827"}
+TEAM_PARAMS = {"team": "alpha", "member": "reader", "task_title": "Check fixture", "brief": BRIEF}
+
+
+@pytest.mark.parametrize("brief", ["plain text", json.dumps(BRIEF)])
+def test_web_team_brief_type_is_validated_before_enqueue(dispatch_client, brief):
+    response = dispatch_client.post(
+        "/api/dispatch",
+        headers=DISPATCH_HEADERS,
+        json={"workflow_id": "agent_team_dispatch", "params": {**TEAM_PARAMS, "brief": brief}},
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["code"] == "invalid_workflow"
+    assert not dispatch_client.app.state.run_registry._runs
+
+
+def test_hosted_team_dispatch_is_denied_before_enqueue(dispatch_client, monkeypatch):
+    monkeypatch.setenv("FUSION_STUDIO_TEAM_EXECUTION_API_KEY", "fixture-local-key")
+    response = dispatch_client.post(
+        "/api/dispatch",
+        headers=DISPATCH_HEADERS,
+        json={"workflow_id": "agent_team_dispatch", "params": TEAM_PARAMS},
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "managed_studio_requires_local"
+    assert not dispatch_client.app.state.run_registry._runs
+
+
+@pytest.mark.parametrize("brief", ["plain text", json.dumps(BRIEF)])
+async def test_desk_dispatch_rejects_non_object_team_brief_before_enqueue(brief):
+    from fusion_cowork.server.desk_rpc import DeskRPCServer
+
+    rpc = DeskRPCServer()
+    response = await rpc._handle_cowork_dispatch(
+        {"workflow_id": "agent_team_dispatch", "params": {**TEAM_PARAMS, "brief": brief}}
+    )
+    assert response["code"] == "invalid_workflow"
+    assert rpc._dispatch_registry is None
 
 
 def test_dispatch_returns_202_with_events_url(dispatch_client):
@@ -190,95 +243,69 @@ def test_dispatch_missing_template_params_rejected(dispatch_client):
     assert response.json()["detail"]["code"] == "params_missing"
 
 
-class _FakeTeamBoard827:
-    def __init__(self):
-        self.tasks: dict = {}
-        self.next_id = 1
-        self.add_task_calls: list = []
+@pytest.fixture
+def team_trace_submission(monkeypatch):
+    calls = []
+    base = "/v1/team-executions"
+    receipt = {"execution_id": "exec-827", "status": "completed"}
 
-    def rpc(self, method: str, params: dict):
-        if method == "teams.status":
-            return {"state": "active", "tasks": {tid: dict(t) for tid, t in self.tasks.items()}}, None
-        if method == "teams.add_task":
-            self.add_task_calls.append(dict(params))
-            tid = f"task-{self.next_id}"
-            self.next_id += 1
-            self.tasks[tid] = {"status": "todo", "summary": "", "artifact_refs": []}
-            return {"task_id": tid, "status": "todo"}, None
-        if method == "teams.run_member":
-            tid = str(params.get("task_id", ""))
-            self.tasks[tid]["status"] = "in_progress"
-            return {"ok": True}, None
-        return None, {"code": -32601, "message": f"method not found: {method}"}
+    def handler(request):
+        if request.method == "POST":
+            assert request.url.path == base
+            calls.append(json.loads(request.content))
+            return httpx.Response(202, json=receipt)
+        assert request.method == "GET" and request.url.path == f"{base}/exec-827/result"
+        return httpx.Response(200, json=receipt)
 
-
-def _board_handler827(board):
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        result, error = board.rpc(str(body.get("method")), body.get("params") or {})
-        payload: dict = {"jsonrpc": "2.0", "id": body.get("id")}
-        if error is not None:
-            payload["error"] = error
-        else:
-            payload["result"] = result
-        return httpx.Response(200, json=payload)
-
-    return handler
-
-
-def _patch_transport827(monkeypatch, handler):
-    transport = httpx.MockTransport(handler)
-    orig_init = httpx.AsyncClient.__init__
+    init = httpx.AsyncClient.__init__
 
     def patched_init(self, *args, **kwargs):
-        kwargs.pop("transport", None)
-        orig_init(self, *args, transport=transport, **kwargs)
+        kwargs["transport"] = httpx.MockTransport(handler)
+        init(self, *args, **kwargs)
 
+    monkeypatch.setenv("FUSION_STUDIO_TEAM_EXECUTION_API_KEY", "team-test-key")
+    monkeypatch.setenv("FUSION_AGENT_STUDIO_URL", "http://127.0.0.1:11442")
     monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
+    return calls
 
 
-@pytest.mark.asyncio
-async def test_team_call_add_task_carries_trace_context(monkeypatch):
+async def _submit_team_call(**params):
+    from fusion_cowork.engine.node import NodeRegistry
     from fusion_cowork.nodes import import_all_nodes
+    from fusion_cowork.nodes.ecosystem.team_node import local_studio_access
 
     import_all_nodes()
-
-    board = _FakeTeamBoard827()
-    _patch_transport827(monkeypatch, _board_handler827(board))
-    from fusion_cowork.engine.node import NodeRegistry
-
     node = NodeRegistry.create("team_call", node_id="nt")
     node.config.params = {
         "team": "alpha",
         "member": "ba",
-        "mode": "add_task",
         "task_title": "T",
-        "trace_context": {"work_item_id": "wi-1", "dispatch_id": "d-1", "brain_mode": "fast"},
+        "brief": BRIEF,
+        "workflow_run_id": "wf-827",
+        "stage_id": "nt",
+        **params,
     }
-    res = await node.execute({})
-    assert res.status.value == "success"
-    assert board.add_task_calls[0]["trace_context"] == {
-        "work_item_id": "wi-1",
-        "dispatch_id": "d-1",
-        "brain_mode": "fast",
-    }
+    with local_studio_access(True):
+        return await node.execute({})
 
 
 @pytest.mark.asyncio
-async def test_team_call_add_task_without_trace_context_leaves_payload_unchanged(monkeypatch):
-    from fusion_cowork.nodes import import_all_nodes
-
-    import_all_nodes()
-
-    board = _FakeTeamBoard827()
-    _patch_transport827(monkeypatch, _board_handler827(board))
-    from fusion_cowork.engine.node import NodeRegistry
-
-    node = NodeRegistry.create("team_call", node_id="nt")
-    node.config.params = {"team": "alpha", "member": "ba", "mode": "add_task", "task_title": "T"}
-    res = await node.execute({})
+async def test_team_call_submission_carries_trace_context(team_trace_submission):
+    trace = {"work_item_id": "wi-1", "dispatch_id": "d-1", "brain_mode": "fast"}
+    res = await _submit_team_call(trace_context=trace)
     assert res.status.value == "success"
-    assert "trace_context" not in board.add_task_calls[0]
+    assert len(team_trace_submission) == 1
+    assert team_trace_submission[0]["trace_context"] == trace
+    assert team_trace_submission[0]["work_item_id"] == "wi-1"
+
+
+@pytest.mark.asyncio
+async def test_untraced_team_call_does_not_invent_trace_metadata(team_trace_submission):
+    res = await _submit_team_call()
+    assert res.status.value == "success"
+    assert len(team_trace_submission) == 1
+    assert team_trace_submission[0]["trace_context"] == {}
+    assert team_trace_submission[0]["work_item_id"] == "wf-827"
 
 
 @pytest.mark.asyncio
@@ -445,25 +472,44 @@ def test_dispatch_params_trace_context_non_dict_rejected(dispatch_client):
     assert response.json()["detail"]["code"] == "bad_request"
 
 
-def test_dispatch_body_trace_context_authoritative(dispatch_client):
-    response = dispatch_client.post(
-        "/api/dispatch",
-        headers=DISPATCH_HEADERS,
-        json={
-            "workflow_id": "agent_team_dispatch",
-            "params": {
-                "team": "t",
-                "member": "m",
-                "task_title": "T",
-                "trace_context": {"stale": True},
-            },
-            "trace_context": {"work_item_id": "wi-9"},
-        },
-    )
-    assert response.status_code == 202, response.text
-    run_id = response.json()["run_id"]
-    detail = dispatch_client.get(f"/api/runs/{run_id}", headers=DISPATCH_HEADERS).json()
-    assert detail["trace_context"] == {"work_item_id": "wi-9"}
+async def test_desk_owner_socket_executes_team_with_authoritative_trace(team_trace_submission, monkeypatch):
+    import asyncio
+    import socket
+
+    from fusion_cowork.engine.workflow import WorkflowEngine
+    from fusion_cowork.server.desk_rpc import DeskRPCServer
+
+    rpc = DeskRPCServer()
+    rpc._running = True
+    engine = WorkflowEngine()
+    monkeypatch.setattr(rpc, "_get_engine", lambda: engine)
+    params = {
+        "workflow_id": "agent_team_dispatch",
+        "params": {**TEAM_PARAMS, "trace_context": {"stale": True}},
+        "trace_context": {"work_item_id": "wi-9"},
+    }
+    request = {"jsonrpc": "2.0", "id": 1, "method": "cowork.dispatch", "params": params}
+    untrusted = await rpc._dispatch(request)
+    assert untrusted["result"]["code"] == "managed_studio_requires_local"
+
+    server_socket, client_socket = socket.socketpair()
+    reader, writer = await asyncio.open_unix_connection(sock=server_socket)
+    client_reader, client_writer = await asyncio.open_unix_connection(sock=client_socket)
+    connection = asyncio.create_task(rpc._handle_client(reader, writer))
+    try:
+        client_writer.write(json.dumps(request).encode() + b"\n")
+        await client_writer.drain()
+        response = json.loads(await asyncio.wait_for(client_reader.readline(), timeout=2))
+        run_id = response["result"]["run_id"]
+        await asyncio.wait_for(rpc._dispatch_registry._tasks[run_id], timeout=2)
+        record = rpc._dispatch_registry.get(run_id)
+        assert record["status"] == "success"
+        assert record["trace_context"] == {"work_item_id": "wi-9"}
+        assert team_trace_submission[0]["trace_context"] == {"work_item_id": "wi-9"}
+    finally:
+        client_writer.close()
+        await client_writer.wait_closed()
+        await asyncio.wait_for(connection, timeout=2)
 
 
 @pytest.mark.asyncio

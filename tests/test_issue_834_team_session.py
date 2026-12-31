@@ -13,6 +13,15 @@ import pytest
 
 TEMPLATE_ID = "team_session"
 HEADERS = {"Authorization": "Bearer test-key-834"}
+BRIEF = {
+    "objective": "Check the build",
+    "output_format": "Build report",
+    "tool_guidance": "Use the approved CI tools",
+    "boundaries": "Read only",
+    "token_budget": 1000,
+    "concurrency": 1,
+    "depth": 1,
+}
 
 
 def _team_session_template_registered():
@@ -38,6 +47,8 @@ def test_team_session_template_assembles_valid_workflow():
             "member": "ci-bot",
             "task_title": "Build check",
             "mode": "run",
+            "brief": BRIEF,
+            "artifact_refs": ["ci/build.txt"],
             "trace_context": {"session_run": "run_x", "turn": 2},
         },
     )
@@ -47,6 +58,9 @@ def test_team_session_template_assembles_valid_workflow():
     assert node.name == "team_call"
     assert node.config.params["team"] == "alpha-team"
     assert node.config.params["task_desc"] == "check the build"
+    assert node.config.params["brief"] == BRIEF
+    assert node.config.params["artifact_refs"] == ["ci/build.txt"]
+    assert node.config.params["trace_context"] == {"session_run": "run_x", "turn": 2}
 
 
 def test_team_session_missing_params_stay_literal_for_dispatch_gate():
@@ -68,7 +82,21 @@ def _seed_session(app, run_id="run_sess834aaa", workflow_id=TEMPLATE_ID, team="a
         "source": "team-session",
         "workflow_def": {
             "name": "Team session",
-            "nodes": {"SESSION": {"name": "team_call", "config": {"params": {"team": team}}}},
+            "nodes": {
+                "SESSION": {
+                    "name": "team_call",
+                    "config": {
+                        "params": {
+                            "team": team,
+                            "member": "ci-bot",
+                            "brief": BRIEF,
+                            "artifact_refs": ["ci/build.txt"],
+                            "trace_context": {"work_item_id": "wi-1"},
+                            "requires_independent_review": True,
+                        }
+                    },
+                },
+            },
             "edges": [],
         },
         "message_input": {},
@@ -96,22 +124,17 @@ def client(monkeypatch, tmp_path):
     return TestClient(app)
 
 
-def test_messages_route_starts_followup_run(client):
+@pytest.mark.parametrize("resident_brief", [BRIEF, "old free text"])
+def test_hosted_team_session_denies_turn_before_propagating_resident_context(client, monkeypatch, resident_brief):
+    monkeypatch.setenv("FUSION_STUDIO_TEAM_EXECUTION_API_KEY", "fixture-local-key")
     sid = "run_sess834aaa"
-    _seed_session(client.app, sid)
+    record = _seed_session(client.app, sid)
+    record["workflow_def"]["nodes"]["SESSION"]["config"]["params"]["brief"] = resident_brief
     resp = client.post(f"/api/cowork/run/{sid}/messages", headers=HEADERS, json={"message": "check the build"})
-    assert resp.status_code == 202, resp.text
-    body = resp.json()
-    followup = body["run_id"]
-    assert followup and followup != sid
-    assert body["session_run_id"] == sid
-    assert body["trace_id"]
-    record = client.app.state.run_registry._runs[followup]
-    assert record["labels"] == {"kind": "team_session", "session_run": sid}
-    assert record["source"] == "team-session-message"
-    node = record["workflow_def"]["nodes"]["SESSION"]
-    assert node["config"]["params"]["team"] == "alpha-team"
-    assert node["config"]["params"]["task_desc"] == "check the build"
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"]["code"] == "managed_studio_requires_local"
+    assert "ci/build.txt" not in resp.text
+    assert list(client.app.state.run_registry._runs) == [sid]
 
 
 def test_messages_route_unknown_run_404(client):
@@ -140,20 +163,18 @@ def test_messages_route_team_id_required_when_unresolvable(client):
     sid = "run_noteam834c"
     _seed_session(client.app, sid, team="")
     resp = client.post(f"/api/cowork/run/{sid}/messages", headers=HEADERS, json={"message": "hi"})
-    assert resp.status_code == 400
-    assert resp.json()["detail"]["code"] == "team_id_required"
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["code"] == "managed_studio_requires_local"
 
 
-def test_messages_route_body_team_id_override(client):
+def test_messages_route_body_team_id_cannot_enable_hosted_execution(client):
     sid = "run_sess834aaa"
     _seed_session(client.app, sid, team="stale-team")
     resp = client.post(
         f"/api/cowork/run/{sid}/messages", headers=HEADERS, json={"message": "go", "team_id": "fresh-team"}
     )
-    assert resp.status_code == 202, resp.text
-    followup = resp.json()["run_id"]
-    node = client.app.state.run_registry._runs[followup]["workflow_def"]["nodes"]["SESSION"]
-    assert node["config"]["params"]["team"] == "fresh-team"
+    assert resp.status_code == 403, resp.text
+    assert list(client.app.state.run_registry._runs) == [sid]
 
 
 def test_messages_service_key_in_scope(monkeypatch, tmp_path):

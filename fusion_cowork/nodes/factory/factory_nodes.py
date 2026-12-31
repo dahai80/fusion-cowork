@@ -23,9 +23,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-import httpx
-
-from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
+from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeConfig, NodeResult, NodeStatus, register_node
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +123,15 @@ class _FactoryStageBase(BaseNode):
     # then exactly one evidence event for the transition
     stage = ""
 
+    def _uses_studio(self, params: Dict[str, Any]) -> bool:
+        return self.stage in STUDIO_WORK_STAGES and any(
+            str(params.get(key) or "").strip() for key in ("studio_url", "studio_team", "studio_member")
+        )
+
+    @property
+    def requires_local_studio(self) -> bool:
+        return self._uses_studio(self.config.params)
+
     def get_params_schema(self) -> Dict[str, Any]:
         return {
             "type": "object",
@@ -184,43 +191,50 @@ class _FactoryStageBase(BaseNode):
             raise RuntimeError(f"guard material gate returned unknown decision: {decision!r}")
         return {"source": "guard", "result": resp}
 
-    async def _studio_result(self, params: Dict[str, Any], studio_url: str) -> Dict[str, Any]:
-        # drive an agent-studio team member directly (no factory-ai middleman):
-        # teams.add_task -> teams.run_member -> poll teams.status to terminal
-        from fusion_cowork.nodes.ecosystem import team_node
+    async def _studio_result(self, params: Dict[str, Any], studio_url: str) -> Dict[str, Any] | NodeResult:
+        from fusion_cowork.nodes.ecosystem.team_node import TeamCallNode, configured_studio_url
 
+        if studio_url and studio_url.rstrip("/") != configured_studio_url():
+            raise RuntimeError("Factory studio_url must match the trusted FUSION_AGENT_STUDIO_URL")
         payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
-        team = str(params.get("studio_team") or "").strip()
-        member = str(params.get("studio_member") or "").strip() or STAGE_MEMBER[self.stage]
-        timeout = float(params.get("studio_timeout") or 600.0)
-        poll = team_node._clamp_poll_interval(float(params.get("studio_poll_interval") or 0.1))
-        brief = json.dumps({"stage": self.stage, "payload": payload}, ensure_ascii=False)
-        caller = team_node.TeamCallNode()
-        async with httpx.AsyncClient(
-            base_url=studio_url.rstrip("/"),
-            headers=team_node._build_headers(),
-            timeout=max(timeout, 30.0),
-        ) as client:
-            added = await caller._add_task(
-                client,
-                team,
-                f"factory ring stage {self.stage}",
-                brief,
-                member,
-                [],
-                [],
-                trace_context={"source": "factory_ring", "stage": self.stage, **payload},
+        project_ref = str(payload.get("project_id") or payload.get("lead_id") or "")
+        caller = TeamCallNode(
+            config=NodeConfig(
+                params={
+                    "team": str(params.get("studio_team") or "").strip(),
+                    "member": str(params.get("studio_member") or "").strip() or STAGE_MEMBER[self.stage],
+                    "work_item_id": project_ref,
+                    "workflow_run_id": project_ref,
+                    "stage_id": self.id,
+                    "task_title": f"Factory ring stage {self.stage}",
+                    "task_desc": json.dumps(payload, ensure_ascii=False),
+                    # Keep business identifiers separate from Studio authority fields.
+                    "trace_context": {
+                        "source": "factory_ring",
+                        "stage": self.stage,
+                        "factory_project_ref": str(payload.get("project_id") or ""),
+                        "lead_id": str(payload.get("lead_id") or ""),
+                    },
+                    "timeout": params.get("studio_timeout") or 600.0,
+                    "poll_interval": params.get("studio_poll_interval") or 0.1,
+                    "brief": {
+                        "objective": f"Execute factory ring stage {self.stage}",
+                        "output_format": "Return a stage outcome summary and artifact references",
+                        "tool_guidance": "Use only the tools authorized for the assigned Studio member",
+                        "boundaries": "Stay within the approved project and current factory stage",
+                        "token_budget": 12000,
+                        "concurrency": 1,
+                        "depth": 1,
+                    },
+                }
             )
-            task_id = str(added.get("task_id") or "")
-            if not task_id:
-                raise RuntimeError(f"agent-studio teams.add_task returned no task_id for stage '{self.stage}'")
-            await caller._run_member(client, team, member, task_id, brief, [])
-            outcome = await caller._await_task(client, team, task_id, timeout, poll)
+        )
+        outcome = await caller.execute({})
         if outcome.status != NodeStatus.SUCCESS:
-            raise RuntimeError(f"studio member '{member}' failed stage '{self.stage}': {outcome.error}")
+            return outcome
         return {"source": "studio", "result": outcome.data}
 
-    async def _stage_result(self, params: Dict[str, Any], urls: Dict[str, str]) -> Dict[str, Any]:
+    async def _stage_result(self, params: Dict[str, Any], urls: Dict[str, str]) -> Dict[str, Any] | NodeResult:
         if (
             self.stage == "admit"
             and urls["guard_url"]
@@ -229,23 +243,8 @@ class _FactoryStageBase(BaseNode):
             return await self._guard_admit_result(params, urls["guard_url"])
         # explicit studio params win for work stages (never ambient env — an
         # ambient FUSION_AGENT_STUDIO_URL must not hijack offline fixture runs)
-        studio_url = str(params.get("studio_url") or "").strip()
-        studio_requested = bool(
-            self.stage in STUDIO_WORK_STAGES
-            and (
-                studio_url
-                or str(params.get("studio_team") or "").strip()
-                or str(params.get("studio_member") or "").strip()
-            )
-        )
-        if studio_requested:
-            if not studio_url:
-                studio_url = _env_url("FUSION_AGENT_STUDIO_URL")
-            if not studio_url:
-                raise RuntimeError(
-                    f"factory stage '{self.stage}' requested studio execution but no studio URL: set studio_url or FUSION_AGENT_STUDIO_URL"
-                )
-            return await self._studio_result(params, studio_url)
+        if self._uses_studio(params):
+            return await self._studio_result(params, str(params.get("studio_url") or "").strip())
         fixture = Path(urls["fixtures_dir"]) / f"{self.stage}.json" if urls["fixtures_dir"] else None
         if fixture and fixture.is_file():
             return {"source": "fixture", "result": json.loads(fixture.read_text(encoding="utf-8"))}
@@ -324,6 +323,8 @@ class _FactoryStageBase(BaseNode):
         except Exception as e:
             logger.warning("factory stage %s failed: %s", self.stage, e)
             return NodeResult(status=NodeStatus.FAILED, error=str(e), summary=f"stage {self.stage} failed")
+        if isinstance(stage_out, NodeResult):
+            return stage_out
         event = await self._stage_evidence_event(params, stage_out)
         try:
             evidence = await _record_evidence(event, urls["fixtures_dir"], urls["evidence_url"])

@@ -1388,9 +1388,12 @@ BUILTIN_TEMPLATES = [
                 "member": {"type": "string"},
                 "task_title": {"type": "string"},
                 "task_desc": {"type": "string", "default": ""},
-                "brief": {"type": "string", "default": ""},
-                "mode": {"type": "string", "enum": ["run", "add_task", "run_member"], "default": "run"},
+                "brief": {"type": "object"},
+                "mode": {"type": "string", "enum": ["run"], "default": "run"},
                 "trace_context": {"type": "object", "default": {}},
+                "blocked_by": {"type": "array", "default": []},
+                "artifact_refs": {"type": "array", "default": []},
+                "requires_independent_review": {"type": "boolean", "default": False},
             },
         },
         "workflow": {
@@ -1409,6 +1412,9 @@ BUILTIN_TEMPLATES = [
                             "task_desc": "${param.task_desc}",
                             "brief": "${param.brief}",
                             "trace_context": "${param.trace_context}",
+                            "blocked_by": "${param.blocked_by}",
+                            "artifact_refs": "${param.artifact_refs}",
+                            "requires_independent_review": "${param.requires_independent_review}",
                         }
                     },
                 },
@@ -2001,9 +2007,14 @@ def _team_session_template() -> List[Dict[str, Any]]:
                 "properties": {
                     "team_id": {"type": "string", "description": "Team id the session talks to"},
                     "message": {"type": "string", "description": "Turn message, becomes the task description"},
-                    "member": {"type": "string", "default": ""},
+                    "member": {"type": "string"},
                     "task_title": {"type": "string", "default": ""},
-                    "mode": {"type": "string", "default": "run"},
+                    "mode": {"type": "string", "enum": ["run"], "default": "run"},
+                    "brief": {"type": "object"},
+                    "trace_context": {"type": "object", "default": {}},
+                    "blocked_by": {"type": "array", "default": []},
+                    "artifact_refs": {"type": "array", "default": []},
+                    "requires_independent_review": {"type": "boolean", "default": False},
                 },
             },
             "workflow": {
@@ -2020,6 +2031,11 @@ def _team_session_template() -> List[Dict[str, Any]]:
                                 "mode": "${param.mode}",
                                 "task_title": "${param.task_title}",
                                 "task_desc": "${param.message}",
+                                "brief": "${param.brief}",
+                                "trace_context": "${param.trace_context}",
+                                "blocked_by": "${param.blocked_by}",
+                                "artifact_refs": "${param.artifact_refs}",
+                                "requires_independent_review": "${param.requires_independent_review}",
                             }
                         },
                     }

@@ -1237,6 +1237,16 @@ Full walkthrough, wire contract and failure semantics: `docs/team-messaging.md`.
 
 ## 🔧 Node Reference
 
+### Managed Studio team calls
+
+Trusted local workflows can use `team_call` in `run` mode with `team`, `member`, `task_title`, and a structured `brief`. The brief requires nonempty `objective`, `output_format`, `tool_guidance`, and `boundaries`, plus positive integer `token_budget`, `concurrency`, and `depth` (at most 3). Optional inputs include `task_desc`, `blocked_by`, `artifact_refs`, `trace_context`, and `requires_independent_review`. String briefs and generic Web RPC team write modes are not supported.
+
+Provide `FUSION_STUDIO_TEAM_EXECUTION_API_KEY` only to local CLI workflow/template execution or the owner-only Desk Unix socket. Set `FUSION_AGENT_STUDIO_URL` in that process to override the Studio endpoint. Hosted dispatch and resident session turns are rejected before starting a managed run; Web and MCP credentials do not authorize use of the local Studio key.
+
+Save the returned `execution_id`, `status_ref`, and `idempotency_key`. CLI `--resume` uses the original run and stage IDs and looks up Studio by the original key. Resume requires the original workflow definition; Cowork will not submit again when an accepted execution cannot be confirmed. `outcome_unknown` and `awaiting_review` stop downstream stages even with `continue_on_error`.
+
+The factory ring uses the same managed endpoint for Studio-backed bid, build, deliver, and accept stages. The ledger role is still the default member, and a stage still needs its evidence sink. An explicit `studio_url` must match the process-configured endpoint so a workflow cannot redirect the credential.
+
 ### macOS System Nodes
 
 | Node | Description |
