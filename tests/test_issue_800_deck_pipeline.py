@@ -129,7 +129,7 @@ class FakeHarness:
         self.static_results = []
         self.visual_results = []
 
-    async def eval_research(self, job_id, dossier, user_prompt="", corpus_texts=None):
+    async def eval_research(self, job_id, dossier, user_prompt="", corpus_texts=None, extra_latin_terms=None):
         self.calls.append(("eval_research", job_id))
         return (
             self.research_results.pop(0) if self.research_results else ResearchGateResult(passed=True, citation_count=3)

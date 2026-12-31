@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from . import uma
-from .ports import AgentStudioPort, HarnessGatePort, OfficeMCPPort, StateStorePort
+from .ports import AgentStudioPort, HarnessGatePort, OfficeMCPPort, StateStorePort, extra_latin_terms_from_topic
 from .state import (
     TERMINAL_STATES,
     BestRevision,
@@ -166,6 +166,10 @@ class DeckOrchestrator:
                 for e in state.source_corpus
                 if isinstance(e, dict)
             ],
+            # issue #973: a Chinese prompt cannot match an English corpus via
+            # CJK bigrams; the researcher's derived topic_en supplies the
+            # Latin topical terms so real English evidence can pass.
+            extra_latin_terms=extra_latin_terms_from_topic(str(state.research_dossier.get("topic_en") or "")),
         )
         if gate.passed:
             return JobState.PLANNING_AST
