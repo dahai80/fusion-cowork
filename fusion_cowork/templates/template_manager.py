@@ -2204,11 +2204,20 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
         }
         for suffix in ("scout", "admit")
     ]
+    # 2026-12-31 Scout->Bidder automation: the agent-studio bidder leg
+    # (stage_bid, continue_on_error) produced no persisted material and left
+    # the G1 gate empty. The analyze leg runs the analyst scoring + quote
+    # draft inside domain-factory (lead.analyze) and persists
+    # analysis_json/quote_json as stage=quote_drafted, so the G1 gate sees
+    # real material. No continue_on_error: a failed analyze must stop the run
+    # before the gate instead of opening an empty one. Human decision is
+    # unchanged — G1 approve is the final quote decision and the bid submit
+    # stays a human click.
     nodes.append(
         {
-            "id": "stage_bid",
-            "name": "factory_bid",
-            "config": {"params": dict(stage_params, **studio_params), "continue_on_error": True},
+            "id": "stage_analyze",
+            "name": "factory_analyze",
+            "config": {"params": dict(stage_params)},
         }
     )
     nodes.append(
@@ -2237,7 +2246,7 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
         {
             "id": "factory_ring",
             "name": "工厂商业环",  # i18n: user-facing
-            "description": "软件工厂商业环 (flow#8 委托): 侦察→guard材料准入→投标准备→G1人工审批→构建→交付→验收→盯单; 每步证据上链, blocked_scope 显式失败, 投标提交必须人工批准",  # i18n: user-facing
+            "description": "软件工厂商业环 (flow#8 委托): 侦察→guard材料准入→智能分析报价→G1人工审批→构建→交付→验收→盯单; 每步证据上链, blocked_scope 显式失败, 投标提交必须人工批准",  # i18n: user-facing
             "category": "软件工厂",  # i18n: user-facing
             "tags": ["工厂", "商业环", "guard", "盯单", "证据"],  # i18n: user-facing
             "icon": "🏭",
@@ -2290,7 +2299,7 @@ def _factory_ring_template() -> List[Dict[str, Any]]:
             },
             "workflow": {
                 "name": "工厂商业环",  # i18n: user-facing
-                "description": "scout -> guard admit -> G1 -> bid -> build -> deliver -> accept -> watch",  # i18n: user-facing
+                "description": "scout -> guard admit -> analyze -> G1 -> build -> deliver -> accept -> watch",  # i18n: user-facing
                 "nodes": nodes,
                 "edges": [
                     {"source_id": nodes[i]["id"], "target_id": nodes[i + 1]["id"]} for i in range(len(nodes) - 1)

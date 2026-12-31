@@ -1,8 +1,9 @@
 # issue #902 (P7 settlement, flow#8 consumer): factory-ring DAG template delegating to
-# the flow#8 node capabilities — scout -> guard admit -> G1 -> bid -> build -> deliver
-# -> accept -> watch. Offline acceptance on fixtures + httpx-level monkeypatched
-# adapters: guard material gate admit/blocked paths, evidence at every boundary,
-# blocked/unknown states fail visible. P1A/P1B: nodes never register run.dispatch.
+# the flow#8 node capabilities — scout -> guard admit -> analyze (quote draft inside
+# domain-factory, 2026-12-31) -> G1 -> build -> deliver -> accept -> watch. Offline
+# acceptance on fixtures + httpx-level monkeypatched adapters: guard material gate
+# admit/blocked paths, evidence at every boundary, blocked/unknown states fail
+# visible. P1A/P1B: nodes never register run.dispatch.
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from fusion_cowork.engine.node import NodeRegistry, NodeStatus
 from fusion_cowork.engine.workflow import WorkflowEngine, WorkflowStatus
 from fusion_cowork.templates.template_manager import TemplateManager
 
-RING_STAGES = ("scout", "admit", "bid", "build", "deliver", "accept", "watch")
+RING_STAGES = ("scout", "admit", "analyze", "build", "deliver", "accept", "watch")
 PROJECT_REF = "proj-ring-1"
 
 
@@ -80,13 +81,13 @@ class TestTemplateShape:
         tpl = TemplateManager().get_template("factory_ring")
         assert tpl is not None
         nodes = tpl["workflow"]["nodes"]
-        # 2026-12-28 operator decision: the G1 approval must see the prepared
-        # bid material — the bid stage (quote preparation) now runs BEFORE the
-        # gate, and the gate is the single human stop of the ring.
+        # 2026-12-31 Scout->Bidder automation: the analyze leg (analyst scoring
+        # + quote draft inside domain-factory) runs BEFORE the gate so the G1
+        # approval sees real material; the gate is the single human stop.
         assert [n["name"] for n in nodes] == [
             "factory_scout",
             "factory_admit",
-            "factory_bid",
+            "factory_analyze",
             "factory_gate",
             "factory_build",
             "factory_deliver",
@@ -95,18 +96,17 @@ class TestTemplateShape:
         ]
         assert len(tpl["workflow"]["edges"]) == 7
 
-    def test_ring_bid_stage_continues_past_unauthorized_execution(self):
-        # The ring is tenant-level: factory-ai's bid stage needs a bound
-        # project id the tenant dispatch does not carry. With the gate moved
-        # after the bid stage, an unauthorized/failed bid execution must not
-        # kill the loop before the gate — the bid step records the denial and
-        # the run continues to the single G1 stop.
+    def test_ring_analyze_stage_fails_closed_before_gate(self):
+        # The analyze leg replaced the agent-studio bidder leg (2026-12-31).
+        # A failed analyze must stop the run BEFORE the gate — the old
+        # continue_on_error bid leg was what opened empty G1 cards.
         from fusion_cowork.nodes import import_all_nodes
 
         import_all_nodes()
         tpl = TemplateManager().get_template("factory_ring")
-        bid = next(n for n in tpl["workflow"]["nodes"] if n["name"] == "factory_bid")
-        assert bid["config"].get("continue_on_error") is True
+        analyze = next(n for n in tpl["workflow"]["nodes"] if n["name"] == "factory_analyze")
+        assert analyze["config"].get("continue_on_error", False) is False
+        assert analyze["config"]["params"].get("studio_team", "") == ""
         gate = next(n for n in tpl["workflow"]["nodes"] if n["name"] == "factory_gate")
         assert gate["config"].get("continue_on_error", False) is False
 
@@ -132,24 +132,23 @@ class TestFixtureRun:
         wf = _workflow_from_template("factory_ring", {"fixtures_dir": str(fixtures), "project_ref": PROJECT_REF})
         exec_id = "run-902-ring"
         task = asyncio.create_task(eng.execute(wf, execution_id=exec_id))
-        # single human stop: the G1 gate, now positioned after the bid stage.
-        # The bid node stays HIGH_RISK but the ring marks it continue_on_error:
-        # its denial is recorded as a step and the loop reaches the gate.
+        # single human stop: the G1 gate, positioned after the analyze stage.
         action_id = await _wait_hitl(eng, exec_id, pm, "factory_gate")
         assert action_id
         assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
         assert eng.resolve_hitl(exec_id, True)
         execution = await asyncio.wait_for(task, timeout=10)
-        # the denied bid execution marks the run completed_with_denials: the
-        # loop finishes, the denial stays visible
-        assert execution.status == WorkflowStatus.COMPLETED_WITH_DENIALS
-        bid_steps = [s for s in execution.steps if s.node_name == "factory_bid"]
-        assert [s.status for s in bid_steps] == [NodeStatus.DENIED]
+        # no HIGH_RISK leg precedes the gate anymore (the analyze leg replaced
+        # the denied bid stage): the ring completes clean
+        assert execution.status == WorkflowStatus.SUCCESS
+        analyze_steps = [s for s in execution.steps if s.node_name == "factory_analyze"]
+        assert [s.status for s in analyze_steps] == [NodeStatus.SUCCESS]
         watch_steps = [s for s in execution.steps if s.node_name == "factory_watch"]
         assert [s.status for s in watch_steps] == [NodeStatus.SUCCESS]
         events = _read_evidence(fixtures)
         kinds = [e["kind"] for e in events]
         assert kinds == [
+            "factory.stage",
             "factory.stage",
             "factory.stage",
             "factory.gate",
@@ -159,7 +158,7 @@ class TestFixtureRun:
             "factory.stage",
         ]
         stages = [e["facts"]["stage"] for e in events if e["kind"] == "factory.stage"]
-        assert stages == ["scout", "admit", "build", "deliver", "accept", "watch"]
+        assert stages == ["scout", "admit", "analyze", "build", "deliver", "accept", "watch"]
 
     async def test_guard_blocked_scope_fails_visible_with_reject_evidence(self, tmp_path, monkeypatch):
         import fusion_cowork.nodes.factory.factory_nodes as fn
@@ -192,7 +191,7 @@ class TestFixtureRun:
         assert events[-1]["facts"]["reason"] == "restricted"
         # no mutation stages ran
         done_stages = [e["facts"].get("stage") for e in events if e["kind"] == "factory.stage"]
-        for stage in ("bid", "build", "deliver", "accept", "watch"):
+        for stage in ("analyze", "build", "deliver", "accept", "watch"):
             assert stage not in done_stages
         assert posted and posted[0][0] == "http://guard.test/v1/admit/material"
 
@@ -239,16 +238,13 @@ class TestGuardLiveAdmit:
         )
         exec_id = "run-902-admit"
         task = asyncio.create_task(eng.execute(wf, execution_id=exec_id))
-        # single human stop: the G1 gate after the bid stage (bid denial
-        # continues, the gate is the ring's one approval point)
+        # single human stop: the G1 gate after the analyze stage
         action_id = await _wait_hitl(eng, exec_id, pm, "factory_gate")
         assert action_id
         assert await pm.confirm_guard(action_id, approved=True, approved_by="reviewer")
         assert eng.resolve_hitl(exec_id, True)
         execution = await asyncio.wait_for(task, timeout=10)
-        # the denied bid execution marks the run completed_with_denials; the
-        # admit assertion below is what this test protects
-        assert execution.status == WorkflowStatus.COMPLETED_WITH_DENIALS
+        assert execution.status == WorkflowStatus.SUCCESS
         admit_steps = [s for s in execution.steps if s.node_name == "factory_admit"]
         assert admit_steps and admit_steps[-1].status == NodeStatus.SUCCESS
         assert admit_steps[-1].output_data["result"] == {"decision": "admit", "admit_id": "adm-1"}
@@ -474,6 +470,38 @@ class TestStudioWorkStage:
         assert result.status == NodeStatus.FAILED
         assert "run.dispatch" in (result.error or "")
 
+    async def test_analyze_stage_allots_llm_timeout(self, tmp_path, monkeypatch):
+        # 2026-12-31 E2E finding: the analyze leg calls the domain-factory
+        # analyst (an LLM round trip) — the default 10s stage HTTP timeout
+        # kills it mid-generation. The live factory-api POST must allot an
+        # LLM-scale timeout for the analyze stage.
+        import fusion_cowork.nodes.factory.factory_nodes as fn
+
+        _pm(monkeypatch)
+        posted = []
+        seen = {}
+
+        async def fake_post(url, payload, timeout=10.0):
+            posted.append(url)
+            seen["timeout"] = timeout
+            return {"ok": True, "result": {"fit_tier": "medium"}}
+
+        monkeypatch.setattr(fn, "_post_json", fake_post)
+        fixtures = tmp_path / "ring-fixtures"
+        fixtures.mkdir()
+        node = self._stage_node(
+            "analyze",
+            {
+                "fixtures_dir": str(fixtures),
+                "factory_api_url": "http://factory.test",
+                "payload": {"project_ref": PROJECT_REF},
+            },
+        )
+        result = await node.execute({})
+        assert result.status == NodeStatus.SUCCESS, result.error
+        assert seen.get("timeout", 0) >= 60
+        assert posted and posted[0].endswith("/v1/factory/stages/analyze")
+
     async def test_scout_stage_keeps_factory_api_read(self, tmp_path, monkeypatch):
         self._studio_env(monkeypatch)
         _pm(monkeypatch)
@@ -532,10 +560,11 @@ class TestPerProjectBinding:
             },
         )
         by_id = wf.nodes
-        bid_params = by_id["stage_bid"].config.params
-        assert bid_params["payload"]["project_id"] == "ai-1234"
-        assert bid_params["payload"]["lead_id"] == "lead-9"
-        assert bid_params["studio_team"] == "biz"
+        analyze_params = by_id["stage_analyze"].config.params
+        assert analyze_params["payload"]["project_id"] == "ai-1234"
+        assert analyze_params["payload"]["lead_id"] == "lead-9"
+        # the analyze leg routes via factory_api_url like scout — no studio binding
+        assert "studio_team" not in analyze_params
         # ledger-read stages carry the same binding so evidence is attributable
         assert by_id["stage_scout"].config.params["payload"]["project_id"] == "ai-1234"
         # G1 gate evidence carries the project binding too
@@ -543,6 +572,6 @@ class TestPerProjectBinding:
 
     def test_defaults_leave_placeholder_free_fixture_mode(self):
         wf = _workflow_from_template("factory_ring", {"fixtures_dir": "", "project_ref": ""})
-        bid_params = wf.nodes["stage_bid"].config.params
-        assert bid_params["payload"].get("project_id", "") == ""
-        assert bid_params.get("studio_team", "") == ""
+        analyze_params = wf.nodes["stage_analyze"].config.params
+        assert analyze_params["payload"].get("project_id", "") == ""
+        assert analyze_params.get("studio_team", "") == ""

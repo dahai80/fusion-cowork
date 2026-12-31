@@ -266,7 +266,13 @@ class _FactoryStageBase(BaseNode):
                     "kind": str(payload.get("kind") or "acquisition_material"),
                     "facts": payload.get("facts") if isinstance(payload.get("facts"), dict) else payload,
                 }
-            result = await _post_json(f"{urls['factory_api_url']}/v1/factory/stages/{self.stage}", {"payload": payload})
+            # the analyze leg is an LLM round trip inside domain-factory
+            # (lead.analyze) — the default 10s HTTP timeout kills it
+            # mid-generation (observed live 2026-12-31, run 3435eff03d8c)
+            stage_timeout = float(params.get("stage_timeout") or (120.0 if self.stage == "analyze" else 10.0))
+            result = await _post_json(
+                f"{urls['factory_api_url']}/v1/factory/stages/{self.stage}", {"payload": payload}, timeout=stage_timeout
+            )
             return {"source": "factory-api", "result": result}
         if fixture:
             raise FileNotFoundError(f"factory stage '{self.stage}' fixture missing: {fixture}")
@@ -382,6 +388,12 @@ def _build_stage_classes() -> None:
             "admit",
             "工厂准入",
             "Factory admit stage — material admission result from guard/factory-ai or fixtures, records evidence",
+        ),
+        (
+            "analyze",
+            "analyze",
+            "工厂分析",
+            "Factory analyze stage — analyst scoring + quote draft inside domain-factory (lead.analyze), records evidence (2026-12-31 Scout->Bidder automation)",
         ),
         (
             "build",
