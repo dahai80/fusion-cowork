@@ -49,8 +49,9 @@ def _salient_terms(prompt: str) -> tuple[set[str], set[str]]:
     return latin, bigrams
 
 
-def _corpus_on_topic(prompt: str, corpus_titles: list[str]) -> bool:
+def _corpus_on_topic(prompt: str, corpus_titles: list[str], extra_latin: set[str] | None = None) -> bool:
     latin, bigrams = _salient_terms(prompt)
+    latin = set(latin) | {w for w in (extra_latin or set()) if w}
     if not latin and not bigrams:
         return True
     hay = "\n".join(t.lower() for t in corpus_titles if t)
@@ -84,12 +85,13 @@ class HarnessLocalAdapter(HarnessGatePort):
         dossier: dict[str, Any],
         user_prompt: str = "",
         corpus_texts: list[str] | None = None,
+        extra_latin_terms: set[str] | None = None,
     ) -> ResearchGateResult:
         # issue #961: topical relevance before anything else — an internally
         # well-formed dossier built on an unrelated corpus must fail into the
         # bounded re-research loop instead of reaching the human approval node.
         if corpus_texts and user_prompt.strip():
-            if not _corpus_on_topic(user_prompt, corpus_texts):
+            if not _corpus_on_topic(user_prompt, corpus_texts, extra_latin_terms):
                 logger.warning(
                     "harness.eval_research job=%s corpus is off-topic: no salient term from the prompt appears in %d corpus titles",
                     job_id,
