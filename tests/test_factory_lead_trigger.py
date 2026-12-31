@@ -333,3 +333,83 @@ def test_restored_paused_trigger_task_resumes(tmp_path, monkeypatch):
         assert sched.get_task(tid).status == TaskStatus.ACTIVE, "paused trigger task must resume on re-bind"
         asyncio.run(sched._executors[tid]())
         assert calls["poll"] == 1
+
+
+# ---------------------------------------------------------------------------
+# G1 auto-discard rule (2026-12-31): a gate the operator does not decide
+# within the TTL is a discarded lead, never a backlog item.
+# ---------------------------------------------------------------------------
+
+import time as _time
+
+from fusion_cowork.factory.lead_trigger import sweep_stale_gates
+
+
+def _approval(id=7, requested="2026-12-30T11:46:28Z", project="proj-1", status="pending", action="quote-approve"):
+    return {"id": id, "action": action, "status": status, "requested_at": requested, "project_id": project}
+
+
+def _rpc_recorder(approvals, calls):
+    async def rpc(method, params):
+        calls.append((method, params))
+        if method == "approval.list":
+            return {"approvals": approvals}
+        return {}
+
+    return rpc
+
+
+async def test_stale_gate_is_rejected_and_lead_tombstoned():
+    calls = []
+    now = _time.time()
+    approvals = [_approval(id=35, requested=_iso(now - 48 * 3600))]
+    rows = [_row(lead_id="lead-1", canonical="freelancer:111")]
+    projects = [{"id": "proj-1", "lead_id": "lead-1"}]
+    out = await sweep_stale_gates(_cfg(), _rpc_recorder(approvals, calls), approvals, rows, projects, now_ts=now)
+    methods = [m for m, _ in calls]
+    assert "approval.decide" in methods
+    decide = next(p for m, p in calls if m == "approval.decide")
+    assert decide == {"id": 35, "decision": "reject"}
+    put = next(p for m, p in calls if m == "stage.put")
+    assert put["canonical_id"] == "freelancer:111"
+    assert put["stage"] == "rejected"
+    assert out["rejected"] == [35]
+    assert out["errors"] == []
+
+
+async def test_fresh_gate_and_decided_gates_are_never_touched():
+    calls = []
+    now = _time.time()
+    fresh = dict(_approval(id=50), requested_at=_iso(now - 3600))
+    decided = dict(_approval(id=35), status="rejected")
+    other = dict(_approval(id=9, action="delivery-approve"))
+    out = await sweep_stale_gates(
+        _cfg(), _rpc_recorder([fresh, decided, other], calls), [fresh, decided, other], [], [], now_ts=now
+    )
+    assert out["rejected"] == []
+    assert calls == [], "no mutations without a stale gate"
+
+
+async def test_unparsable_timestamp_is_skipped_not_discarded():
+    calls = []
+    broken = dict(_approval(id=77), requested_at="not-a-timestamp")
+    out = await sweep_stale_gates(_cfg(), _rpc_recorder([broken], calls), [broken], [], [], now_ts=_time.time())
+    assert out["rejected"] == []
+    assert calls == [], "undatable gate must not be mutated"
+
+
+async def test_ttl_disabled_keeps_everything():
+    calls = []
+    approvals = [_approval(id=35)]
+    out = await sweep_stale_gates(_cfg(gate_ttl_hours=0), _rpc_recorder(approvals, calls), approvals, [], [], now_ts=0)
+    assert out["rejected"] == []
+    assert [m for m, _ in calls if m != "approval.list"] == []
+
+
+def _iso(epoch: float) -> str:
+    import datetime
+
+    return datetime.datetime.fromtimestamp(epoch, datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_iso(0)  # defined before first test use

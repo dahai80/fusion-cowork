@@ -11,8 +11,11 @@
 
 from __future__ import annotations
 
+import datetime
+import json
 import logging
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Set
 
@@ -26,11 +29,13 @@ ENV_FACTORY_URL = "FUSION_FACTORY_API_URL"
 ENV_WORKFLOW = "FUSION_COWORK_FACTORY_TRIGGER_WORKFLOW"
 ENV_GUARD_URL = "FUSION_GUARD_URL"
 ENV_TIMEOUT = "FUSION_COWORK_FACTORY_TRIGGER_TIMEOUT_SECONDS"
+ENV_GATE_TTL_HOURS = "FUSION_COWORK_FACTORY_TRIGGER_GATE_TTL_HOURS"
 
 DEFAULT_WORKFLOW = "factory_ring"
 DEFAULT_INTERVAL_MINUTES = 30
 DEFAULT_BATCH = 3
 DEFAULT_TIMEOUT_SECONDS = 10.0
+DEFAULT_GATE_TTL_HOURS = 24
 
 # Stages that mean "no downstream work has ever started for this lead".
 # Everything else (analyzed/quote_drafted/bid_submitted/rejected/...) is
@@ -48,6 +53,10 @@ class FactoryTriggerConfig:
     studio_team: str = ""
     guard_url: str = ""
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    # G1 auto-discard rule (2026-12-31): a pending quote-approve gate older
+    # than this TTL is rejected and its lead tombstoned instead of piling up
+    # as an invisible backlog. 0 disables the sweep.
+    gate_ttl_hours: int = DEFAULT_GATE_TTL_HOURS
 
     @classmethod
     def from_env(cls, env: Dict[str, str] | None = None) -> FactoryTriggerConfig:
@@ -75,6 +84,7 @@ class FactoryTriggerConfig:
             studio_team=str(e.get(ENV_TEAM, "")).strip(),
             guard_url=str(e.get(ENV_GUARD_URL, "")).strip().rstrip("/"),
             timeout_seconds=max(1.0, _float(ENV_TIMEOUT, DEFAULT_TIMEOUT_SECONDS)),
+            gate_ttl_hours=max(0, _int(ENV_GATE_TTL_HOURS, DEFAULT_GATE_TTL_HOURS)),
         )
 
 
@@ -126,6 +136,82 @@ def select_candidates(
     return out
 
 
+def _parse_wire_ts(raw: Any) -> float | None:
+    # Wire timestamps are RFC3339 UTC ("...Z"). None on any unparsable value —
+    # an undatable gate is never auto-discarded.
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+async def sweep_stale_gates(
+    cfg: FactoryTriggerConfig,
+    rpc: Callable[[str, Dict[str, Any]], Awaitable[Any]],
+    approvals: List[Dict[str, Any]],
+    rows: List[Dict[str, Any]],
+    projects: List[Dict[str, Any]],
+    now_ts: float | None = None,
+) -> Dict[str, Any]:
+    """G1 auto-discard rule (operator ruling 2026-12-31): a pending
+    quote-approve gate the operator has not decided within the TTL is
+    discarded — the gate is rejected and its lead tombstoned as rejected —
+    instead of piling up as an invisible backlog. Unparsable timestamps and
+    unrelated actions are never touched; gate_ttl_hours <= 0 disables.
+    """
+    out: Dict[str, Any] = {"rejected": [], "errors": []}
+    if cfg.gate_ttl_hours <= 0:
+        return out
+    now = time.time() if now_ts is None else now_ts
+    lead_canonical = {
+        str(r.get("id")): str((r.get("record") or {}).get("canonical_id") or r.get("canonical_id") or "")
+        for r in rows
+        if isinstance(r, dict)
+    }
+    lead_by_project = {str(p.get("id")): str(p.get("lead_id") or "") for p in projects if isinstance(p, dict)}
+    for approval in approvals:
+        if not isinstance(approval, dict):
+            continue
+        if approval.get("status") != "pending" or approval.get("action") != "quote-approve":
+            continue
+        requested = _parse_wire_ts(approval.get("requested_at"))
+        if requested is None or now - requested < cfg.gate_ttl_hours * 3600:
+            continue
+        approval_id = approval.get("id")
+        try:
+            await rpc("approval.decide", {"id": approval_id, "decision": "reject"})
+        except Exception as exc:
+            out["errors"].append(f"approval.decide {approval_id}: {exc}")
+            continue
+        canonical = lead_canonical.get(lead_by_project.get(str(approval.get("project_id") or ""), ""), "")
+        if canonical:
+            doc = json.dumps(
+                {
+                    "canonical_id": canonical,
+                    "rejected_at": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "rejected_by": "gate-sweep",
+                    "reason": f"discarded: G1 gate undecided for {cfg.gate_ttl_hours}h (auto-sweep rule)",
+                    "last_stage": "",
+                    "last_version": "",
+                }
+            )
+            try:
+                await rpc("stage.put", {"canonical_id": canonical, "stage": "rejected", "reject": doc})
+            except Exception as exc:
+                out["errors"].append(f"stage.put {canonical}: {exc}")
+        out["rejected"].append(approval_id)
+        logger.info(
+            "factory lead trigger discarded stale G1 gate id=%s lead=%s (>%dh)",
+            approval_id,
+            canonical or "?",
+            cfg.gate_ttl_hours,
+        )
+    return out
+
+
 async def poll_once(
     cfg: FactoryTriggerConfig,
     rpc: Callable[[str, Dict[str, Any]], Awaitable[Any]],
@@ -162,6 +248,18 @@ async def poll_once(
         projects = raw_projects
     else:
         projects = []
+    # Auto-discard sweep runs before selection so a gate backlog can never
+    # outlive the TTL; a sweep failure must not block the dispatch cycle.
+    try:
+        approvals_res = await rpc("approval.list", {})
+        approvals = approvals_res.get("approvals") if isinstance(approvals_res, dict) else []
+        sweep = await sweep_stale_gates(cfg, rpc, approvals or [], rows, projects)
+        if sweep["rejected"]:
+            out["discarded_gates"] = sweep["rejected"]
+        out["errors"].extend(sweep["errors"])
+    except Exception as exc:
+        logger.warning("factory lead trigger gate sweep skipped: %s", exc)
+
     bound_lead_ids = {str(p.get("lead_id")) for p in projects if p.get("lead_id")}
 
     # The durable already-dispatched marker is the factory-ai project binding:
