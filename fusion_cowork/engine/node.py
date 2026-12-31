@@ -170,7 +170,7 @@ def coerce_params(
     properties = schema.get("properties", {})
     coerced = {}
     for key, value in params.items():
-        if key in properties:
+        if key in properties and properties[key].get("x-coerce", True):
             param_type = properties[key].get("type", "string")
             coerced[key] = coerce_param(value, param_type)
         else:
@@ -272,6 +272,8 @@ class NodeResult:
     # node self-check). Absence = unknown, NOT high — unknown inputs never satisfy the
     # confidence gate.
     confidence: Optional[float] = None
+    # An accepted external effect needs reconciliation or review before dependents can run.
+    blocks_downstream: bool = False
 
     def validate(self) -> bool:
         if self.schema and self.data is not None:
@@ -299,6 +301,7 @@ class BaseNode(KernelBaseNode, ABC):
     description: str = "基础节点"  # i18n: user-facing
     icon: str = "⚙️"
     default_label: str = "节点"  # i18n: user-facing
+    allows_automatic_retry: bool = True
 
     # Input/output definitions (kernel BaseNode declares inputs/outputs as Dict — cowork
     # schema is a list of {key,label,type}; subclass attr wins)

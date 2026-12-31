@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from fusion_cowork.engine import PermissionLevel, PermissionManager
 from fusion_cowork.engine.node import NodeRegistry, NodeStatus
 from fusion_cowork.engine.workflow import WorkflowEngine, WorkflowStatus
@@ -334,49 +336,37 @@ class TestStudioWorkStage:
     def _patch_studio(monkeypatch, summary="quote draft ready"):
         import httpx
 
+        from fusion_cowork.nodes.ecosystem import team_node
+
         calls = []
+        receipt = {
+            "schema": "team.execution.v1",
+            "execution_id": "exe-1",
+            "task_id": "task-1",
+            "status_ref": "/v1/team-executions/exe-1",
+        }
 
         def handler(request: httpx.Request) -> httpx.Response:
-            body = json.loads(request.content)
-            method = str(body.get("method"))
-            params = body.get("params") or {}
-            calls.append((method, dict(params)))
-            if method == "teams.add_task":
+            method_path = (request.method, request.url.path)
+            calls.append((method_path, json.loads(request.content) if request.content else {}))
+            assert request.headers["x-api-key"] == "factory-team-test-key"
+            if method_path == ("POST", "/v1/team-executions"):
+                return httpx.Response(202, json={**receipt, "status": "pending"})
+            if method_path == ("GET", receipt["status_ref"]):
+                return httpx.Response(200, json={**receipt, "status": "completed"})
+            if method_path == ("GET", f"{receipt['status_ref']}/result"):
                 return httpx.Response(
-                    200,
-                    json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"task_id": "task-1", "status": "todo"}},
+                    200, json={**receipt, "status": "completed", "summary": summary, "artifact_refs": ["art-9"]}
                 )
-            if method == "teams.run_member":
-                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"ok": True}})
-            if method == "teams.status":
-                return httpx.Response(
-                    200,
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": body.get("id"),
-                        "result": {
-                            "state": "active",
-                            "tasks": {"task-1": {"status": "done", "summary": summary, "artifact_refs": ["art-9"]}},
-                        },
-                    },
-                )
-            return httpx.Response(
-                200,
-                json={
-                    "jsonrpc": "2.0",
-                    "id": body.get("id"),
-                    "error": {"code": -32601, "message": f"method not found: {method}"},
-                },
-            )
+            pytest.fail(f"Unexpected Studio operation: {method_path}")
 
-        transport = httpx.MockTransport(handler)
-        orig_init = httpx.AsyncClient.__init__
-
-        def patched_init(self, *args, **kwargs):
-            kwargs.pop("transport", None)
-            orig_init(self, *args, transport=transport, **kwargs)
-
-        monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
+        monkeypatch.setenv("FUSION_AGENT_STUDIO_URL", "http://studio.test")
+        monkeypatch.setenv("FUSION_STUDIO_TEAM_EXECUTION_API_KEY", "factory-team-test-key")
+        monkeypatch.setattr(
+            team_node,
+            "loopback_async_client",
+            lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs),
+        )
         return calls
 
     @staticmethod
@@ -394,6 +384,14 @@ class TestStudioWorkStage:
         fixtures = tmp_path / "ring-fixtures"
         fixtures.mkdir()
         calls = self._patch_studio(monkeypatch)
+        payload = {
+            "project_id": "ai-1234",
+            "lead_id": "L1",
+            "tenant_id": "factory-tenant",
+            "source": "factory-input",
+            "stage": "untrusted-stage",
+            "requirements": {"units": 12},
+        }
         node = self._stage_node(
             "bid",
             {
@@ -401,22 +399,35 @@ class TestStudioWorkStage:
                 "studio_url": "http://studio.test",
                 "studio_team": "biz",
                 "studio_member": "bidder",
-                "payload": {"project_id": "ai-1234", "lead_id": "L1"},
+                "payload": payload,
             },
         )
-        result = await node.execute({})
+        from fusion_cowork.nodes.ecosystem.team_node import local_studio_access
+
+        with local_studio_access(True):
+            result = await node.execute({})
         assert result.status == NodeStatus.SUCCESS, result.error
         assert "studio" in result.summary
         assert result.data["result"]["summary"] == "quote draft ready"
-        methods = [m for m, _ in calls]
-        assert "teams.add_task" in methods and "teams.run_member" in methods and "teams.status" in methods
-        add_params = next(p for m, p in calls if m == "teams.add_task")
-        assert add_params["assignee"] == "bidder"
-        assert add_params["trace_context"]["project_id"] == "ai-1234"
+        assert result.data["result"]["artifact_ref"] == "art-9"
+        assert [m for m, _ in calls] == [
+            ("POST", "/v1/team-executions"),
+            ("GET", "/v1/team-executions/exe-1"),
+            ("GET", "/v1/team-executions/exe-1/result"),
+        ]
+        submitted = calls[0][1]
+        assert submitted["member"] == "bidder"
+        assert submitted["trace_context"] == {
+            "source": "factory_ring",
+            "stage": "bid",
+            "factory_project_ref": "ai-1234",
+            "lead_id": "L1",
+        }
+        assert submitted["brief"]["objective"] == "Execute factory ring stage bid"
+        assert json.loads(submitted["detail"]) == payload
         evidence = _read_evidence(fixtures)
         assert evidence and evidence[-1]["kind"] == "factory.stage"
-        assert evidence[-1]["facts"]["stage"] == "bid"
-        assert evidence[-1]["facts"]["source"] == "studio"
+        assert evidence[-1]["facts"] == {"stage": "bid", "source": "studio", "payload": payload}
 
     async def test_stage_member_defaults_to_ledger_role(self, tmp_path, monkeypatch):
         # vocab unification: the default studio member is the ledger-role name
@@ -439,10 +450,12 @@ class TestStudioWorkStage:
                 "payload": {"project_id": "ai-1234", "lead_id": "L1"},
             },
         )
-        result = await node.execute({})
+        from fusion_cowork.nodes.ecosystem.team_node import local_studio_access
+
+        with local_studio_access(True):
+            result = await node.execute({})
         assert result.status == NodeStatus.SUCCESS, result.error
-        add_params = next(p for m, p in calls if m == "teams.add_task")
-        assert add_params["assignee"] == "builder"
+        assert calls[0][1]["member"] == "builder"
 
     async def test_work_stage_refuses_factory_api_glue(self, tmp_path, monkeypatch):
         self._studio_env(monkeypatch)

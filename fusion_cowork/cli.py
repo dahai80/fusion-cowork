@@ -35,6 +35,7 @@ from .engine import (
     TaskStatus,
     Workflow,
     WorkflowEngine,
+    WorkflowExecution,
     WorkflowStatus,
 )
 from .engine.lifecycle import get_lifecycle_bus
@@ -370,6 +371,43 @@ def run_template(template_id: str, dry_run: bool, params: str, template_vars: st
     asyncio.run(_async_run_template(template_id, dry_run, params, session_id, template_vars))
 
 
+async def _execute_cli_workflow(wf: Workflow, resume_session_id: str) -> WorkflowExecution | None:
+    from hashlib import sha256
+
+    from .engine.session import SessionStore
+    from .nodes.ecosystem.team_node import local_studio_access, managed_studio_nodes, studio_resume
+
+    kwargs: Dict[str, Any] = {}
+    resume_steps = None
+    if resume_session_id:
+        payload = SessionStore().resume(resume_session_id)
+        if not payload:
+            console.print_error(f"恢复失败, 会话不存在: {resume_session_id}")  # i18n: user-facing
+            return None
+        resume_steps = payload.get("steps_snapshot") or []
+        console.print_info(f"断点续跑: 从会话 {resume_session_id} 恢复 {len(resume_steps)} 步")  # i18n: user-facing
+    if managed_studio_nodes(wf):
+        definition = wf.to_dict()
+        for key in ("id", "created_at", "updated_at"):
+            definition.pop(key, None)
+        digest = sha256(json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if resume_session_id:
+            metadata = payload["session"].get("metadata") or {}
+            if not payload.get("execution_id") or metadata.get("managed_studio_workflow") != digest:
+                console.print_error("Cannot resume managed Studio execution with an unverified workflow definition")
+                return None
+            kwargs.update(
+                execution_id=payload["execution_id"],
+                resume_session_id=resume_session_id,
+                initial_input=payload["initial_input"],
+            )
+        else:
+            kwargs["session_metadata"] = {"managed_studio_workflow": digest}
+    console.print_info("正在执行...")  # i18n: user-facing
+    with local_studio_access(True), studio_resume(resume_steps):
+        return await _get_engine().execute(wf, resume_steps=resume_steps, **kwargs)
+
+
 async def _async_run_template(
     template_id: str, dry_run: bool, params_json: str, resume_session_id: str = "", template_vars_json: str = ""
 ):
@@ -431,22 +469,9 @@ async def _async_run_template(
         click.echo(f"  JSON: {wf.to_json()}")
         return
 
-    # resume: load the completed-step snapshot (P1-2)
-    resume_steps = None
-    if resume_session_id:
-        from fusion_cowork.engine.session import SessionStore
-
-        store = SessionStore()
-        payload = store.resume(resume_session_id)
-        if not payload:
-            console.print_error(f"恢复失败, 会话不存在: {resume_session_id}")  # i18n: user-facing
-            return
-        resume_steps = payload.get("steps_snapshot") or []
-        console.print_info(f"断点续跑: 从会话 {resume_session_id} 恢复 {len(resume_steps)} 步")  # i18n: user-facing
-
-    # execute workflow
-    console.print_info("正在执行...")  # i18n: user-facing
-    execution = await _get_engine().execute(wf, resume_steps=resume_steps)
+    execution = await _execute_cli_workflow(wf, resume_session_id)
+    if execution is None:
+        return
 
     # output results
     if execution.status == WorkflowStatus.SUCCESS:
@@ -617,6 +642,9 @@ async def _async_run_workflow_file(workflow_file: str, dry_run: bool, resume_ses
         console.print_error(f"加载工作流文件失败: {e}")  # i18n: user-facing
         return
 
+    from .nodes import import_all_nodes
+
+    import_all_nodes()
     wf = Workflow.from_dict(data)
 
     errors = wf.validate()
@@ -634,21 +662,9 @@ async def _async_run_workflow_file(workflow_file: str, dry_run: bool, resume_ses
         console.print_success("预览模式，未实际执行")  # i18n: user-facing
         return
 
-    # resume: load the completed-step snapshot (P1-2)
-    resume_steps = None
-    if resume_session_id:
-        from fusion_cowork.engine.session import SessionStore
-
-        store = SessionStore()
-        payload = store.resume(resume_session_id)
-        if not payload:
-            console.print_error(f"恢复失败, 会话不存在: {resume_session_id}")  # i18n: user-facing
-            return
-        resume_steps = payload.get("steps_snapshot") or []
-        console.print_info(f"断点续跑: 从会话 {resume_session_id} 恢复 {len(resume_steps)} 步")  # i18n: user-facing
-
-    console.print_info("正在执行...")  # i18n: user-facing
-    execution = await _get_engine().execute(wf, resume_steps=resume_steps)
+    execution = await _execute_cli_workflow(wf, resume_session_id)
+    if execution is None:
+        return
 
     if execution.status == WorkflowStatus.SUCCESS:
         console.print_success(f"✅ 执行成功! ({execution.total_time:.2f}s)")  # i18n: user-facing

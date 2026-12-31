@@ -207,6 +207,7 @@ def test_engine_cancel_triggers_escalation():
 
     engine = WorkflowEngine.__new__(WorkflowEngine)
     engine._cancel_flags = {"exec-esc": False}
+    engine._cancellable_node_tasks = {}
     engine._pause_events = {}
     engine._hitl_gate_cancel = lambda exec_id: None
 

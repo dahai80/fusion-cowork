@@ -682,9 +682,16 @@ async def _settle_demand_run(record: Dict[str, Any], store: Any) -> None:
     logger.info(f"[demand] lead #{lead['id']} settled from run {run_id}: {fields.get('status')}")
 
 
+class ManagedStudioAdmissionDenied(Exception):
+    pass
+
+
 class RunRegistry:
-    def __init__(self, engine: Any, event_emitter: Any = None, run_store: Any = None):
+    def __init__(
+        self, engine: Any, event_emitter: Any = None, run_store: Any = None, *, allow_local_studio: bool = False
+    ):
         self._engine = engine
+        self._allow_local_studio = allow_local_studio
         self._runs: Dict[str, Dict[str, Any]] = {}
         self._tasks: Dict[str, asyncio.Task] = {}
         # issue #372: stall watchdog — run-level last-event timestamp + periodic sweep (disabled when emitter/engine lack heartbeat support)
@@ -1119,8 +1126,17 @@ class RunRegistry:
         site_job_id: str = "",
     ) -> Dict[str, Any]:
         from ..engine import Workflow
+        from ..nodes.ecosystem.team_node import LOCAL_STUDIO_REQUIRED, has_local_studio_access, managed_studio_nodes
 
         wf = Workflow.from_dict(workflow_def)
+        managed_nodes = managed_studio_nodes(wf)
+        for node in managed_nodes:
+            errors = node.validate_config()
+            if errors:
+                raise ValueError("; ".join(errors))
+        if managed_nodes and not (self._allow_local_studio and has_local_studio_access()):
+            logger.warning("Managed Studio run admission denied workflow=%s", workflow_id)
+            raise ManagedStudioAdmissionDenied(LOCAL_STUDIO_REQUIRED)
         run_id = f"run_{uuid.uuid4().hex[:12]}"
         # issue #260: per-run HITL override must land before create_task — otherwise the first node is already past the gate check
         if hitl_pause is not None:
@@ -1322,12 +1338,15 @@ class RunRegistry:
             wave = int(record.get("concurrency") or 0)
             if wave > 0:
                 engine_kwargs["concurrency"] = wave
-            execution = await self._engine.execute(
-                wf,
-                initial_input=initial_input,
-                execution_id=run_id,
-                **engine_kwargs,
-            )
+            from ..nodes.ecosystem.team_node import has_local_studio_access, local_studio_access
+
+            with local_studio_access(self._allow_local_studio and has_local_studio_access()):
+                execution = await self._engine.execute(
+                    wf,
+                    initial_input=initial_input,
+                    execution_id=run_id,
+                    **engine_kwargs,
+                )
             record["steps"] = [RunRegistry._step_dict(s) for s in execution.steps]
             self._apply_stage_retry_attempt(record)
             record["artifacts"] = _collect_artifacts(execution.steps)
@@ -2683,6 +2702,13 @@ def create_web_app(
     else:
         artifact_svc, space_store = None, None
     app = FastAPI(title="Fusion-Cowork Web API", version="0.1.0")
+
+    @app.exception_handler(ManagedStudioAdmissionDenied)
+    async def managed_studio_admission_denied(_request: Request, exc: ManagedStudioAdmissionDenied):
+        return JSONResponse(
+            status_code=403, content={"detail": {"code": "managed_studio_requires_local", "message": str(exc)}}
+        )
+
     # issue #545: telemetry surfaced on app.state for startup/shutdown lifecycle
     app.state.ops_telemetry = getattr(engine, "_ops_telemetry", None)
     app.state.asset_store = asset_store
@@ -3680,11 +3706,10 @@ def create_web_app(
                 detail={"code": "bad_request", "message": f"工作流定义无效: {exc}"},  # i18n: user-facing
             ) from exc
 
-    # ── issue #834: team_session resident workflow — studio sends each conversation
-    # turn here; cowork executes it as a follow-up team_call run bound to the session
-    # via labels (studio owns persistence, cowork owns execution — Single Control Plane)
+    # Issue #834: Keep the legacy route visible, but do not propagate resident data
+    # or admit a follow-up run without a trusted Studio credential binding.
     @app.post("/api/cowork/run/{run_id}/messages", status_code=202)
-    async def team_session_message(run_id: str, request: Request, body: Dict[str, Any]):
+    async def team_session_message(run_id: str, body: Dict[str, Any]):
         payload = body if isinstance(body, dict) else {}
         message = str(payload.get("message") or "").strip()
         if not message:
@@ -3707,69 +3732,12 @@ def create_web_app(
                     "message": f"run {run_id} is not a team_session run",
                 },
             )
-        # team binding: body override wins, else the resident run's assembled team param
-        team_id = str(payload.get("team_id") or "").strip()
-        if not team_id:
-            try:
-                team_id = str(
-                    (((record.get("workflow_def") or {}).get("nodes") or {}).get("SESSION") or {})
-                    .get("config", {})
-                    .get("params", {})
-                    .get("team", "")
-                ).strip()
-            except AttributeError:
-                team_id = ""
-        if not team_id:
-            logger.warning(f"team session message rejected: team_id unresolvable for run {run_id}")
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": "team_id_required",
-                    "message": "team_id could not be resolved from the session run",
-                },
-            )
-        member = str(payload.get("member") or "").strip()
-        task_title = str(payload.get("task_title") or "").strip() or message[:80]
-        param_values = {
-            "team_id": team_id,
-            "message": message,
-            "member": member,
-            "task_title": task_title,
-            "mode": "run",
-        }
-        wf = _tpl_manager().template_to_workflow("team_session", param_values=param_values)
-        if wf is None:
-            raise HTTPException(
-                status_code=500,
-                detail={"code": "template_missing", "message": "team_session template missing"},
-            )
-        errors = wf.validate()
-        if errors:
-            raise HTTPException(status_code=500, detail={"code": "invalid_workflow", "message": "; ".join(errors)})
-        # issue #823: bounded safe trace id — session turns stay on the session's trace when the caller forwards it
-        inbound_trace = request.headers.get("x-trace-id", "")
-        trace_id = inbound_trace if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", inbound_trace) else uuid.uuid4().hex
-        message_input = {"message": message, "member": member, "session_run": run_id, "trace_id": trace_id}
-        from ..auth.identity_propagation import extract_identity_token
+        from ..nodes.ecosystem.team_node import LOCAL_STUDIO_REQUIRED
 
-        identity_token = extract_identity_token({k.lower(): v for k, v in request.headers.items()})
-        started = runs.start(
-            wf.to_dict(),
-            workflow_id="team_session",
-            workflow_name="Team session",
-            memory=True,
-            message_input=message_input,
-            source="team-session-message",
-            trace_id=trace_id,
-            labels={"kind": "team_session", "session_run": run_id},
-            identity_token=identity_token,
+        logger.warning("Hosted team session turn rejected run=%s", run_id)
+        raise HTTPException(
+            status_code=403, detail={"code": "managed_studio_requires_local", "message": LOCAL_STUDIO_REQUIRED}
         )
-        started["session_run_id"] = run_id
-        logger.info(
-            f"team session turn dispatched: session={run_id} run={started.get('run_id')} "
-            f"trace_id={trace_id} team={team_id}"
-        )
-        return started
 
     @app.get("/api/runs")
     async def runs_list(space_id: str = ""):

@@ -16,6 +16,8 @@ import json
 import logging
 import os
 import re
+import socket
+import struct
 import time
 import traceback
 from datetime import datetime
@@ -400,9 +402,32 @@ class DeskRPCServer:
             os.unlink(self._sock_path)
         logger.info("Desk RPC server stopped")
 
+    @staticmethod
+    def _owner_local_peer(writer: asyncio.StreamWriter) -> bool:
+        peer = writer.get_extra_info("socket")
+        if peer is None or peer.family != socket.AF_UNIX:
+            return False
+        try:
+            if hasattr(socket, "SO_PEERCRED"):
+                _, uid, _ = struct.unpack("=iII", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            elif hasattr(socket, "LOCAL_PEERCRED"):
+                # Darwin LOCAL_PEERCRED at SOL_LOCAL (0) returns xucred, version then UID.
+                version, uid = struct.unpack_from("=II", peer.getsockopt(0, socket.LOCAL_PEERCRED, 128))
+                if version != 0:
+                    return False
+            else:
+                return False
+        except (OSError, struct.error) as exc:
+            logger.warning("Desk RPC peer identity unavailable: %s", type(exc).__name__)
+            return False
+        return uid == os.geteuid()
+
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Handle a single client connection."""
+        from ..nodes.ecosystem.team_node import local_studio_access
+
         addr = writer.get_extra_info("peername")
+        local_owner = self._owner_local_peer(writer)
         logger.info(f"Desk RPC client connected: {addr}")
 
         try:
@@ -455,7 +480,8 @@ class DeskRPCServer:
                     )
                     continue
 
-                response = await self._dispatch(request)
+                with local_studio_access(local_owner):
+                    response = await self._dispatch(request)
                 # MD-1: notifications (no id) get no response — JSON-RPC 2.0 spec
                 if response.get("id") is None and "id" not in request:
                     continue
@@ -2413,7 +2439,9 @@ class DeskRPCServer:
         if self._dispatch_registry is None:
             from .web_api import RunRegistry
 
-            self._dispatch_registry = RunRegistry(self._get_engine(), event_emitter=self._event_emitter)
+            self._dispatch_registry = RunRegistry(
+                self._get_engine(), event_emitter=self._event_emitter, allow_local_studio=True
+            )
         return self._dispatch_registry
 
     async def _handle_cowork_workflows_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -2477,6 +2505,11 @@ class DeskRPCServer:
         assembled = wf.to_dict() if isinstance(wf, Workflow) else wf
         if "${param." in json.dumps(assembled, ensure_ascii=False):
             return {"error": "required template params missing (${param.*} unresolved)", "code": "params_missing"}
+        from ..nodes.ecosystem.team_node import LOCAL_STUDIO_REQUIRED, has_local_studio_access, managed_studio_nodes
+
+        if managed_studio_nodes(wf) and not has_local_studio_access():
+            logger.warning("Untrusted Desk team workflow dispatch rejected workflow=%s", workflow_id)
+            return {"error": LOCAL_STUDIO_REQUIRED, "code": "managed_studio_requires_local"}
         trace_id = str(params.get("trace_id", "") or "")
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", trace_id or ""):
             trace_id = _uuid.uuid4().hex

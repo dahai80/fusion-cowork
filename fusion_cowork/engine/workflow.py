@@ -21,6 +21,7 @@ import random
 import re
 import time
 import uuid
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -77,6 +78,28 @@ logger = logging.getLogger(__name__)
 # issue #462: current engine context — the sub_workflow node builds a child engine sharing permission/HITL config from it
 # (set/reset by _run_node for the duration of node execution)
 _current_engine: ContextVar[Optional[WorkflowEngine]] = ContextVar("fc_current_engine", default=None)
+
+
+@contextmanager
+def interrupt_on_workflow_cancel():
+    # Opt-in only around the operation; its cleanup must still be able to return a receipt.
+    engine = _current_engine.get()
+    run_ids = _rollback_run_ids.get()
+    task = asyncio.current_task()
+    if engine is None or run_ids is None or task is None:
+        yield
+        return
+    exec_id, _ = run_ids
+    tasks = engine._cancellable_node_tasks.setdefault(exec_id, set())
+    tasks.add(task)
+    try:
+        if engine._cancel_flags.get(exec_id):
+            raise asyncio.CancelledError
+        yield
+    finally:
+        tasks.discard(task)
+        if not tasks:
+            engine._cancellable_node_tasks.pop(exec_id, None)
 
 
 def _parse_hitl_timeout(raw: Any) -> float:
@@ -387,6 +410,8 @@ def _node_verdict(status: NodeStatus, output: Any) -> str:
     # verdict ≠ status: node outputs can flag business gating (blocked/passed=false/gated)
     if status == NodeStatus.FAILED:
         return "failed"
+    if status == NodeStatus.CANCELLED:
+        return "cancelled"
     if status == NodeStatus.DENIED:
         return "gated"
     data = output if isinstance(output, dict) else {}
@@ -973,6 +998,7 @@ class WorkflowEngine:
     ):
         self._executions: Dict[str, WorkflowExecution] = {}
         self._cancel_flags: Dict[str, bool] = {}
+        self._cancellable_node_tasks: dict[str, set[asyncio.Task]] = {}
         # W8: execution-granularity pause — asyncio.Event, set=running / clear=paused; checkpoint wait between nodes
         self._pause_events: Dict[str, asyncio.Event] = {}
         # issue #187: HITL default ON — high-risk nodes with a local pending approval pause at the node boundary, resuming in place after confirm;
@@ -1367,6 +1393,9 @@ class WorkflowEngine:
         resume_steps: Optional[List[Dict[str, Any]]] = None,
         start_paused: bool = False,
         concurrency: int = 0,
+        *,
+        resume_session_id: str = "",
+        session_metadata: Optional[Dict[str, Any]] = None,
     ) -> WorkflowExecution:
         """Execute the workflow.
 
@@ -1436,8 +1465,7 @@ class WorkflowEngine:
         # Session: auto-create — issue #460: when the resume snapshot carries a session_id, adopt the original session
         # (continue the session instead of creating a new one, preserving agent-seat multi-turn history; legacy snapshots without the field = create new, unchanged)
         session = None
-        resume_session_id = ""
-        for sstep in resume_steps or []:
+        for sstep in () if resume_session_id else resume_steps or []:
             if isinstance(sstep, dict) and sstep.get("session_id"):
                 resume_session_id = str(sstep["session_id"])
                 break
@@ -1459,6 +1487,7 @@ class WorkflowEngine:
                     status="running",
                     initial_input=initial_input or {},
                     execution_id=exec_id,
+                    metadata=session_metadata or {},
                 )
                 self._session_store.save(session)
                 logger.debug(f"Session auto-created: {session.id}")
@@ -1592,7 +1621,8 @@ class WorkflowEngine:
             while True:
                 # cancellation check
                 if self._cancel_flags.get(exec_id, False):
-                    execution.status = WorkflowStatus.CANCELLED
+                    if len(done) < len(order):
+                        execution.status = WorkflowStatus.CANCELLED
                     break
 
                 # W8: pause checkpoint — suspend after this wave completes, woken by resume/cancel
@@ -2507,7 +2537,7 @@ class WorkflowEngine:
             if floor > timeout:
                 logger.info(f"Node '{node.name}' watchdog raised to {floor:g}s (node-parsed deadline)")
                 timeout = floor
-            max_retries = int(node.config.max_retries or 0)
+            max_retries = int(node.config.max_retries or 0) if node.allows_automatic_retry else 0
             # issue #182: business failures (FAILED result, not exception) do not retry by default, opt in explicitly to retry
             retry_business = bool(node.config.retry_on_business_failure)
             result = None
@@ -2580,11 +2610,19 @@ class WorkflowEngine:
                             _rollback_run_ids.reset(rollback_token)
                             _current_effect_receipts.reset(receipts_token)
                             _current_engine.reset(engine_token)
+                        # A cancellation request alone cannot label an external outcome as cancelled.
+                        if (
+                            self._cancel_flags.get(exec_id)
+                            and getattr(node, "requires_local_studio", False)
+                            and result.blocks_downstream
+                            and (result.data or {}).get("status") == "cancelled"
+                        ):
+                            result.status = NodeStatus.CANCELLED
                         if result.status == NodeStatus.FAILED:
                             err_txt = result.error or "业务失败"  # i18n: user-facing
                             _err_class = "BusinessFailure"
                             attempt_errors.append(err_txt)
-                            if retry_business and attempt < max_retries:
+                            if retry_business and attempt < max_retries and not result.blocks_downstream:
                                 # issue #571: MAST attribution — spec-class failures do not burn retry budget,
                                 # fail directly and escalate via attribution (env default off = retry as usual)
                                 if attribution_on and _failure_verdict is None:
@@ -2701,7 +2739,12 @@ class WorkflowEngine:
             # exp/dynamic-orchestration: LLM-informed one-shot repair after retry
             # exhaustion (docs/pr-repair-step.md). Default OFF. One-shot: a second
             # failure after a repair-retry falls through to the normal failure path.
-            if result.status == NodeStatus.FAILED and node.config.on_error_repair:
+            if (
+                result.status == NodeStatus.FAILED
+                and node.config.on_error_repair
+                and node.allows_automatic_retry
+                and not result.blocks_downstream
+            ):
                 decision = await self._llm_repair_decision(
                     exec_id, node, node_input, result.error or "", attempt_errors
                 )
@@ -2992,6 +3035,8 @@ class WorkflowEngine:
                     data={"status": result.status.value},
                 )
 
+            if result.status == NodeStatus.CANCELLED:
+                return [step], "cancel", result.error or ""
             if result.status == NodeStatus.FAILED:
                 if self._hook_manager:
                     await self._hook_manager.fire(
@@ -3003,7 +3048,7 @@ class WorkflowEngine:
                             "error": result.error,
                         },
                     )
-                if not node.config.continue_on_error:
+                if result.blocks_downstream or not node.config.continue_on_error:
                     return (
                         [step],
                         "fail",
@@ -3053,7 +3098,13 @@ class WorkflowEngine:
         child processes (issue #907) after the cooperative flag is set."""
         if execution_id not in self._cancel_flags:
             return False
+        first_cancel = not self._cancel_flags[execution_id]
         self._cancel_flags[execution_id] = True
+        if first_cancel:
+            tasks = self._cancellable_node_tasks.get(execution_id, ())
+            for task in tasks:
+                task.cancel()
+            logger.info("[%s] workflow cancellation requested: interruptible_nodes=%d", execution_id, len(tasks))
         # W8: paused executions must also be woken, otherwise cancel stays blocked at the pause checkpoint
         evt = self._pause_events.get(execution_id)
         if evt is not None:
@@ -3945,7 +3996,7 @@ class WorkflowEngine:
             while True:
                 # re-fetch every round — add_directive(interrupt) can register the event while waiting
                 cur = self._interrupt_events.get(exec_id) or evt
-                if cur is not None and cur.is_set():
+                if cur is not None and cur.is_set() and not self._cancel_flags.get(exec_id):
                     fired = True
                     evt = cur
                     break
