@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -25,6 +26,7 @@ _UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 )
 _ARXIV_API_URL = "https://export.arxiv.org/api/query"
+_ARXIV_TIMEOUT = 30.0
 _BING_HOSTS = ("https://www.bing.com", "https://cn.bing.com")
 
 # issue #969: arXiv min-interval throttle — concurrent academic-leg queries
@@ -75,14 +77,27 @@ _ARXIV_NS = "http://arxiv.org/schemas/atom"
 _ATOM_NS = "http://www.w3.org/2005/Atom"
 
 
+def _client_kwargs() -> dict:
+    # issue #971: trust_env=False stays — the macOS system proxy hijacks
+    # loopback traffic. External academic hosts (arXiv) are unreachable by
+    # direct connection from the cn network, so an EXPLICIT proxy can be
+    # provided via FUSION_RETRIEVAL_PROXY. Only public-internet hosts use
+    # this client; loopback services never go through public_sources.
+    kwargs: dict = {
+        "timeout": httpx.Timeout(_SEARCH_TIMEOUT),
+        "headers": {"User-Agent": _UA},
+        "trust_env": False,
+        "follow_redirects": True,
+        "limits": httpx.Limits(max_connections=6, max_keepalive_connections=3),
+    }
+    proxy = os.environ.get("FUSION_RETRIEVAL_PROXY", "").strip()
+    if proxy:
+        kwargs["proxy"] = proxy
+    return kwargs
+
+
 def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        timeout=httpx.Timeout(_SEARCH_TIMEOUT),
-        headers={"User-Agent": _UA},
-        trust_env=False,
-        follow_redirects=True,
-        limits=httpx.Limits(max_connections=6, max_keepalive_connections=3),
-    )
+    return httpx.AsyncClient(**_client_kwargs())
 
 
 def strip_html(raw: str) -> str:
@@ -218,10 +233,12 @@ async def search_arxiv(query: str, max_results: int = 4) -> list[dict[str, str]]
     }
     async with _arxiv_throttle(), _client() as client:
         try:
-            resp = await client.get(_ARXIV_API_URL, params=params)
+            # issue #971: arXiv via an explicit proxy is slow (>20s cold);
+            # the shared 12s search timeout aborts valid responses.
+            resp = await client.get(_ARXIV_API_URL, params=params, timeout=_ARXIV_TIMEOUT)
             resp.raise_for_status()
         except httpx.HTTPError as exc:
-            logger.warning(f"public arxiv search failed: {exc}")
+            logger.warning(f"public arxiv search failed q={normalized[:60]!r} error={type(exc).__name__}: {exc}")
             return []
     hits = parse_arxiv_feed(resp.content, cap)
     logger.info(f"public arxiv search done q={normalized[:60]!r} hits={len(hits)}")
@@ -237,7 +254,7 @@ async def fetch_page_text(url: str, max_chars: int = _MAX_FETCH_CHARS) -> str:
             resp = await client.get(normalized)
             resp.raise_for_status()
         except httpx.HTTPError as exc:
-            logger.warning(f"public page fetch failed url={normalized[:120]} error={exc}")
+            logger.warning(f"public page fetch failed url={normalized[:120]} error={type(exc).__name__}: {exc}")
             return ""
         content_type = resp.headers.get("content-type", "")
         if "html" not in content_type and "xml" not in content_type and "text" not in content_type:
