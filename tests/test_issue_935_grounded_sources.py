@@ -261,13 +261,13 @@ async def test_tenant_public_fallback_opt_in(monkeypatch):
 
     monkeypatch.setenv("FUSION_RETRIEVAL_TENANT_PUBLIC_FALLBACK", "1")
     searcher = Searcher(public_search=_public, private_client=_EmptyKB())
-    out = await searcher.search("quantify vllm gains", mode="both", tenant_id="community")
+    out = await searcher.search("quantify vllm gains", mode="both", tenant_id="acme-corp")
     assert [h["source_tier"] for h in out["hits"]] == ["public"]
     assert out["degraded_mode"] == "tenant_public_fallback"
 
     monkeypatch.delenv("FUSION_RETRIEVAL_TENANT_PUBLIC_FALLBACK")
     searcher2 = Searcher(public_search=_public, private_client=_EmptyKB())
-    out2 = await searcher2.search("q", mode="both", tenant_id="community")
+    out2 = await searcher2.search("q", mode="both", tenant_id="acme-corp")
     assert out2["hits"] == []
     assert out2["degraded_mode"] == ""
 
