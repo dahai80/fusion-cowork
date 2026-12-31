@@ -223,7 +223,10 @@ class MCPToolRegistry:
                             "enum": ["web", "academic"],
                             "description": "Public retrieval channel: Bing web or arXiv academic",
                         },
-                        "tenant_id": {"type": "string", "description": "Tenant scope; presence forces private-only"},
+                        "tenant_id": {
+                            "type": "string",
+                            "description": "Tenant scope; real tenants force private-only (placeholder tenants default/community stay unfenced)",
+                        },
                         "internal_only": {
                             "type": "boolean",
                             "description": "When true, zero outbound public HTTP",

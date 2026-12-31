@@ -21,7 +21,7 @@ _HIT_CACHE_TTL = 3600.0
 # NOT close the fence (2026-12-30: a site deck run with tenant "default"
 # was fenced private-only into a local KB seeded with unrelated papers and
 # produced a research dossier about evidence absence).
-_UNSCOPED_TENANTS = frozenset({"default"})
+_UNSCOPED_TENANTS = frozenset({"default", "community"})
 
 
 class Searcher:
