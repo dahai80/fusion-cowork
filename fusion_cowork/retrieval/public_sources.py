@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 import xml.etree.ElementTree as ET
 from urllib.parse import quote_plus, urlparse
 
@@ -25,6 +26,39 @@ _UA = (
 )
 _ARXIV_API_URL = "https://export.arxiv.org/api/query"
 _BING_HOSTS = ("https://www.bing.com", "https://cn.bing.com")
+
+# issue #969: arXiv min-interval throttle — concurrent academic-leg queries
+# queue behind this lock instead of bursting into 429s. Test seam: tests
+# override the interval attribute to keep runtime short.
+_ARXIV_MIN_INTERVAL = 3.0
+_arxiv_lock: asyncio.Lock | None = None
+_arxiv_last_request = 0.0
+
+
+def _arxiv_throttle() -> _ArxivThrottle:
+    global _arxiv_lock
+    if _arxiv_lock is None:
+        _arxiv_lock = asyncio.Lock()
+    return _ArxivThrottle(_arxiv_lock)
+
+
+class _ArxivThrottle:
+    def __init__(self, lock: asyncio.Lock):
+        self._lock = lock
+
+    async def __aenter__(self) -> _ArxivThrottle:
+        global _arxiv_last_request
+        await self._lock.acquire()
+        wait = _arxiv_last_request + _ARXIV_MIN_INTERVAL - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        global _arxiv_last_request
+        _arxiv_last_request = time.monotonic()
+        self._lock.release()
+
 
 _PROBE_URLS = ("https://www.bing.com", "https://cn.bing.com", "https://arxiv.org")
 
@@ -167,6 +201,10 @@ async def search_web(query: str, max_results: int = 6) -> list[dict[str, str]]:
 
 
 async def search_arxiv(query: str, max_results: int = 4) -> list[dict[str, str]]:
+    # issue #969: arXiv's API terms ask for ~1 request/3s per client. The
+    # researcher's academic leg fires several queries concurrently; without a
+    # throttle the burst gets 429-throttled and the paper facet comes back
+    # empty. Serialize all arXiv access behind one lock with a min interval.
     normalized = query.strip()
     if not normalized:
         return []
@@ -178,7 +216,7 @@ async def search_arxiv(query: str, max_results: int = 4) -> list[dict[str, str]]
         "sortBy": "relevance",
         "sortOrder": "descending",
     }
-    async with _client() as client:
+    async with _arxiv_throttle(), _client() as client:
         try:
             resp = await client.get(_ARXIV_API_URL, params=params)
             resp.raise_for_status()
