@@ -1113,7 +1113,7 @@ pip install -e ".[plugins]"     # fusion-plugins-ecosystem integration panel
 
 ### CI
 
-5-job matrix: `lint` (ruff check + format) · `test-sqlite` (3.11/3.12/3.13 × ubuntu/macos) · `test-postgres` (postgres:16 service) · `test-slow` (load/E2E/chaos) · `security` (pip-audit). Coverage gate + SBOM workflow (CycloneDX + pip-audit artifact).
+`test-sqlite` runs the same tests on Python 3.11, 3.12 and 3.13 on both platforms. Ubuntu splits each version across three runners. macOS runs the full SQLite selection on one runner per version to reduce queueing. PostgreSQL, slow and chaos tests, thread hygiene, coverage, lint, web, security and orchestration benchmarks have separate checks.
 
 ## 🌐 Distributed State Layer (v0.5.0)
 
