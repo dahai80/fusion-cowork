@@ -1574,6 +1574,18 @@ BUILTIN_TEMPLATES = [
                     "target_input": "deck_state",
                 },
                 {
+                    # issue #965: direct data path — when gate_research is
+                    # skip_if-skipped (research FAILED_SAFE) its payload edge
+                    # goes dark and plan_compile would fall back to triage's
+                    # stale RESEARCHING state. This edge carries research's
+                    # deck_state straight through; it sits before the gate edge
+                    # so an actually-run gate's payload keeps precedence.
+                    "source_id": "research",
+                    "target_id": "plan_compile",
+                    "source_output": "deck_state",
+                    "target_input": "deck_state",
+                },
+                {
                     "source_id": "gate_research",
                     "target_id": "plan_compile",
                     "source_output": "payload",
