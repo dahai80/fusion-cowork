@@ -61,10 +61,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
-        # issue #429: wall time ~ suite/3 — deterministic round-robin file shards
         shard: [1, 2, 3]
+        # #974: macOS queue time dominates runtime. Request one runner per version.
+        include:
+          - {os: macos-latest, python-version: "3.11", shard: full}
+          - {os: macos-latest, python-version: "3.12", shard: full}
+          - {os: macos-latest, python-version: "3.13", shard: full}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -75,7 +79,13 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: pip install fusion-harness pytest-split
       - run: pip install -e ".[test,cloud,web,office]"
+      - name: Test (SQLite backend, full suite)
+        if: matrix.os == 'macos-latest'
+        run: |
+          python -m pytest tests/ -q --tb=short --timeout=600 --timeout-method=thread \
+            -m "not slow and not chaos and not postgres"
       - name: Test (SQLite backend, shard ${{ matrix.shard }}/3)
+        if: matrix.os == 'ubuntu-latest'
         run: |
           python -m pytest tests/ -q --tb=short --timeout=600 --timeout-method=thread \
             -m "not slow and not chaos and not postgres" \
