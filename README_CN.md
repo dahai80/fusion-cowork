@@ -1224,6 +1224,8 @@ pytest tests/ -v
 pytest tests/ --cov=fusion_cowork --cov-report=html
 ```
 
+`test-sqlite` 在 Ubuntu 和 macOS 上均覆盖 Python 3.11、3.12、3.13。Ubuntu 每个版本分三个任务，macOS 每个版本用一个任务跑完相同的 SQLite 测试集，减少排队。PostgreSQL、慢测与混沌测试、线程检查、覆盖率、静态检查、Web、安全和编排基准仍独立运行。
+
 ---
 
 ## 🛣️ 迭代路线

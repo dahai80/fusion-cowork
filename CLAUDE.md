@@ -47,7 +47,7 @@ python -m pytest tests/test_engine.py::TestTypeCoercion -v  # one class
 python -m pytest tests/ -m "not slow and not chaos and not postgres"  # CI default set
 python -m pytest tests/ -m postgres        # Postgres backend (needs FUSION_PG_DSN)
 python -m pytest tests/ -m "slow or chaos" # load/E2E/chaos
-# CI shards the suite 3-way with pytest-split: --splits 3 --group N
+# Ubuntu uses pytest-split: --splits 3 --group N. macOS runs the same selection unsharded.
 
 # Lint — ruff is PINNED in CI (0.16.3); format check also enforced
 ruff check fusion_cowork/ tests/
@@ -79,7 +79,7 @@ fusion-cowork benchmark orchestration
 
 ### CI (`.github/workflows/ci.yml`)
 
-Push/PR to `main`; docs-only changes skip heavy jobs (dorny/paths-filter; `concurrency` cancels superseded runs, issue #429). Jobs: **lint** (ruff pinned + format check + CLAIM lint), **test-sqlite** (matrix ubuntu/macos × py3.11/3.12/3.13 × 3 shards), **coverage** (single leg, `--cov-fail-under=50`), **test-postgres** (postgres:16 service), **test-slow** (slow+chaos), **web** (bun lint/test/typecheck/build), **security** (pip-audit, high/critical fails), **benchmark-orchestration** (score gate = 100). All green required before merge.
+Push/PR to `main`; docs-only changes skip heavy jobs (dorny/paths-filter; `concurrency` cancels superseded runs, issue #429). Jobs: **lint** (ruff pinned + format check + CLAIM lint), **test-sqlite** (Python 3.11/3.12/3.13, three Ubuntu shards and one full macOS run per version), **coverage** (single leg, `--cov-fail-under=50`), **test-postgres** (postgres:16 service), **test-slow** (slow+chaos), **web** (bun lint/test/typecheck/build), **security** (pip-audit, high/critical fails), **benchmark-orchestration** (score gate = 100). All green required before merge.
 
 ## Architecture
 
