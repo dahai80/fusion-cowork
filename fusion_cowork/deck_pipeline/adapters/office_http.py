@@ -304,6 +304,15 @@ class OfficeHttpAdapter(OfficeMCPPort):
 
     async def download_artifact(self, deck_id: str, revision: int | None = None) -> bytes:
         logger.info(f"office.download_artifact deck={deck_id} revision={revision or 'latest'}")
+        # issue #984: keyword args — the positional form previously slotted
+        # owner_id into job_id (revision shifts the tail by one), silently
+        # downgrading the download to the service identity (403).
         return await _artifact(
-            self._client, self._base_url, deck_id, self._trace_id, revision, self._tenant_id, self._owner_id
+            self._client,
+            self._base_url,
+            deck_id,
+            trace_id=self._trace_id,
+            revision=revision,
+            tenant_id=self._tenant_id,
+            owner_id=self._owner_id,
         )
