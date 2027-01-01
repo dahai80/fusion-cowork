@@ -76,3 +76,30 @@ class TestRunScopedCallerIdentity:
         finally:
             await adapter.aclose()
         assert "X-Fusion-Caller" not in captured[0].headers
+
+    @pytest.mark.asyncio
+    async def test_download_artifact_claims_carry_run_owner(self, monkeypatch):
+        # positional-args bug: the adapter passed owner_id into _artifact's
+        # job_id slot, so the download fell back to the service identity and
+        # got 403 on the user-owned deck (run_41f1111ead5f deliver).
+        monkeypatch.setenv("FUSION_OFFICE_IDENTITY_HMAC_KEY", SECRET)
+        captured: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.append(request)
+            return httpx.Response(200, content=b"PK\x03\x04artifact")
+
+        adapter = OfficeHttpAdapter(
+            base_url="http://office.test",
+            trace_id="tr-984b",
+            transport=httpx.MockTransport(handler),
+            tenant_id="community",
+            owner_id="usr_abc123",
+        )
+        try:
+            await adapter.download_artifact("dk-1", revision=1)
+        finally:
+            await adapter.aclose()
+        claims = _caller_claims(captured[0].headers["X-Fusion-Caller"])
+        assert claims["owner_id"] == "usr_abc123"
+        assert claims["tenant_id"] == "community"
