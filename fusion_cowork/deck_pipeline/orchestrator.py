@@ -305,6 +305,17 @@ class DeckOrchestrator:
             return JobState.FAILED_SAFE
         state.dirty_slide_ids = gate.blocking_slide_ids
         self._evaluate_l1_downgrade(state, {sid: ["static_error"] for sid in gate.blocking_slide_ids})
+        if not state.dirty_slide_ids:
+            # issue #980: no patchable slides remain (all capped by
+            # max_slide_patches) — never submit an empty dirty_slide_ids to
+            # the studio patch role (422 hard-fail); take the retry-exhausted
+            # path instead.
+            logger.warning(f"deck static gate stuck: job={state.job_id} no patchable slides left, rolling back")
+            if state.best_revision is not None:
+                self._flag(state, "L3_STATIC_NO_PATCHABLE_SLIDES_ROLLBACK")
+                return JobState.DELIVERED_DEGRADED
+            self._flag(state, "L4_NO_VALID_ARTIFACT")
+            return JobState.FAILED_SAFE
         return JobState.PATCHING_STATIC
 
     async def _on_patching_static(self, state: DeckJobState) -> JobState:
@@ -665,6 +676,11 @@ class DeckOrchestrator:
 
     async def _execute_patch_round(self, state: DeckJobState, *, rerender_affected: bool) -> JobState:
         assert state.deck_id is not None and state.deck_schema is not None and state.current_ast is not None
+        if not state.dirty_slide_ids:
+            # issue #980: defense in depth — the studio patch role validates
+            # dirty_slide_ids as min-1; an empty list is a caller bug, not a
+            # patchable round.
+            raise PatchRejectedError("empty dirty_slide_ids: no patchable slides for this round")
         try:
             ops, tokens = await self._studio.generate_slide_patches(
                 job_id=state.job_id,
@@ -766,8 +782,14 @@ class DeckOrchestrator:
             if history.patch_count >= state.budget.max_slide_patches:
                 continue
             if oscillating or history.patch_count >= 2:
-                if history.l1_downgraded:
-                    continue
+                # issue #980: l1_downgraded only proves the instruction was
+                # queued, not that it was applied — the round's ops may all
+                # have been dropped as invalid payloads (#978). Excluding the
+                # slide here deadlocked the gate: dirty went empty and the
+                # studio patch role 422'd on an empty dirty_slide_ids list.
+                # Keep the slide patchable (max_slide_patches still bounds the
+                # loop) and re-issue the instruction so the deterministic L1
+                # trim in _enforce_l1_fallback can actually run.
                 history.l1_downgraded = True
                 self._flag(state, f"L1_FORCE_SIMPLIFY:{slide_id}")
                 state.pending_l1_instructions[slide_id] = (
