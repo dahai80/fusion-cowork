@@ -98,3 +98,55 @@ async def test_oscillating_slide_gets_second_l1_patch_round_with_instruction():
     assert next_state == JobState.PATCHING_STATIC
     assert state.dirty_slide_ids == ["s09"]
     assert "s09" in state.pending_l1_instructions
+
+
+async def test_l1_split_insert_slide_gets_deterministic_trim():
+    # run_3b89fe5813e3 (2027-01-01): the patcher executed the L1 split
+    # correctly (s03 + s03_p2) but the inserted _p2 slide shipped with a
+    # dense two_column_split body and failed the render font floor
+    # (E_FONT_BELOW_FLOOR 6.35" > 6.1") on the next gate eval — with the
+    # static patch budget already exhausted the run died L4_NO_VALID_ARTIFACT.
+    # A patcher-inserted _p2 slide must meet the same deterministic trim
+    # caps as the fallback trim path.
+    state, orchestrator, *_ = _make_state_with_slide()
+    state.current_ast = {
+        "slides": [
+            {"slide_id": "s03_usable_vs_missing", "layout": "two_column_split", "body": {"kind": "two_column_split"}},
+        ]
+    }
+    dense = {
+        "kind": "two_column_split",
+        "left": {
+            "heading": "可用证据证据证据证据证据",
+            "items": [
+                {"label": f"L{i}", "detail": f"细节内容明细第{i}项超出预算的长度限制用于触发截断逻辑{i}"}
+                for i in range(4)
+            ],
+        },
+        "right": {
+            "heading": "缺失证据证据证据证据证据",
+            "items": [
+                {"label": f"R{i}", "detail": f"右列细节明细第{i}项同样超出预算长度限制用于触发截断{i}"}
+                for i in range(4)
+            ],
+        },
+    }
+    operations = [
+        {
+            "op": "insert_after",
+            "target_slide_id": "s03_usable_vs_missing",
+            "slide": {
+                "slide_id": "s03_usable_vs_missing_p2",
+                "layout": "two_column_split",
+                "title": "T",
+                "body": copy.deepcopy(dense),
+            },
+        },
+    ]
+    orchestrator._enforce_l1_fallback(state, operations, ["s03_usable_vs_missing"])
+    inserted = operations[0]["slide"]
+    left_items = inserted["body"]["left"]["items"]
+    right_items = inserted["body"]["right"]["items"]
+    assert len(left_items) <= 2 and len(right_items) <= 2
+    for item in left_items + right_items:
+        assert len(item["detail"]) <= 24

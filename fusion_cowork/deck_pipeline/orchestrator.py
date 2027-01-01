@@ -556,6 +556,19 @@ class DeckOrchestrator:
                 current_layout,
             )
             if split or downgraded:
+                # run_3b89fe5813e3 (2027-01-01): a patcher-inserted _p2 split
+                # slide shipped with a dense two_column_split body and failed
+                # the render font floor on the next gate eval, with the static
+                # patch budget already exhausted (L4). The same deterministic
+                # caps apply to patcher-authored split/downgrade bodies.
+                target_slide = (insert_op if split else replace_op).get("slide")
+                target_body = target_slide.get("body") if isinstance(target_slide, dict) else None
+                if isinstance(target_body, dict):
+                    body_kind = str(target_body.get("kind") or "")
+                    if body_kind == "card_grid":
+                        self._trim_card_grid(target_body)
+                    elif body_kind == "two_column_split":
+                        self._trim_two_column_split(target_body)
                 continue
             if replace_op is None:
                 source = current_by_id.get(slide_id)
