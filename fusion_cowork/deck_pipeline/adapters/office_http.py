@@ -81,7 +81,9 @@ async def _compile(
     owner_id: str = "",
 ) -> dict[str, Any]:
     body = {"ast": ast, "options": {"strict_mode": strict_mode}}
-    resp = await client.post(f"{base_url}/v1/decks/compile", json=body, headers=_headers(trace_id, tenant_id, job_id, owner_id))
+    resp = await client.post(
+        f"{base_url}/v1/decks/compile", json=body, headers=_headers(trace_id, tenant_id, job_id, owner_id)
+    )
     resp.raise_for_status()
     return resp.json()
 
@@ -159,7 +161,9 @@ async def _schema(
     owner_id: str = "",
 ) -> dict[str, Any]:
     resp = await client.get(
-        f"{base_url}/v1/decks/schema", params={"theme_id": theme_id}, headers=_headers(trace_id, tenant_id, job_id, owner_id)
+        f"{base_url}/v1/decks/schema",
+        params={"theme_id": theme_id},
+        headers=_headers(trace_id, tenant_id, job_id, owner_id),
     )
     resp.raise_for_status()
     return resp.json()
@@ -174,7 +178,9 @@ async def _manifest(
     job_id: str = "",
     owner_id: str = "",
 ) -> tuple[int, list[dict[str, Any]]]:
-    resp = await client.get(f"{base_url}/v1/decks/{deck_id}/manifest", headers=_headers(trace_id, tenant_id, job_id, owner_id))
+    resp = await client.get(
+        f"{base_url}/v1/decks/{deck_id}/manifest", headers=_headers(trace_id, tenant_id, job_id, owner_id)
+    )
     resp.raise_for_status()
     body = resp.json()
     latest = int(body.get("latest_revision") or 0)
@@ -194,7 +200,9 @@ async def _artifact(
 ) -> bytes:
     params = {"revision": revision} if revision is not None else None
     resp = await client.get(
-        f"{base_url}/v1/decks/{deck_id}/artifact", params=params, headers=_headers(trace_id, tenant_id, job_id, owner_id)
+        f"{base_url}/v1/decks/{deck_id}/artifact",
+        params=params,
+        headers=_headers(trace_id, tenant_id, job_id, owner_id),
     )
     resp.raise_for_status()
     return resp.content
@@ -227,18 +235,31 @@ class OfficeHttpAdapter(OfficeMCPPort):
 
     async def get_deck_schema(self, job_id: str, theme_id: str = "tech_dark") -> dict[str, Any]:
         logger.info(f"office.get_deck_schema job={job_id} theme={theme_id}")
-        return await _schema(self._client, self._base_url, theme_id, self._trace_id, self._tenant_id, job_id, self._owner_id)
+        return await _schema(
+            self._client, self._base_url, theme_id, self._trace_id, self._tenant_id, job_id, self._owner_id
+        )
 
     async def compile_deck(self, job_id: str, ast: dict[str, Any], strict_mode: bool = False) -> dict[str, Any]:
         logger.info(f"office.compile_deck job={job_id} strict={strict_mode} slides={len(ast.get('slides', []))}")
-        return await _compile(self._client, self._base_url, ast, strict_mode, self._trace_id, self._tenant_id, job_id, self._owner_id)
+        return await _compile(
+            self._client, self._base_url, ast, strict_mode, self._trace_id, self._tenant_id, job_id, self._owner_id
+        )
 
     async def render_preview(
         self, job_id: str, deck_id: str, revision: int, slide_ids: list[str], dpi: int = 150
     ) -> dict[str, Any]:
         logger.info(f"office.render_preview job={job_id} deck={deck_id} rev={revision} dpi={dpi}")
         return await _preview(
-            self._client, self._base_url, deck_id, revision, slide_ids, dpi, self._trace_id, self._tenant_id, job_id, self._owner_id
+            self._client,
+            self._base_url,
+            deck_id,
+            revision,
+            slide_ids,
+            dpi,
+            self._trace_id,
+            self._tenant_id,
+            job_id,
+            self._owner_id,
         )
 
     async def patch_slide(
@@ -267,7 +288,9 @@ class OfficeHttpAdapter(OfficeMCPPort):
 
     async def get_manifest(self, job_id: str, deck_id: str) -> tuple[int, list[dict[str, Any]]]:
         logger.info(f"office.get_manifest job={job_id} deck={deck_id}")
-        return await _manifest(self._client, self._base_url, deck_id, self._trace_id, self._tenant_id, job_id, self._owner_id)
+        return await _manifest(
+            self._client, self._base_url, deck_id, self._trace_id, self._tenant_id, job_id, self._owner_id
+        )
 
     async def fetch_render_bytes(self, uri: str) -> bytes:
         # issue #906: studio visual-qa needs slide PNGs; preview renders carry
@@ -281,4 +304,6 @@ class OfficeHttpAdapter(OfficeMCPPort):
 
     async def download_artifact(self, deck_id: str, revision: int | None = None) -> bytes:
         logger.info(f"office.download_artifact deck={deck_id} revision={revision or 'latest'}")
-        return await _artifact(self._client, self._base_url, deck_id, self._trace_id, revision, self._tenant_id, self._owner_id)
+        return await _artifact(
+            self._client, self._base_url, deck_id, self._trace_id, revision, self._tenant_id, self._owner_id
+        )

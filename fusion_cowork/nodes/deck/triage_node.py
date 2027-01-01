@@ -99,7 +99,9 @@ class DeckTriageNode(BaseNode):
                 logger.warning("invalid FUSION_DECK_MAX_TOKENS=%r, keeping default budget", max_tokens)
         if prior_state.get("started_monotonic"):
             state.started_monotonic = float(prior_state["started_monotonic"])
-        office = OfficeHttpAdapter(base_url=_office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id, owner_id=state.owner_id)
+        office = OfficeHttpAdapter(
+            base_url=_office_url(params), trace_id=state.trace_id, tenant_id=state.tenant_id, owner_id=state.owner_id
+        )
         studio = StudioHttpAdapter(
             trace_id=state.trace_id,
             tenant_id=state.tenant_id,
