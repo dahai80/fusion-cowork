@@ -2126,9 +2126,12 @@ class RunRegistry:
             # issue #463: durable HITL — journal pending rows are rebuilt into the approval queue (recovered runs only)
             journal = getattr(self._engine, "_approval_journal", None)
             pm = getattr(self._engine, "_permission_manager", None)
+            hitl_pending_live = False
             if journal is not None and pm is not None:
                 try:
-                    n_restored = pm.restore_pending_details(journal.pending_for_run(run_id))
+                    pending_entries = journal.pending_for_run(run_id)
+                    hitl_pending_live = bool(pending_entries)
+                    n_restored = pm.restore_pending_details(pending_entries)
                     if n_restored:
                         logger.info(f"[{run_id}] approval journal pending rebuilt: {n_restored} entries")
                 except Exception as e:
@@ -2177,6 +2180,31 @@ class RunRegistry:
                 )
             else:
                 logger.info(f"[{run_id}] recovered paused run: paused_reason={record['paused_reason']}")
+            # issue #988: a run parked at a HITL gate before the restart resumes
+            # automatically when its pending approval journal entry survived — the
+            # gate queue holds everything needed to re-park deterministically, and
+            # headless dispatch scenarios have no operator to press resume. The
+            # run either completes the (already-decided) gate or re-parks with a
+            # visible approval card; either way it is no longer stranded.
+            resume_hitl_enabled = os.environ.get("FUSION_COWORK_RECOVERY_HITL_RESUME", "").strip().lower() not in (
+                "0",
+                "false",
+                "off",
+                "no",
+            )
+            if resume_hitl_enabled and str(row.get("paused_reason") or "") == "hitl" and hitl_pending_live:
+                try:
+                    if self.resume(run_id):
+                        logger.warning(
+                            f"[{run_id}] issue #988: run was waiting at a HITL gate before the restart and its "
+                            f"pending approval survived - auto-resumed so the gate completes (or re-parks with a visible approval card)"
+                        )
+                    else:
+                        logger.warning(
+                            f"[{run_id}] issue #988: HITL-waiting run could not be auto-resumed, stays paused for manual resume"
+                        )
+                except Exception as e:
+                    logger.warning(f"[{run_id}] issue #988 auto-resume failed (stays paused): {e}")
             self._persist(run_id)
             recovered += 1
         # issue #382: boot reconcile — expired leases re-queue; effects of discarded runs retire honestly
