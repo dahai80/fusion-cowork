@@ -18,15 +18,27 @@ def _row(lead_id="lead-1", canonical="freelancer:111", stage="", budget=None, pr
     record = {"canonical_id": canonical, "project_id": project_id, "title": "t"}
     if budget is not None:
         record["budget"] = budget
-    return {"id": lead_id, "source": "platform", "external_ref": canonical,
-            "canonical_id": canonical, "stage": stage, "record": record}
+    return {
+        "id": lead_id,
+        "source": "platform",
+        "external_ref": canonical,
+        "canonical_id": canonical,
+        "stage": stage,
+        "record": record,
+    }
 
 
 def _cfg(**kw):
-    base = dict(enabled=True, interval_minutes=30, batch_limit=3,
-                factory_api_url="http://127.0.0.1:11519",
-                workflow_id="factory_ring", studio_team="biz",
-                guard_url="", timeout_seconds=10.0)
+    base = dict(
+        enabled=True,
+        interval_minutes=30,
+        batch_limit=3,
+        factory_api_url="http://127.0.0.1:11519",
+        workflow_id="factory_ring",
+        studio_team="biz",
+        guard_url="",
+        timeout_seconds=10.0,
+    )
     base.update(kw)
     return FactoryTriggerConfig(**base)
 
@@ -42,13 +54,15 @@ def test_config_defaults_disabled():
 
 
 def test_config_env_override():
-    cfg = FactoryTriggerConfig.from_env(env={
-        "FUSION_COWORK_FACTORY_TRIGGER": "on",
-        "FUSION_COWORK_FACTORY_TRIGGER_INTERVAL_MINUTES": "15",
-        "FUSION_COWORK_FACTORY_TRIGGER_BATCH": "5",
-        "FUSION_FACTORY_API_URL": "http://127.0.0.1:11519",
-        "FUSION_COWORK_FACTORY_TRIGGER_TEAM": "biz",
-    })
+    cfg = FactoryTriggerConfig.from_env(
+        env={
+            "FUSION_COWORK_FACTORY_TRIGGER": "on",
+            "FUSION_COWORK_FACTORY_TRIGGER_INTERVAL_MINUTES": "15",
+            "FUSION_COWORK_FACTORY_TRIGGER_BATCH": "5",
+            "FUSION_FACTORY_API_URL": "http://127.0.0.1:11519",
+            "FUSION_COWORK_FACTORY_TRIGGER_TEAM": "biz",
+        }
+    )
     assert cfg.enabled is True
     assert cfg.interval_minutes == 15
     assert cfg.batch_limit == 5
@@ -83,10 +97,13 @@ async def test_poll_once_dispatches_ring_per_candidate():
     async def rpc(method, params):
         calls.append((method, params))
         if method == "lead.export":
-            return {"hidden_count": 0, "rows": [
-                _row("lead-1", budget={"minimum": 50, "maximum": 200}),
-                _row("lead-2", stage="scouted", budget={"minimum": 80, "maximum": 250}),
-            ]}
+            return {
+                "hidden_count": 0,
+                "rows": [
+                    _row("lead-1", budget={"minimum": 50, "maximum": 200}),
+                    _row("lead-2", stage="scouted", budget={"minimum": 80, "maximum": 250}),
+                ],
+            }
         if method == "project.list":
             return {"projects": [{"id": "ai-0001", "lead_id": "lead-2"}]}
         if method == "project.create":
@@ -114,10 +131,13 @@ async def test_poll_once_dispatches_ring_per_candidate():
 async def test_poll_once_dispatch_error_does_not_stop_the_batch():
     async def rpc(method, params):
         if method == "lead.export":
-            return {"hidden_count": 0, "rows": [
-                _row("lead-1", "freelancer:111", budget={"minimum": 50, "maximum": 200}),
-                _row("lead-2", "freelancer:222", budget={"minimum": 80, "maximum": 250}, project_id=222),
-            ]}
+            return {
+                "hidden_count": 0,
+                "rows": [
+                    _row("lead-1", "freelancer:111", budget={"minimum": 50, "maximum": 200}),
+                    _row("lead-2", "freelancer:222", budget={"minimum": 80, "maximum": 250}, project_id=222),
+                ],
+            }
         if method == "project.list":
             return {"projects": []}
         if method == "project.create":

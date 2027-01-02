@@ -115,12 +115,14 @@ def select_candidates(
         record = row.get("record")
         if not isinstance(record, dict) or not _budget_known(record):
             continue
-        out.append(LeadCandidate(
-            lead_id=lead_id,
-            canonical_id=str(record.get("canonical_id") or row.get("canonical_id") or ""),
-            project_id=record.get("project_id") if isinstance(record.get("project_id"), int) else None,
-            title=str(record.get("title") or ""),
-        ))
+        out.append(
+            LeadCandidate(
+                lead_id=lead_id,
+                canonical_id=str(record.get("canonical_id") or row.get("canonical_id") or ""),
+                project_id=record.get("project_id") if isinstance(record.get("project_id"), int) else None,
+                title=str(record.get("title") or ""),
+            )
+        )
     return out
 
 
@@ -142,7 +144,8 @@ async def poll_once(
         # fail visible: a silent no-op would look like the pipeline stalled again
         logger.warning(
             "factory lead trigger misconfigured: studio_team=%r factory_api_url=%r — cycle skipped",
-            bool(cfg.studio_team), bool(cfg.factory_api_url),
+            bool(cfg.studio_team),
+            bool(cfg.factory_api_url),
         )
         return out
 
@@ -183,7 +186,10 @@ async def poll_once(
             out["dispatched"].append(candidate.lead_id)
             logger.info(
                 "factory lead trigger dispatched lead=%s project=%s workflow=%s run=%s",
-                candidate.lead_id, project_id, cfg.workflow_id, (result or {}).get("run_id", ""),
+                candidate.lead_id,
+                project_id,
+                cfg.workflow_id,
+                (result or {}).get("run_id", ""),
             )
         except Exception as exc:  # one bad lead never stops the batch
             logger.error("factory lead trigger dispatch failed lead=%s: %s", candidate.lead_id, exc)

@@ -5111,7 +5111,9 @@ def create_web_app(
             scheduler.load_tasks()
             existing = [t for t in scheduler.list_tasks() if t.name == "factory-lead-trigger"]
             if existing:
-                logger.info(f"[factory-lead-trigger] task already present: {existing[0].task_id if hasattr(existing[0], 'task_id') else ''}")
+                logger.info(
+                    f"[factory-lead-trigger] task already present: {existing[0].task_id if hasattr(existing[0], 'task_id') else ''}"
+                )
                 return
 
             async def _factory_rpc(method: str, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -5145,8 +5147,10 @@ def create_web_app(
             )
             logger.info(
                 "[factory-lead-trigger] interval task created: every %s min, batch %s, workflow=%s, team=%s",
-                _factory_trigger_cfg.interval_minutes, _factory_trigger_cfg.batch_limit,
-                _factory_trigger_cfg.workflow_id, _factory_trigger_cfg.studio_team,
+                _factory_trigger_cfg.interval_minutes,
+                _factory_trigger_cfg.batch_limit,
+                _factory_trigger_cfg.workflow_id,
+                _factory_trigger_cfg.studio_team,
             )
         except Exception as e:
             logger.error(f"[factory-lead-trigger] task seeding failed: {e}")

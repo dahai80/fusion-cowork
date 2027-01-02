@@ -342,12 +342,32 @@ class TestStudioWorkStage:
             params = body.get("params") or {}
             calls.append((method, dict(params)))
             if method == "teams.add_task":
-                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"task_id": "task-1", "status": "todo"}})
+                return httpx.Response(
+                    200,
+                    json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"task_id": "task-1", "status": "todo"}},
+                )
             if method == "teams.run_member":
                 return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"ok": True}})
             if method == "teams.status":
-                return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"state": "active", "tasks": {"task-1": {"status": "done", "summary": summary, "artifact_refs": ["art-9"]}}}})
-            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32601, "message": f"method not found: {method}"}})
+                return httpx.Response(
+                    200,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": body.get("id"),
+                        "result": {
+                            "state": "active",
+                            "tasks": {"task-1": {"status": "done", "summary": summary, "artifact_refs": ["art-9"]}},
+                        },
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body.get("id"),
+                    "error": {"code": -32601, "message": f"method not found: {method}"},
+                },
+            )
 
         transport = httpx.MockTransport(handler)
         orig_init = httpx.AsyncClient.__init__
@@ -370,17 +390,20 @@ class TestStudioWorkStage:
 
     async def test_bid_stage_runs_studio_member_and_records_evidence(self, tmp_path, monkeypatch):
         self._studio_env(monkeypatch)
-        pm = _pm(monkeypatch)
+        _pm(monkeypatch)
         fixtures = tmp_path / "ring-fixtures"
         fixtures.mkdir()
         calls = self._patch_studio(monkeypatch)
-        node = self._stage_node("bid", {
-            "fixtures_dir": str(fixtures),
-            "studio_url": "http://studio.test",
-            "studio_team": "biz",
-            "studio_member": "bidder",
-            "payload": {"project_id": "ai-1234", "lead_id": "L1"},
-        })
+        node = self._stage_node(
+            "bid",
+            {
+                "fixtures_dir": str(fixtures),
+                "studio_url": "http://studio.test",
+                "studio_team": "biz",
+                "studio_member": "bidder",
+                "payload": {"project_id": "ai-1234", "lead_id": "L1"},
+            },
+        )
         result = await node.execute({})
         assert result.status == NodeStatus.SUCCESS, result.error
         assert "studio" in result.summary
@@ -407,12 +430,15 @@ class TestStudioWorkStage:
 
         assert set(STAGE_MEMBER) == set(STUDIO_WORK_STAGES)
         assert STAGE_MEMBER == {"bid": "bidder", "build": "builder", "deliver": "deliverer", "accept": "acceptor"}
-        node = self._stage_node("build", {
-            "fixtures_dir": str(fixtures),
-            "studio_url": "http://studio.test",
-            "studio_team": "biz",
-            "payload": {"project_id": "ai-1234", "lead_id": "L1"},
-        })
+        node = self._stage_node(
+            "build",
+            {
+                "fixtures_dir": str(fixtures),
+                "studio_url": "http://studio.test",
+                "studio_team": "biz",
+                "payload": {"project_id": "ai-1234", "lead_id": "L1"},
+            },
+        )
         result = await node.execute({})
         assert result.status == NodeStatus.SUCCESS, result.error
         add_params = next(p for m, p in calls if m == "teams.add_task")
@@ -423,11 +449,14 @@ class TestStudioWorkStage:
         _pm(monkeypatch)
         fixtures = tmp_path / "ring-fixtures"
         fixtures.mkdir()
-        node = self._stage_node("build", {
-            "fixtures_dir": str(fixtures),
-            "factory_api_url": "http://factory.test",
-            "payload": {"project_id": "ai-1234"},
-        })
+        node = self._stage_node(
+            "build",
+            {
+                "fixtures_dir": str(fixtures),
+                "factory_api_url": "http://factory.test",
+                "payload": {"project_id": "ai-1234"},
+            },
+        )
         result = await node.execute({})
         assert result.status == NodeStatus.FAILED
         assert "run.dispatch" in (result.error or "")
@@ -453,11 +482,14 @@ class TestStudioWorkStage:
             orig_init(self, *args, transport=transport, **kwargs)
 
         monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
-        node = self._stage_node("scout", {
-            "fixtures_dir": str(fixtures),
-            "factory_api_url": "http://factory.test",
-            "payload": {},
-        })
+        node = self._stage_node(
+            "scout",
+            {
+                "fixtures_dir": str(fixtures),
+                "factory_api_url": "http://factory.test",
+                "payload": {},
+            },
+        )
         result = await node.execute({})
         assert result.status == NodeStatus.SUCCESS, result.error
         assert "factory-api" in result.summary
@@ -476,13 +508,16 @@ class TestPerProjectBinding:
             assert key in props, f"missing template param {key}"
 
     def test_param_values_bind_project_into_stage_payloads(self):
-        wf = _workflow_from_template("factory_ring", {
-            "project_ref": "proj-1",
-            "project_id": "ai-1234",
-            "lead_id": "lead-9",
-            "studio_team": "biz",
-            "fixtures_dir": "",
-        })
+        wf = _workflow_from_template(
+            "factory_ring",
+            {
+                "project_ref": "proj-1",
+                "project_id": "ai-1234",
+                "lead_id": "lead-9",
+                "studio_team": "biz",
+                "fixtures_dir": "",
+            },
+        )
         by_id = wf.nodes
         bid_params = by_id["stage_bid"].config.params
         assert bid_params["payload"]["project_id"] == "ai-1234"

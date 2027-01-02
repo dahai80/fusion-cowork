@@ -21,9 +21,9 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Any, Dict, Optional
 
 import httpx
-from typing import Any, Dict, Optional
 
 from fusion_cowork.engine.node import BaseNode, NodeCategory, NodeResult, NodeStatus, register_node
 
@@ -232,13 +232,19 @@ class _FactoryStageBase(BaseNode):
         studio_url = str(params.get("studio_url") or "").strip()
         studio_requested = bool(
             self.stage in STUDIO_WORK_STAGES
-            and (studio_url or str(params.get("studio_team") or "").strip() or str(params.get("studio_member") or "").strip())
+            and (
+                studio_url
+                or str(params.get("studio_team") or "").strip()
+                or str(params.get("studio_member") or "").strip()
+            )
         )
         if studio_requested:
             if not studio_url:
                 studio_url = _env_url("FUSION_AGENT_STUDIO_URL")
             if not studio_url:
-                raise RuntimeError(f"factory stage '{self.stage}' requested studio execution but no studio URL: set studio_url or FUSION_AGENT_STUDIO_URL")
+                raise RuntimeError(
+                    f"factory stage '{self.stage}' requested studio execution but no studio URL: set studio_url or FUSION_AGENT_STUDIO_URL"
+                )
             return await self._studio_result(params, studio_url)
         fixture = Path(urls["fixtures_dir"]) / f"{self.stage}.json" if urls["fixtures_dir"] else None
         if fixture and fixture.is_file():

@@ -18,8 +18,8 @@ import uuid
 
 import pytest
 
-from fusion_cowork.engine import PermissionLevel, PermissionManager, permission_manager
-from fusion_cowork.engine.node import NodeRegistry, NodeStatus
+from fusion_cowork.engine import PermissionLevel, PermissionManager
+from fusion_cowork.engine.node import NodeStatus
 from fusion_cowork.engine.workflow import WorkflowEngine, WorkflowStatus
 from fusion_cowork.templates.template_manager import TemplateManager
 
@@ -297,4 +297,4 @@ class TestGateFactoryBindingTemplate:
         h2 = gate_subject_hash("run-a", "gate_g1")
         h3 = gate_subject_hash("run-b", "gate_g1")
         assert h1 == h2 and h1 != h3
-        assert h1 == hashlib.sha256("run-a:gate_g1".encode("utf-8")).hexdigest()
+        assert h1 == hashlib.sha256(b"run-a:gate_g1").hexdigest()
