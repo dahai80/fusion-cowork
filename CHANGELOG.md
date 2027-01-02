@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "变更日志", en: "Changelog"}
 audience: engineer
 status: draft
-version: 0.5.202
-updated: 2026-12-30
+version: 0.5.204
+updated: 2027-01-02
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -16,6 +16,20 @@ source_of_truth:
 ---
 
 # Changelog
+
+## v0.5.204 (HITL recovery auto-resume + factory ring managed execution + deck identity fixes)
+
+- fix(recovery): runs parked at a HITL gate auto-resume on startup recovery when the pending approval survived the restart (#988) — resolves while keeping crash-evidence and manual pauses parked; `FUSION_COWORK_RECOVERY_HITL_RESUME=0` opts out; dead pause events fall back to the #372 relaunch revival
+- feat(factory): scheduler-owned lead trigger + G1 approval-store bridge (#955) — parked gates bind to the factory-ai daemon approval store with `FUSION_FACTORY_API_URL` fallback; stale G1 gates past the TTL auto-discard (reject + lead tombstone)
+- feat(factory): ring work stages drive agent-studio members directly through the managed team-execution contract (#964) — `run.dispatch` path retired; structured brief, task identity, artifact/trace refs and independent-review policy preserved; lost submit replies reconcile by idempotency key without resubmission
+- feat(ring): scout -> analyze -> gate order with `factory_analyze` failing closed before the G1 stop (#962) — the denied bid leg that produced empty G1 cards is gone
+- fix(deck): research gate reads corpus text for relevance, rejects off-topic corpora, skips cleanly on FAILED_SAFE research, and keeps deck_state flowing (#961/#962/#966)
+- fix(deck): office deck jobs register under the run's end-user identity with keyword-arg artifact download (#984); deterministic L1 trim caps on patcher-inserted split slides (#980); empty dirty_slide_ids never reach the patch role (#981); bilingual research gate derives Latin topic terms (#978-era fixes)
+- fix(retrieval): arXiv query throttling against 429 bursts (#970), explicit proxy support for public sources, community tenant treated as unscoped, default-tenant sentinel preserves the privacy fallback
+- feat(office): studio deck role wiring and managed workflow reconciliation (#834/#964 follow-ups)
+- fix(start): web plane start path loads the deployment env file (#960)
+- ci: one full macOS SQLite suite per Python version (#974); auto-rerun cancelled jobs once (#932)
+- chore: version files reconciled to 0.5.204 (pyproject had drifted behind the v0.5.203 tag)
 
 ## v0.5.202 (deck quality chain: deterministic L1 fallback + cloud budget overrides)
 
